@@ -22,9 +22,11 @@ capabilities, gated and opt-in so the local-only default is preserved:
    one advertised service instance.
 
 A TCP install path (the LaunchAgent installer is UDS-only today) and a TCP
-variant of the per-ASR convention make this deployable as always-on agents.
-Auth stays a single pre-shared bearer over cleartext `ws://` on the trusted LAN
-— **no change to the auth mechanism**, only to *when it is required*.
+variant of the per-ASR convention make this deployable as always-on agents. The
+operator view (`just stt-list`, plus a new `stt-discover`) is extended so the new
+IP:port / mDNS endpoints are discoverable, not just UDS sockets. Auth stays a
+single pre-shared bearer over cleartext `ws://` on the trusted LAN — **no change
+to the auth mechanism**, only to *when it is required*.
 
 ## Context
 
@@ -82,9 +84,21 @@ item verifies this.
   render a `--host`/`--port` (+ `--allow-lan`/`--advertise`/auth) ProgramArguments
   variant, keeping UDS the default. Per-backend = per-port, mirroring the per-ASR
   socket convention.
+- **Operator view (`justfile`) keeps up with the new transports.** `just
+  stt-list` currently shows UDS sockets only (derived from a hardcoded canonical
+  map). It must surface a TCP agent's **`host:port`** and whether it is
+  mDNS-advertised, so the endpoints a remote client needs are discoverable from
+  the operator view. Derive each agent's endpoint from its **plist
+  ProgramArguments** (UDS `--socket-path` *or* `--host`/`--port`) rather than the
+  hardcoded socket map, and run the live probe against the matching endpoint
+  (`--socket-path` vs `--host`/`--port`). Add a `just stt-discover` recipe that
+  **browses mDNS** (`_stt._tcp`) to list services advertised on the LAN —
+  including ones on *other* hosts — so an operator sees what a robot/ESP32 would
+  find. (Depends on the justfile from PR #9 being merged — see Sequencing.)
 - **Optional client browse helper** in `client.py` — additive only; the
   ESP32/robot use their own clients, so this is a convenience for Python
-  consumers and must not change any pinned signature.
+  consumers and must not change any pinned signature. (`stt-discover` may reuse
+  it, or shell `dns-sd`/`zeroconf` directly.)
 - **Docs:** update README V1-scope/trust-model section to describe the gated LAN
   bind + mDNS, and the new install variant. Document the multicast and
   wire-protocol-still-required caveats.
@@ -162,11 +176,37 @@ item verifies this.
   `zeroconf` → clear, non-fatal behaviour. (Phase is optional — may be deferred
   if scope tightens; mark explicitly if dropped.)
 
-### Phase 5 — docs + trust-model update + plan completion
+### Phase 5 — justfile: endpoint-aware `stt-list` + `stt-discover`
+
+**Impl files:** `justfile`
+**Test files:** `tests/test_justfile_recipes.py`
+**Test command:** `uv run pytest tests/test_justfile_recipes.py -q`
+**Validation cmd:** `just stt-list`
+
+- **Depends on PR #9 (the justfile) being merged into `main`** — see Sequencing.
+  Rebase this branch on it before starting this phase.
+- `stt-list`: derive each agent's endpoint from its **plist ProgramArguments**
+  (parse `--socket-path` vs `--host`/`--port`) instead of the hardcoded socket
+  map. Print `socket: <path>` for UDS agents and `endpoint: <host>:<port>` for
+  TCP agents, and an `advertised: yes/no` line when `--advertise` is present in
+  the args. Run the live `status` probe with the matching endpoint flags
+  (`--socket-path` for UDS, `--host`/`--port` for TCP) — never assume UDS.
+- Add `just stt-discover`: browse `_stt._tcp` on the LAN (via the Phase 4 helper,
+  or `dns-sd -B`/`zeroconf` directly) and print each service's instance name,
+  resolved `host:port`, and TXT (`backend`/`model`/`protocol_version`/audio). This
+  is LAN-scoped (shows *remote* hosts too), complementing `stt-list`'s
+  local-LaunchAgent scope. Tolerate no-results / no-`zeroconf` cleanly.
+- Tests (stub-`launchctl`/plist-fixture harness): a TCP-args plist renders
+  `endpoint: host:port` + `advertised: yes`; a UDS plist still renders
+  `socket: …`; the probe is invoked with `--host`/`--port` for a TCP agent (argv
+  shim) and `--socket-path` for a UDS agent. `stt-discover` parses a synthetic
+  browse result; empty/absent-`zeroconf` degrades cleanly.
+
+### Phase 6 — docs + trust-model update + plan completion
 
 **Impl files:** `README.md`, `docs/dev_plans/20260607-feature-mdns-lan-discovery.md`
 **Test files:** (docs)
-**Test command:** `rg -n "mDNS|allow-lan|_stt._tcp" README.md`
+**Test command:** `rg -n "mDNS|allow-lan|_stt._tcp|stt-discover" README.md`
 **Validation cmd:** `uv run pytest -q`
 
 - Update README "V1 scope" trust-model bullets: loopback default preserved;
@@ -259,6 +299,12 @@ _(to be filled during implementation)_
       degrades cleanly (server still serves).
 - [ ] Installer renders a TCP variant (host/port/allow-lan/advertise/auth) with
       the existing validation posture; UDS snapshot unchanged.
+- [ ] `just stt-list` shows `endpoint: host:port` + `advertised: yes/no` for TCP
+      agents and `socket: …` for UDS agents, deriving the endpoint from each
+      plist's ProgramArguments (not the hardcoded map), and probes each via the
+      matching endpoint flags.
+- [ ] `just stt-discover` lists `_stt._tcp` services on the LAN (instance name,
+      host:port, TXT), including remote hosts; tolerates no-results / no-`zeroconf`.
 - [ ] `server.hello` payload + `PROTOCOL_VERSION` unchanged; no Koda-pinned
       signature changed (no pin bump) — verified.
 - [ ] README trust-model/V1-scope updated; multicast + wire-protocol + exposure
@@ -284,6 +330,13 @@ _(to be filled during implementation)_
   path (`server.py:921`), not just clean exit.
 - **Installer safety:** the host/port render must keep the allowlist-validation /
   plistlib posture — no `sed` substitution, hostile host/port rejected.
+- **Cross-PR sequencing (Phase 5):** the justfile updates depend on PR #9 (which
+  introduces the justfile) being merged into `main` first; this branch must be
+  rebased on it before Phase 5. If PR #9 is not yet merged when the rest of this
+  plan lands, Phase 5 splits into a follow-up. Reviewer: confirm Phase 5's
+  `stt-list` change derives the endpoint from the plist (so a future fourth
+  transport doesn't silently fall back to UDS) and does not reintroduce the
+  hardcoded-map-as-source-of-truth that PR #9's review flagged.
 
 ## Final Results
 
