@@ -107,6 +107,27 @@ item verifies this.
 
 ## Implementation Checklist
 
+> **Branch state:** this branch has been **rebased onto `origin/main`** (PR #9 /
+> the justfile is now present), so Phase 5 has a real `justfile` to modify and
+> Phases 1-3 edit a current `server.py`/installer. No outstanding rebase.
+
+### Phase 0 — pin `zeroconf` + API smoke test (de-risk the external dep)
+
+**Impl files:** `pyproject.toml`
+**Test files:** `tests/test_advertise_smoke.py` (new)
+**Test command:** `uv run --extra advertise pytest tests/test_advertise_smoke.py -q`
+
+- Add `zeroconf` to a new `[project.optional-dependencies] advertise` extra with a
+  **pinned lower bound** (e.g. `zeroconf>=0.131`); base install stays
+  `websockets`-only. Resolve the **sync vs async** question here: the server runs
+  inside an asyncio loop, so the advertiser MUST NOT call blocking `zeroconf`
+  registrar methods directly on the loop — decide between `AsyncZeroconf` and
+  wrapping the sync `Zeroconf` calls in `asyncio.to_thread(...)` (default:
+  sync + `to_thread` with a bounded timeout, simpler to reason about).
+- Smoke test: construct a `ServiceInfo` with the *exact* kwargs Phase 2 will use
+  (type `_stt._tcp.local.`, a sample instance name, a sample TXT dict) so the
+  assumed API shape is verified before any other phase builds on it.
+
 ### Phase 1 — gated LAN bind + auth-on-non-loopback
 
 **Impl files:** `stt_server/server.py`, `stt_server/__main__.py`
@@ -116,15 +137,27 @@ item verifies this.
 - Replace the hard loopback-only `ValueError` (`server.py:114`) with a gate:
   loopback always allowed; non-loopback allowed only when `allow_lan` is set on
   `ServerConfig`. Keep the "socket_path or host+port" invariant (`:112`).
-- Add `--allow-lan` / `PIPECAT_STT_ALLOW_LAN` and `--insecure-lan` to the serve
-  CLI (`__main__.py` `_add_endpoint_flags` / `_cmd_serve`), threaded into
-  `ServerConfig`.
-- In `start()`, when bound non-loopback: refuse (raise/exit) without an auth
-  token unless `insecure_lan`; otherwise emit the existing warning. Keep the
-  loopback/UDS paths byte-for-byte unchanged.
+- **Widen `serve()`'s signature** (`server.py:885-900`) with `allow_lan` /
+  `insecure_lan` (and, in Phase 2, `advertise`) and pass them into the
+  `ServerConfig(...)` construction at `server.py:900`. `serve()` — not just
+  `_cmd_serve`/`ServerConfig` — is the integration seam; the new config cannot
+  reach `ServerConfig` otherwise.
+- Add `--allow-lan` / `PIPECAT_STT_ALLOW_LAN` and `--insecure-lan` **directly on
+  the `p_serve` subparser** (alongside `--backend`/`--model`/`--log-level`), NOT
+  in the shared `_add_endpoint_flags` — that helper is also used by `p_status`
+  (`__main__.py:378`), and these are serve-only flags.
+- In `start()`, when bound non-loopback without a token: **raise a catchable
+  exception** (`ValueError`/`RuntimeError`) — NOT `sys.exit` (which would kill the
+  test process and is only acceptable at the `__main__` CLI seam). `insecure_lan`
+  downgrades to the existing warning. Keep loopback/UDS paths byte-for-byte
+  unchanged.
+- A non-loopback bind to `0.0.0.0`/`::` emits a **distinct** "exposes every
+  interface" warning (separate from the missing-token message).
 - Tests: non-loopback rejected without opt-in; accepted with opt-in + token;
-  refused with opt-in but no token; `--insecure-lan` downgrades to warn;
-  `0.0.0.0` warns; loopback + UDS paths unchanged (existing tests stay green).
+  **`start()` raises (assert via `pytest.raises`)** with opt-in but no token;
+  `--insecure-lan` downgrades to a `caplog`-asserted warning and starts; `0.0.0.0`
+  emits its own distinct warning substring; loopback + UDS paths unchanged
+  (existing tests stay green).
 
 ### Phase 2 — mDNS advertiser (in-process, deregister on shutdown)
 
@@ -136,16 +169,46 @@ item verifies this.
   per-backend instance name, TXT from `protocol.py` + `ServerConfig`), register
   via `zeroconf`, expose `register()` / `unregister()`. Lazy-import `zeroconf` so
   a base install without the extra still imports the module.
+- **Run zeroconf off the event loop.** Per Phase 0, the sync registrar calls
+  (`register_service`/`unregister_service`/`close`) run via
+  `asyncio.to_thread(...)` with a **bounded timeout**, so a blocking/hanging
+  registrar never stalls the serve loop or the shutdown drain.
+- **Instance name must be collision-safe across hosts.** Use
+  `<backend>-<hostname>` (e.g. `nemotron-macmini`), or rely on the zeroconf
+  library's conflict-rename and log the final registered name — two Mac minis
+  each running `nemotron` must not collide on one instance name.
+- **Advertised address (multi-NIC).** `listening_port()` returns only the port,
+  not the bound address. Refuse `--advertise` when the bind host is `0.0.0.0`/`::`
+  *unless* an explicit advertised address is supplied (e.g.
+  `--advertise-address 172.16.0.15`); otherwise advertise the specific `--host`.
+  Log which address was advertised.
+- **TXT size guard.** Validate the encoded TXT against DNS-SD limits (≤255 B per
+  key/value string, ~1300 B total) before registering; an over-long `model`/
+  `backend` string must fail *advertisement only* (log naming the over-long key)
+  and **never** fail the server bind.
 - Wire into `serve()`: register after bind using the real bound port
   (`server.listening_port()` / the `ready` callback, `server.py:893,916`),
   deregister in the `finally: await server.shutdown()` block (`:921`). Best-effort
-  — registration failure logs and continues.
-- Add `--advertise` / `PIPECAT_STT_ADVERTISE`; add `zeroconf` as an
-  `[project.optional-dependencies] advertise` extra.
-- Tests: TXT schema matches `server.hello` audio/backend/protocol values
-  (assert against `protocol.py` constants so drift fails CI); `register`/
-  `unregister` lifecycle (mock/fake the `zeroconf` registrar — no real multicast
-  in CI); advertiser absent (`zeroconf` not installed) degrades cleanly.
+  — registration failure logs and continues serving.
+- Add `--advertise` / `PIPECAT_STT_ADVERTISE` (+ `--advertise-address`); plumb
+  through the widened `serve()` signature (Phase 1). The `advertise` extra is
+  added in Phase 0.
+- Tests (fake/mock the `zeroconf` registrar — no real multicast in CI):
+  - **Drift test:** build the *actual* `server.hello` payload AND the TXT dict
+    from the *same* server+backend instance, assert field-by-field equality for
+    `{backend, model, protocol_version, format, rate, channels}` — this catches
+    `backend`/`model` drift (runtime-sourced), which a bare compare-to-`protocol.py`
+    test would miss. `auth` (`required`/`none`) has no `hello` counterpart — assert
+    it separately from `ServerConfig.auth_token` presence.
+  - **Deregister-on-shutdown:** call `serve(..., install_signal_handlers=False,
+    ready=…)` with a fake advertiser injected, set the stop future from `ready`,
+    assert `unregister()` ran exactly once in the `finally`.
+  - **Registration-error path:** fake `register_service` *raises*; assert the
+    server still reaches serving state (a client can connect) — distinct from the
+    missing-`zeroconf` case.
+  - **Missing `zeroconf`:** advertiser absent degrades cleanly.
+  - **TXT overflow:** an over-long `model` fails advertisement (logged) but the
+    server still binds + serves.
 
 ### Phase 3 — TCP install path
 
@@ -155,10 +218,15 @@ item verifies this.
 
 - `render_stt_plist.py`: add a host/port ProgramArguments branch (currently
   `--socket-path`-only, lines 117-129), passing `--allow-lan` / `--advertise` /
-  auth-file through. Keep the allowlist-validation / plistlib-escaping posture
-  (no `sed` substitution) — validate host/port like the existing args.
+  `--advertise-address` / auth-file through. **Make `SOCKET_PATH` conditional:**
+  today `_require("SOCKET_PATH", ...)` (`:99-101`) `sys.exit(2)`s before any
+  host/port branch — change to require **exactly one of** UDS (`SOCKET_PATH`) xor
+  TCP (`HOST`+`PORT`). Add `_HOST_RE` / `_PORT_RE` allowlist patterns (only
+  `_ABSPATH_RE`/`_MODEL_RE`/`_BACKEND_RE`/`_LABEL_RE` exist today, `:42-45`),
+  keeping the no-`sed` / plistlib-escaping posture.
 - `install_stt_agent.sh`: read `PIPECAT_STT_HOST` / `PIPECAT_STT_PORT` (+
-  advertise/allow-lan) env; when set, render the TCP variant; default stays UDS.
+  advertise/allow-lan/advertise-address) env; when set, render the TCP variant;
+  default stays UDS. Validate exactly-one-of UDS/TCP is configured.
 - Tests: a TCP-mode render snapshot (host/port/allow-lan/advertise in
   ProgramArguments, no `--socket-path`); UDS snapshot unchanged; hostile
   host/port values rejected by the validator.
@@ -169,12 +237,19 @@ item verifies this.
 **Test files:** `tests/test_client_browse.py` (new)
 **Test command:** `uv run pytest tests/test_client_browse.py -q`
 
+- **Keep/drop decision is a gate at the end of Phase 3** (before Phase 5 starts),
+  so Phase 5 knows whether to import this helper or take the direct-`zeroconf`/
+  `dns-sd` path — not discovered mid-Phase-5.
 - Add an **additive** `browse_stt_services()` helper (lazy `zeroconf` import) that
   returns discovered services + parsed TXT. Do NOT change `resolve_endpoint_from_env`
   or any pinned signature. Skip/guard if `zeroconf` is absent.
-- Tests: parses a synthetic `ServiceInfo` into the expected dict; absent
+- **Pin the parsed-dict contract** (shared by Phase 5's `stt-discover` tests):
+  zeroconf TXT values arrive as `bytes` and must be decoded to `str`; keys are
+  `str`; `auth` is the literal string `"required"`/`"none"` (not a bool). State
+  the exact dict shape so Phase 4 and Phase 5 fixtures assert the same thing.
+- Tests: parses a synthetic `ServiceInfo` into the expected (decoded) dict; absent
   `zeroconf` → clear, non-fatal behaviour. (Phase is optional — may be deferred
-  if scope tightens; mark explicitly if dropped.)
+  if scope tightens; if dropped, Phase 5 takes the direct path — see the gate.)
 
 ### Phase 5 — justfile: endpoint-aware `stt-list` + `stt-discover`
 
@@ -183,8 +258,10 @@ item verifies this.
 **Test command:** `uv run pytest tests/test_justfile_recipes.py -q`
 **Validation cmd:** `just stt-list`
 
-- **Depends on PR #9 (the justfile) being merged into `main`** — see Sequencing.
-  Rebase this branch on it before starting this phase.
+- **PR #9 (the justfile) is merged into `main` and this branch is rebased on it**
+  (done at review time), so the `justfile` is present to modify. Requires the
+  `[advertise]` extra / `zeroconf` lazy-import contract from Phase 0/2 if
+  `stt-discover` uses the Python helper.
 - `stt-list`: derive each agent's endpoint from its **plist ProgramArguments**
   (parse `--socket-path` vs `--host`/`--port`) instead of the hardcoded socket
   map. Print `socket: <path>` for UDS agents and `endpoint: <host>:<port>` for
@@ -216,6 +293,14 @@ item verifies this.
 - Document caveats: LAN must pass mDNS multicast; clients implement the wire
   protocol themselves; `0.0.0.0` vs specific-IP exposure; token rotation is
   manual (change server + every client, restart).
+- **Threat model (explicit).** Document what a same-LAN / on-path attacker gains
+  under the cleartext-bearer-over-`ws://` model: can sniff + replay the bearer,
+  stream audio, read transcripts/status, and mDNS-spoof clients toward a rogue
+  server. State the acceptance condition: only run this on a trusted LAN (or use
+  `wss://`). Reconcile the two guards in prose so they don't read as
+  contradictory — the client-side `is_cleartext_remote` warning
+  (`client.py:44-63`) is informational; the server-side require-token-on-LAN is
+  the enforced control.
 - Mark plan Complete, fill Final Results.
 
 ## Technical Specifications
@@ -258,15 +343,20 @@ item verifies this.
 - `zeroconf` is **not** present anywhere today — this PR adds it as a new optional
   `advertise` extra (and the browse helper guards on its presence).
 
-### Open design decisions (resolve in review)
+### Design decisions (resolved at review)
 
 - **Service type:** `_stt._tcp` has no IANA registration; a vendor-prefixed
   `_pipecat-stt._tcp` is more correct for public networks but more verbose for
-  ESP-IDF browse config. Default to `_stt._tcp` for the private LAN; note the
-  tradeoff.
-- **`--allow-lan` granularity:** boolean opt-in vs an explicit allowed-host value.
-  Boolean is simpler; explicit-IP is tighter. Default boolean opt-in + bind a
-  specific `--host`.
+  ESP-IDF browse config. **Decision:** `_stt._tcp` for the private LAN; note the
+  tradeoff in docs.
+- **`--allow-lan` granularity:** **Decision:** boolean opt-in + a specific
+  `--host`; binding `0.0.0.0`/`::` is permitted under the opt-in but warns, and
+  `--advertise` with a wildcard host requires an explicit `--advertise-address`.
+- **zeroconf sync vs async:** **Decision:** sync `Zeroconf` calls wrapped in
+  `asyncio.to_thread(...)` with a bounded timeout (Phase 0 pins the version and
+  smoke-tests the `ServiceInfo` API first).
+- **Instance naming:** **Decision:** `<backend>-<hostname>` to avoid collisions
+  across hosts; fall back to zeroconf conflict-rename and log the final name.
 
 ## Testing Notes
 
@@ -276,8 +366,16 @@ item verifies this.
   logic is unit-testable). Installer tests reuse the snapshot + stub-`launchctl`
   patterns already in the repo.
 - The genuinely manual checks (document, don't automate): a real ESP32/robot
-  browsing `_stt._tcp` on the actual LAN and streaming audio; `0.0.0.0` exposure
+  browsing `_stt._tcp` on the actual LAN and streaming audio; **a real
+  non-loopback bind (e.g. `--host 172.16.0.15`) actually succeeds** (no path has
+  ever bound a LAN IP — the unit tests only exercise loopback + `allow_lan`, so
+  "TCP bind works once the guard is relaxed" is otherwise an inference); the
+  advertiser emitting real goodbye packets on shutdown; `0.0.0.0` exposure
   behaviour; multicast traversal on the target network.
+- **Koda no-pin-bump is a review-time invariant, not a new test:** verified by
+  the unchanged pinned-client imports + `PROTOCOL_VERSION` assertions in the
+  existing suite staying green (optionally a one-line `assert
+  P.PROTOCOL_VERSION == "0.1"` guard). Don't add a bespoke test for it.
 
 ## Issues & Solutions
 
@@ -288,15 +386,30 @@ _(to be filled during implementation)_
 - [ ] Loopback + UDS binds behave exactly as before (existing tests green, no
       opt-in needed).
 - [ ] Non-loopback `--host` is rejected without `--allow-lan`; accepted with it.
-- [ ] Non-loopback bind refuses to start without an auth token unless
-      `--insecure-lan`; `0.0.0.0` warns about all-interface exposure.
+- [ ] Non-loopback bind without a token makes `start()` **raise a catchable
+      exception** (asserted via `pytest.raises`, not `sys.exit`); `--insecure-lan`
+      downgrades to a `caplog`-asserted warning and starts; `0.0.0.0` emits its own
+      distinct all-interface-exposure warning.
+- [ ] New serve-only flags live on `p_serve`, not the shared `_add_endpoint_flags`
+      (do not appear on `stt_server status`); `serve()`'s signature is widened to
+      thread them into `ServerConfig`.
 - [ ] Auth *mechanism* unchanged (`hmac.compare_digest` bearer); only the
       *requirement* on non-loopback is new.
-- [ ] `--advertise` registers one `_stt._tcp` service per server with TXT
-      `backend`/`model`/`protocol_version`/`format`/`rate`/`channels`/`auth`,
-      sourced from `protocol.py` so a test fails CI on drift from `server.hello`.
-- [ ] Advertiser deregisters on SIGINT/SIGTERM shutdown; missing `zeroconf`
-      degrades cleanly (server still serves).
+- [ ] `--advertise` registers one `_stt._tcp` service per server, instance name
+      `<backend>-<hostname>`, with TXT
+      `backend`/`model`/`protocol_version`/`format`/`rate`/`channels`/`auth`; a
+      drift test builds `server.hello` + TXT from the *same* instance and asserts
+      field-by-field equality (incl. `backend`/`model`); `auth` tested separately.
+- [ ] zeroconf registrar calls run via `asyncio.to_thread` with a bounded timeout
+      (never block the serve loop / shutdown drain).
+- [ ] `--advertise` with a wildcard host (`0.0.0.0`/`::`) requires an explicit
+      `--advertise-address`; the advertised address is logged.
+- [ ] TXT exceeding DNS-SD size limits fails *advertisement only* (logged, names
+      the over-long key) and never the server bind.
+- [ ] Advertiser deregisters on SIGINT/SIGTERM shutdown (asserted via an in-process
+      `serve(install_signal_handlers=False, ready=…)` test with a fake advertiser);
+      a registration *error* and a missing `zeroconf` both degrade cleanly (server
+      still serves) — both paths tested.
 - [ ] Installer renders a TCP variant (host/port/allow-lan/advertise/auth) with
       the existing validation posture; UDS snapshot unchanged.
 - [ ] `just stt-list` shows `endpoint: host:port` + `advertised: yes/no` for TCP
@@ -308,7 +421,11 @@ _(to be filled during implementation)_
 - [ ] `server.hello` payload + `PROTOCOL_VERSION` unchanged; no Koda-pinned
       signature changed (no pin bump) — verified.
 - [ ] README trust-model/V1-scope updated; multicast + wire-protocol + exposure
-      caveats documented.
+      caveats documented; an explicit **threat-model** note (same-LAN sniff/replay,
+      audio/transcript exposure, mDNS-spoofing) with the trusted-LAN acceptance
+      condition, reconciling the client cleartext-warning vs server require-token.
+- [ ] `zeroconf` pinned in the `advertise` extra; a Phase 0 smoke test constructs
+      `ServiceInfo` with the exact Phase 2 kwargs.
 - [ ] `zeroconf` is an optional extra, not a base dep; `uv run pytest` green;
       `ruff format` + `ruff check` clean.
 
@@ -329,15 +446,30 @@ _(to be filled during implementation)_
   take down a serving instance; deregistration must run on the signal-shutdown
   path (`server.py:921`), not just clean exit.
 - **Installer safety:** the host/port render must keep the allowlist-validation /
-  plistlib posture — no `sed` substitution, hostile host/port rejected.
-- **Cross-PR sequencing (Phase 5):** the justfile updates depend on PR #9 (which
-  introduces the justfile) being merged into `main` first; this branch must be
-  rebased on it before Phase 5. If PR #9 is not yet merged when the rest of this
-  plan lands, Phase 5 splits into a follow-up. Reviewer: confirm Phase 5's
-  `stt-list` change derives the endpoint from the plist (so a future fourth
+  plistlib posture — no `sed` substitution, hostile host/port rejected; the
+  `SOCKET_PATH`-required check becomes UDS-xor-TCP (don't break the UDS default).
+- **Event-loop safety (Codex):** zeroconf is sync — confirm registrar calls run
+  via `asyncio.to_thread` with a bounded timeout so a blocked registrar can't
+  stall serve/shutdown.
+- **Network correctness (Codex):** multi-NIC advertised-address policy (no
+  wildcard advertise without `--advertise-address`); instance-name collisions
+  across hosts (`<backend>-<hostname>`); TXT DNS-SD size limits fail advertisement
+  only, not the bind.
+- **Integration seam:** `serve()`'s signature (not just `_cmd_serve`) must carry
+  the new config; serve-only flags must not leak onto `_add_endpoint_flags`/
+  `status`.
+- **Testability:** the non-loopback-no-token refusal raises a catchable exception
+  (not `sys.exit`); deregister-on-shutdown and registration-error paths have
+  concrete in-process tests.
+- **Cross-PR sequencing (Phase 5):** PR #9 is merged and **this branch is rebased
+  on it** (done at review time), so the `justfile` is present. Reviewer: confirm
+  Phase 5's `stt-list` derives the endpoint from the plist (so a future fourth
   transport doesn't silently fall back to UDS) and does not reintroduce the
-  hardcoded-map-as-source-of-truth that PR #9's review flagged.
+  hardcoded-map-as-source-of-truth that PR #9's review flagged; the Phase 4
+  keep/drop gate is decided before Phase 5 starts.
 
 ## Final Results
 
 _(to be filled on completion)_
+
+<!-- reviewed: 2026-06-07 @ 5c75e4de4f67a20c24306e12b6199bbdbc899918 -->
