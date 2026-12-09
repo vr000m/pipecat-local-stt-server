@@ -28,6 +28,8 @@ DEFAULT_KYUTAI_MODEL = "kyutai/stt-1b-en_fr-mlx"
 # Moonshine's ``--model`` is a spec, not a repo id: ``[<arch>][@<lang>[,<lang>...]]``
 # (see ``backends.moonshine.parse_model_spec``).
 DEFAULT_MOONSHINE_MODEL = "medium-streaming@en"
+# Cohere Transcribe 2 (2B). ``cohere-transcribe-2.0-nano`` (450M) is the small variant.
+DEFAULT_COHERE_MODEL = "CohereLabs/cohere-transcribe-2.0"
 
 # Hub commit each pinned default loads, so a push to the repo's ``main`` cannot
 # change the weights under a released server. Keyed by the exact repo id: any
@@ -72,6 +74,7 @@ BACKENDS: dict[str, BackendEntry] = {
     "nemotron": BackendEntry(
         "stt_server.backends.nemotron", "NemotronBackend", DEFAULT_NEMOTRON_MODEL
     ),
+    "cohere": BackendEntry("stt_server.backends.cohere", "CohereBackend", DEFAULT_COHERE_MODEL),
     # The kyutai loader fetches by Hub repo id (``hf_hub_download``) only.
     "kyutai": BackendEntry(
         "stt_server.backends.kyutai",

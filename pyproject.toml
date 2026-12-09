@@ -40,6 +40,9 @@ parakeet = ["websockets>=16,<17", "parakeet-mlx>=0.5.1", "numpy>=1.26"]
 # (Blaizzy/mlx-audio#774, merged 2026-06-05); earlier releases lacked it, which
 # previously forced a git-pinned dev group. Now a clean, PyPI-installable extra.
 nemotron = ["websockets>=16,<17", "mlx-audio>=0.4.4", "numpy>=1.26"]
+# Full server install with the Cohere Transcribe 2 backend (via mlx-audio).
+# mlx-audio>=0.6.10 is the first PyPI release carrying cohere_asr_v2 (2026-12-07).
+cohere = ["websockets>=16,<17", "mlx-audio>=0.6.10", "numpy>=1.26"]
 # Full server install with the Kyutai streaming STT backend (via moshi_mlx;
 # default model kyutai/stt-1b-en_fr-mlx, English + French, CC-BY-4.0).
 # moshi_mlx pins mlx<0.27 and huggingface-hub<0.29, which the other MLX extras
@@ -60,6 +63,7 @@ conflicts = [
     [{ extra = "kyutai" }, { extra = "mlx" }],
     [{ extra = "kyutai" }, { extra = "parakeet" }],
     [{ extra = "kyutai" }, { extra = "nemotron" }],
+    [{ extra = "kyutai" }, { extra = "cohere" }],
 ]
 
 [dependency-groups]
