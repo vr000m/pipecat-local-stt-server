@@ -13,6 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reference into [Transport security](docs/security.md) and
   [Testing and benchmarks](docs/testing.md). Existing operations links remain
   valid; runtime behaviour is unchanged.
+- Refreshed `uv.lock` to the latest releases (mlx 0.32, mlx-audio 0.6.10,
+  parakeet-mlx 0.8). On synthetic test clips, Whisper, Parakeet, Moonshine and
+  Kyutai transcripts are unchanged apart from one capital letter in Whisper's
+  long-clip output.
+
+### Known issues
+
+- Nemotron whole-file decoding is about 1.5x to 4x slower on mlx-audio 0.6.x
+  than on 0.4.4, growing with clip length, and the short test clip gains a
+  comma. mlx-audio now runs the encoder in streaming chunks. Tracked upstream
+  in [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
 
 ## [0.6.0] - 2026-11-16
 
