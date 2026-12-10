@@ -990,6 +990,9 @@ def test_live_one_shot_matches_generate_and_is_not_slower(tmp_path, caplog):
         streaming_era = "chunk_duration" in inspect.signature(model.generate).parameters
         # The load-time probe passed on the real model (16 kHz front end, internals intact).
         assert backend._oneshot_enabled is streaming_era
+        # Untimed warm-up of the reference path so the baseline is steady-state (on
+        # 0.6.x the backend calls above never touched the streaming decoder).
+        model.generate(str(wav_path), language="auto")
         t0 = time.perf_counter()
         generate_text = model.generate(str(wav_path), language="auto").text.strip()
         generate_s = time.perf_counter() - t0

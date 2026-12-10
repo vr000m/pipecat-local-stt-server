@@ -28,6 +28,14 @@ matches ``generate()``: re-run the live parity test
 ``test_live_one_shot_matches_generate_and_is_not_slower`` (which needs the weights
 cached) whenever ``uv.lock`` bumps mlx-audio.
 
+The one-shot pass is the full-file encoder that mlx-audio 0.4.x ``generate()`` used,
+so for the final partial chunk of an utterance its attention can differ slightly from
+0.6.x streaming ``generate()`` (streaming puts all remaining frames in one attention
+chunk; the full encoder masks fixed chunks). This matches this server's behaviour
+before the streaming change, and the text matched on the verified clips (the live
+parity test checks it). ``_same_window_as_streaming`` covers only the left-context
+window, not this tail difference.
+
 Memory is the trade-off the streaming path exists for. Measured on Apple silicon
 with mlx 0.32 / mlx-audio 0.6.10: peak about 2.8 GB at 30 s and 3.0 GB at 60 s for
 one-shot, against a flat 2.2 GB for ``generate()``. Earlier single runs reached
