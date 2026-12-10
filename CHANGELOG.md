@@ -18,12 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Kyutai transcripts are unchanged apart from one capital letter in Whisper's
   long-clip output.
 
-### Known issues
+### Fixed
 
-- Nemotron whole-file decoding is about 1.5x to 4x slower on mlx-audio 0.6.x
-  than on 0.4.4, growing with clip length, and the short test clip gains a
-  comma. mlx-audio now runs the encoder in streaming chunks. Tracked upstream
-  in [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
+- Nemotron decodes utterances up to 60 s in one encoder pass again. mlx-audio
+  0.6.x `generate()` encodes in streaming chunks, which was 1.5x to 4x slower
+  than 0.4.x on a whole utterance and added a comma to one test clip; with the
+  one-shot pass the test clips are about 2x to 5x faster than on 0.6.x
+  `generate()` and the text matches 0.4.4. Longer audio, and any failure of the one-shot path,
+  use `generate()`. See [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
 
 ## [0.6.0] - 2026-11-16
 
