@@ -6,27 +6,34 @@ mlx-audio 0.4.x ``generate()`` ran the encoder once over the whole file, then th
 greedy RNN-T decoder. From 0.6.x ``generate()`` (and ``decode()``) route a
 ``chunked_limited`` checkpoint such as Nemotron 3.5 through a cache-aware streaming
 encoder instead: about 1.1 s per chunk, all 24 layers per chunk. That bounds memory
-(about 2 GB flat) but is 1.5x-4x slower on a complete utterance, growing with its
-length. A server that decodes after end-of-turn has the whole utterance and pays the
-streaming cost for nothing. Upstream report:
+but makes ``generate()`` 1.5x-4x slower than 0.4.x on a complete utterance, growing
+with its length. A server that decodes after end-of-turn has the whole utterance and
+pays the streaming cost for nothing. Upstream report:
 https://github.com/Neywa-Labs/mlx-audio/issues/1285
 
 This module re-runs the one-shot steps that 0.6.x still contains (the
 non-streaming branch of ``decode()``: ``encoder`` -> ``apply_prompt`` ->
-``GreedyDecoderState``). It depends on mlx-audio internals, so every use is
-feature-detected and :func:`transcribe_oneshot` is only ever called inside a
+``GreedyDecoderState``). It depends on mlx-audio internals, so the backend decides
+once per process, right after the model loads, whether to use it: the model must
+pass :func:`oneshot_applies` and a :func:`probe` decode of a fixed synthetic input
+must succeed. Each per-utterance :func:`transcribe_oneshot` call still runs inside a
 ``try`` whose fallback is the normal ``model.generate()``.
 
+``chunk_duration`` in ``generate()``'s signature is the marker for "``generate()``
+streams". Remove this workaround once upstream ``generate()`` decodes a whole
+utterance in one encoder pass again (mlx-audio#1285).
+
 Memory is the trade-off the streaming path exists for. Measured on Apple silicon
-with mlx 0.32 / mlx-audio 0.6.10: peak 2.7 GB at 36 s, 3.5 GB at 120 s and 6.2 GB
-at 300 s for one-shot, against a flat 2.0 GB for streaming. Callers therefore use
-this only up to :data:`ONESHOT_MAX_SECONDS` and fall back to ``generate()`` above it.
+with mlx 0.32 / mlx-audio 0.6.10: peak about 2.8 GB at 30 s and 3.0 GB at 60 s for
+one-shot, against a flat 2.2 GB for ``generate()``. Earlier single runs reached
+3.5 GB at 120 s and 6.2 GB at 300 s. Callers therefore use this only up to
+:data:`ONESHOT_MAX_SECONDS` and fall back to ``generate()`` above it.
 """
 
 from __future__ import annotations
 
-import functools
 import inspect
+import traceback
 from types import SimpleNamespace
 from typing import Any
 
@@ -44,16 +51,25 @@ ONESHOT_MIN_SECONDS = 0.05
 # What ``generate()`` needs to look like for the one-shot path to apply.
 _REQUIRED_ATTRS = ("encoder", "apply_prompt", "default_att_context_size", "preprocessor_config")
 
+# Probe input: 0.5 s of quiet, seeded noise at 16 kHz. Fixed, so nothing a client
+# sends can change whether the one-shot path is enabled.
+_PROBE_SAMPLES = 8_000
+_PROBE_SEED = 1285
 
-def oneshot_applies(model: Any) -> bool:
-    """Whether ``model`` is a streaming-era ``chunked_limited`` Nemotron checkpoint.
+
+def oneshot_applies(model: Any, *, sample_rate: int) -> bool:
+    """Whether ``model`` is a streaming-era ``chunked_limited`` Nemotron checkpoint
+    whose front end takes ``sample_rate`` audio as it is.
 
     False for anything else, so the caller uses ``generate()``:
 
     * an mlx-audio whose ``generate()`` has no ``chunk_duration`` parameter (0.4.x):
       its ``generate()`` is already one-shot;
     * a buffered checkpoint (Nemotron Unified): it takes a different offline path;
-    * a model missing any attribute the one-shot steps read.
+    * a model missing any attribute the one-shot steps read;
+    * a checkpoint whose preprocessor sample rate is not ``sample_rate`` or is
+      unknown: ``generate()`` resamples a file to that rate, the one-shot path
+      does not.
     """
     try:
         if "chunk_duration" not in inspect.signature(model.generate).parameters:
@@ -65,20 +81,20 @@ def oneshot_applies(model: Any) -> bool:
     style = getattr(getattr(model, "encoder_config", None), "att_context_style", None)
     if style != "chunked_limited":
         return False
-    return all(hasattr(model, name) for name in _REQUIRED_ATTRS)
+    if not all(hasattr(model, name) for name in _REQUIRED_ATTRS):
+        return False
+    return getattr(model.preprocessor_config, "sample_rate", None) == sample_rate
 
 
 class OneshotUnavailable(RuntimeError):
     """The mlx-audio internals the one-shot path needs are missing or have moved.
 
-    Raised only by the import/lookup phase, never by a decode, so a caller can
-    disable the path for the process without a request being able to trigger it.
+    Raised only by the import/lookup phase, never by a decode.
     """
 
 
-@functools.cache
 def _load_internals() -> SimpleNamespace:
-    """Import the mlx-audio pieces once; ``OneshotUnavailable`` if they are gone."""
+    """Import the mlx-audio pieces; ``OneshotUnavailable`` if they are gone."""
     try:
         import mlx.core as mx  # type: ignore
         from mlx_audio.stt.models.nemo.alignment import (  # type: ignore
@@ -100,33 +116,55 @@ def _load_internals() -> SimpleNamespace:
     )
 
 
+def _decode(k: SimpleNamespace, model: Any, pcm: bytes, language: str) -> str:
+    import numpy as np  # type: ignore
+
+    mx = k.mx
+    # PCM16LE -> float32 in [-1, 1), the scaling ``load_audio`` applies to a WAV.
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+    mel = k.log_mel_spectrogram(mx.array(samples), model.preprocessor_config)
+    if mel.ndim == 2:
+        mel = mx.expand_dims(mel, 0)
+    encoded, lengths = model.encoder(mel, att_context_size=model.default_att_context_size)
+    encoded = model.apply_prompt(encoded, language)
+    mx.eval(encoded, lengths)
+    hypothesis = k.GreedyDecoderState(model).decode(encoded[:, : int(lengths[0])], 0)
+    return k.sentences_to_result(k.tokens_to_sentences(hypothesis)).text.strip()
+
+
 def transcribe_oneshot(model: Any, pcm: bytes, language: str) -> str:
     """Decode ``pcm`` (PCM16LE mono 16 kHz) in one encoder pass; return the text.
 
     Mirrors the non-streaming branch of mlx-audio 0.6.x ``NemotronASR.decode()``.
 
-    Raises :class:`OneshotUnavailable` if the internals are missing (the caller
-    disables the path for the process). Anything raised while decoding propagates
-    unchanged, including ``AttributeError`` / ``TypeError`` / ``ValueError`` from a
-    bad client-supplied ``language``: the caller falls back to ``generate()`` for
-    that utterance only and must not read it as the internals having moved.
+    Raises :class:`OneshotUnavailable` if the internals are missing. Anything raised
+    while decoding propagates unchanged, including ``AttributeError`` /
+    ``TypeError`` / ``ValueError`` from a bad client-supplied ``language``: the
+    caller falls back to ``generate()`` for that utterance only.
+    """
+    k = _load_internals()
+    try:
+        # The arrays live only in ``_decode``'s frame, so they are freed before the
+        # cache is cleared below; otherwise their buffers return to the MLX cache
+        # after the clear and stay there while the server is idle.
+        return _decode(k, model, pcm, language)
+    except BaseException as exc:
+        # A traceback keeps every frame's locals (the arrays) alive.
+        traceback.clear_frames(exc.__traceback__)
+        raise
+    finally:
+        k.mx.clear_cache()
+
+
+def probe(model: Any, language: str) -> None:
+    """Decode a fixed synthetic input once; raises whatever the one-shot path raises.
+
+    The backend runs this right after loading the model and disables the one-shot
+    path for the process if it raises, so upstream drift (moved imports, changed
+    signatures) costs one failed probe instead of a failed attempt per utterance.
     """
     import numpy as np  # type: ignore
 
-    k = _load_internals()
-    mx = k.mx
-    # PCM16LE -> float32 in [-1, 1), the scaling ``load_audio`` applies to a WAV.
-    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-    try:
-        mel = k.log_mel_spectrogram(mx.array(samples), model.preprocessor_config)
-        if mel.ndim == 2:
-            mel = mx.expand_dims(mel, 0)
-        encoded, lengths = model.encoder(mel, att_context_size=model.default_att_context_size)
-        encoded = model.apply_prompt(encoded, language)
-        mx.eval(encoded, lengths)
-        hypothesis = k.GreedyDecoderState(model).decode(encoded[:, : int(lengths[0])], 0)
-        return k.sentences_to_result(k.tokens_to_sentences(hypothesis)).text.strip()
-    finally:
-        # The one-shot encoder holds large activations; release them before the next
-        # decode (``generate()`` does the same).
-        mx.clear_cache()
+    rng = np.random.default_rng(_PROBE_SEED)
+    pcm = rng.integers(-64, 64, _PROBE_SAMPLES, dtype=np.int16).astype("<i2").tobytes()
+    transcribe_oneshot(model, pcm, language)

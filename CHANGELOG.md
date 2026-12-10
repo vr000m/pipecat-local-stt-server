@@ -21,17 +21,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Nemotron decodes utterances up to 60 s in one encoder pass again. mlx-audio
-  0.6.x `generate()` encodes in streaming chunks, which was 1.5x to 4x slower
-  than 0.4.x on a whole utterance and added a comma to one test clip; with the
-  one-shot pass the test clips are about 2x to 5x faster than on 0.6.x
-  `generate()` and the text matches 0.4.4. The trade-off is memory: peak use
-  grows with utterance length (about 2.8 GB at 30 s and 3.0 GB at 60 s, against
-  a flat 2.2 GB for `generate()`). Longer audio, and any failure of the
-  one-shot path, use `generate()`. See
+  0.6.x `generate()` encodes in streaming chunks: on a whole utterance it is
+  1.5x to 4x slower than 0.4.x `generate()`, and it added a comma to one test
+  clip. The one-shot pass decodes the test clips about 2x to 5x faster than
+  0.6.x `generate()`, and the text matches 0.4.4. The trade-off is memory: peak
+  use grows with utterance length (about 2.8 GB at 30 s and 3.0 GB at 60 s,
+  against a flat 2.2 GB for `generate()`). The server checks once, when the
+  model loads, that the one-shot pass works with the installed mlx-audio; if
+  not, it logs one warning and uses `generate()` for every utterance. Audio
+  longer than 60 s, and an utterance whose one-shot decode fails, also use
+  `generate()`. See
   [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
-- Nemotron logs each decode's audio length, decode time and path (`oneshot` or
-  `generate`) at DEBUG level, without the transcript, so real utterance lengths
-  can be read from the server log with `--log-level DEBUG`.
+- Nemotron logs the audio length, decode time and path (`oneshot` or
+  `generate`) of each decode that completes, at DEBUG level and without the
+  transcript, so real utterance lengths can be read from the server log with
+  `--log-level DEBUG`.
 
 ## [0.6.0] - 2026-11-16
 
