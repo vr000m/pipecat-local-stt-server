@@ -1,4 +1,4 @@
-"""One-shot (whole-utterance) decode for Nemotron 3.5 on mlx-audio >= 0.5.
+"""One-shot (whole-utterance) decode for Nemotron 3.5 on streaming-era mlx-audio (0.6.x).
 
 Why this exists
 ---------------
@@ -34,6 +34,12 @@ from typing import Any
 # ``generate()``. Dictation utterances are far shorter. mlx-audio's own Nemotron
 # Unified path uses the same 60 s offline limit (``OFFLINE_MAX_SECONDS``).
 ONESHOT_MAX_SECONDS = 60.0
+
+# Shortest utterance worth the one-shot path. The mel front end raises ``ValueError``
+# ("Input is too short ... for n_fft=512") below a few hundred samples (observed at
+# 50 samples, fine at 400); ``generate()`` returns "" for those, so the caller sends
+# them there instead of logging a spurious one-shot failure. 50 ms holds no speech.
+ONESHOT_MIN_SECONDS = 0.05
 
 # What ``generate()`` needs to look like for the one-shot path to apply.
 _REQUIRED_ATTRS = ("encoder", "apply_prompt", "default_att_context_size", "preprocessor_config")

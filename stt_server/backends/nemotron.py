@@ -1,11 +1,15 @@
 """Nemotron 3.5 ASR backend for Apple Silicon via ``mlx-audio``.
 
 V1 is commit-oriented: we accumulate PCM16LE audio until ``end()`` is called,
-then run a single offline ``generate()`` decode and emit one ``delta`` plus one
-``completed`` event. True streaming partials are deferred — ``mlx-audio``
-exposes a ``stream_generate()`` entrypoint, but it is intentionally unused
-until a streaming wire protocol lands; Nemotron runs after smart-turn, so it
-always sees a complete utterance and offline ``generate()`` is sufficient.
+then run a single offline decode and emit one ``delta`` plus one ``completed``
+event. The decode is a one-shot encoder pass for utterances up to 60 s on
+mlx-audio 0.6.x (see ``_nemotron_oneshot``; 0.6.x ``generate()`` encodes in slower
+streaming chunks) and ``generate()`` otherwise: longer audio, a model the one-shot
+path does not apply to, or any failure of that path. True streaming partials are
+deferred — ``mlx-audio`` exposes a ``stream_generate()`` entrypoint, but it is
+intentionally unused until a streaming wire protocol lands; Nemotron runs after
+smart-turn, so it always sees a complete utterance and an offline decode is
+sufficient.
 
 Mirrors ``stt_server/backends/parakeet.py`` in structure: lazy import of the
 optional ``mlx-audio`` package, a backend-scoped asyncio + threading decode
@@ -21,8 +25,8 @@ Three-way ``language`` contract across backends:
     cross-backend ``"auto"``/blank sentinel to ``None`` (Whisper's own
     auto-detect; it has no ``"auto"`` token and would raise on one) — see
     ``mlx_whisper._normalize_language``;
-  * ``nemotron`` (this module) forwards ``language`` to ``generate()`` and,
-    when the client sends ``None``, falls back to ``DEFAULT_NEMOTRON_LANGUAGE``
+  * ``nemotron`` (this module) forwards ``language`` to the decoder (either
+    path) and, when the client sends ``None``, falls back to ``DEFAULT_NEMOTRON_LANGUAGE``
     (``"auto"`` — the model's own LID-over-40-locales default), so a client
     ``"auto"`` and a client ``None`` both reach the model's LID mode here.
 There is deliberately no shared abstraction/registry — the per-call kwarg plus
@@ -155,9 +159,10 @@ class _NemotronStream:
         mlx-audio 0.6.x ``generate()`` encodes a Nemotron 3.5 utterance in
         streaming chunks, 1.5x-4x slower than the one pass 0.4.x did (see
         ``_nemotron_oneshot``). Applies only when the model is a streaming-era
-        ``chunked_limited`` checkpoint and the utterance is short enough that the
-        one-shot encoder's memory is bounded. Never raises: any failure returns
-        ``None`` and the caller falls back to ``generate()``.
+        ``chunked_limited`` checkpoint and the utterance is long enough for the mel
+        front end yet short enough that the one-shot encoder's memory is bounded.
+        Never raises: any failure returns ``None`` and the caller falls back to
+        ``generate()``.
         """
         backend = self._backend
         if backend._oneshot_disabled or not _oneshot.oneshot_applies(model):
@@ -168,7 +173,9 @@ class _NemotronStream:
         if not isinstance(lang, str):
             return None
         seconds = len(pcm) / (AUDIO_SAMPLE_RATE_HZ * AUDIO_SAMPLE_WIDTH_BYTES * AUDIO_CHANNELS)
-        if seconds > _oneshot.ONESHOT_MAX_SECONDS:
+        if not _oneshot.ONESHOT_MIN_SECONDS <= seconds <= _oneshot.ONESHOT_MAX_SECONDS:
+            # Too short for the mel front end (``generate()`` yields "" quietly) or
+            # long enough that one-shot memory is unbounded: ``generate()`` either way.
             return None
         try:
             # ``frombuffer`` needs a whole number of int16 samples.

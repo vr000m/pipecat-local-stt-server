@@ -24,8 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.6.x `generate()` encodes in streaming chunks, which was 1.5x to 4x slower
   than 0.4.x on a whole utterance and added a comma to one test clip; with the
   one-shot pass the test clips are about 2x to 5x faster than on 0.6.x
-  `generate()` and the text matches 0.4.4. Longer audio, and any failure of
-  the one-shot path, use `generate()`. See
+  `generate()` and the text matches 0.4.4. The trade-off is memory: peak use
+  grows with utterance length (about 2.8 GB at 30 s and 3.0 GB at 60 s, against
+  a flat 2.2 GB for `generate()`). Longer audio, and any failure of the
+  one-shot path, use `generate()`. See
   [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
 
 ## [0.6.0] - 2026-11-16

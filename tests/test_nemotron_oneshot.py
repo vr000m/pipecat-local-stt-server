@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import inspect
-import os
 import re
 import subprocess
 import sys
@@ -271,13 +270,9 @@ class _GenerateModel:
 
     def __init__(self):
         self.generate_calls = 0
-        self.tmpdir_entries_during_generate: list[str] = []
-        self.tmpdir: str | None = None
 
     def generate(self, path, *, language=None, **kwargs):
         self.generate_calls += 1
-        if self.tmpdir is not None:
-            self.tmpdir_entries_during_generate = os.listdir(self.tmpdir)
         return SimpleNamespace(text="from generate")
 
 
@@ -326,9 +321,8 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def test_short_utterance_uses_one_shot_and_writes_no_wav(backend_env):
+def test_short_utterance_uses_one_shot(backend_env):
     backend = backend_env.nemotron.NemotronBackend(model="fake")
-    backend_env.model.tmpdir = backend._tmpdir
     try:
         text = _run(_decode(backend, _pcm_seconds(2.0)))
     finally:
@@ -338,13 +332,20 @@ def test_short_utterance_uses_one_shot_and_writes_no_wav(backend_env):
     assert backend_env.oneshot_calls == [(2 * _BYTES_PER_SECOND, "en")]
 
 
-def test_one_shot_path_never_writes_the_utterance_to_disk(backend_env):
+def test_one_shot_path_never_writes_the_utterance_to_disk(backend_env, monkeypatch):
+    """Raw utterance audio is PII: only the ``generate()`` path may materialise a WAV.
+    (The temp dir is empty after any decode, so check the write attempt, not the dir.)"""
+
+    def no_wav(*args, **kwargs):
+        raise AssertionError("the one-shot path must not create a temp WAV")
+
+    monkeypatch.setattr(backend_env.nemotron.tempfile, "mkstemp", no_wav)
     backend = backend_env.nemotron.NemotronBackend(model="fake")
     try:
-        _run(_decode(backend, _pcm_seconds(1.0)))
-        assert os.listdir(backend._tmpdir) == []
+        text = _run(_decode(backend, _pcm_seconds(1.0)))
     finally:
         backend.abort()
+    assert text == "from oneshot"
 
 
 def test_language_defaults_to_auto_when_the_client_sends_none(backend_env):
@@ -367,6 +368,23 @@ def test_utterance_at_the_limit_is_one_shot_and_just_over_uses_generate(backend_
         backend.abort()
     assert (at_limit, over) == ("from oneshot", "from generate")
     assert backend_env.model.generate_calls == 1
+
+
+def test_a_blip_too_short_for_the_mel_front_end_goes_quietly_to_generate(backend_env, caplog):
+    """Real mlx-audio raises ``ValueError`` below a few hundred samples; ``generate()``
+    returns "" for them, so they must not log a one-shot failure."""
+    from stt_server.backends._nemotron_oneshot import ONESHOT_MIN_SECONDS
+
+    backend = backend_env.nemotron.NemotronBackend(model="fake")
+    try:
+        with caplog.at_level("WARNING", logger="stt_server.backends.nemotron"):
+            short = _run(_decode(backend, _pcm_seconds(ONESHOT_MIN_SECONDS / 2)))
+            at_floor = _run(_decode(backend, _pcm_seconds(ONESHOT_MIN_SECONDS)))
+    finally:
+        backend.abort()
+    assert (short, at_floor) == ("from generate", "from oneshot")
+    assert backend_env.model.generate_calls == 1
+    assert caplog.records == []
 
 
 def test_model_the_helper_does_not_apply_to_uses_generate(backend_env):
