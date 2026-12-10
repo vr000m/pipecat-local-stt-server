@@ -2,11 +2,11 @@
 
 V1 is commit-oriented: we accumulate PCM16LE audio until ``end()`` is called,
 then run a single offline decode and emit one ``delta`` plus one ``completed``
-event. The decode is a one-shot encoder pass for utterances up to 60 s on
-mlx-audio 0.6.x (see ``_nemotron_oneshot``; 0.6.x ``generate()`` encodes in slower
-streaming chunks) and ``generate()`` otherwise: audio under 50 ms or over 60 s, a
-model the one-shot path does not apply to or whose load-time check or probe failed,
-or a failed one-shot decode of that utterance. True streaming partials are deferred
+event. The decode is a one-shot encoder pass for utterances up to 60 s on a
+streaming-era mlx-audio (see ``_nemotron_oneshot``; its ``generate()`` encodes in
+slower streaming chunks) and ``generate()`` otherwise: audio under 50 ms or over
+60 s, a model the one-shot path does not apply to or whose load-time check or probe
+failed, or a failed one-shot decode of that utterance. True streaming partials are deferred
 — ``mlx-audio`` exposes a ``stream_generate()`` entrypoint, but it is intentionally
 unused until a streaming wire protocol lands; Nemotron runs after smart-turn, so it
 always sees a complete utterance and an offline decode is sufficient.
@@ -182,8 +182,8 @@ class _NemotronStream:
     def _decode_oneshot(self, model, pcm: bytes, lang: str, seconds: float) -> str | None:
         """Whole-utterance decode in one encoder pass, or ``None`` to use ``generate()``.
 
-        mlx-audio 0.6.x ``generate()`` encodes a Nemotron 3.5 utterance in
-        streaming chunks, 1.5x-4x slower than the one pass 0.4.x did (see
+        A streaming-era mlx-audio ``generate()`` encodes a Nemotron 3.5 utterance in
+        streaming chunks, 1.5x-4x slower on 0.6.x than the one pass 0.4.x did (see
         ``_nemotron_oneshot``). Runs only when the backend enabled the path at
         model load (``NemotronBackend._oneshot_enabled``) and the utterance is long
         enough for the mel front end yet short enough that the one-shot encoder's
@@ -217,7 +217,7 @@ class _NemotronStream:
 
     def _decode_via_generate(self, model, pcm: bytes, lang: str) -> str:
         """Decode through mlx-audio's own ``generate()`` (bounded-memory streaming
-        on 0.6.x, one-shot on 0.4.x)."""
+        on a streaming-era mlx-audio, one-shot on 0.4.x)."""
         # mlx-audio's ``generate()`` takes a file *path* (it runs ``load_audio``
         # internally) — exactly like parakeet's ``transcribe(path)`` and unlike
         # ``mlx_whisper.transcribe`` it does NOT accept a raw audio array.

@@ -28,11 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (mlx 0.32, mlx-audio 0.6.10, Apple silicon), and the text matches 0.4.4.
   The trade-off is memory: peak use grows with utterance length (about 2.8 GB
   at 30 s and 3.0 GB at 60 s, against a flat 2.2 GB for `generate()`). When
-  the model loads, the server checks that the one-shot pass applies (mlx-audio
-  0.6.x, a `chunked_limited` checkpoint, a 16 kHz front end) and decodes a
-  fixed test input; if it does not apply, every utterance uses `generate()`
-  without a log line, and if the test decode fails it logs one warning and
-  does the same. Utterances shorter than 50 ms or longer than 60 s, and an
+  the model loads, the server checks that the one-shot pass applies (a
+  `generate()` that takes `chunk_duration`, the mark of a streaming mlx-audio;
+  a `chunked_limited` checkpoint with the internals the pass reads and a left
+  attention context of whole chunks, so both encoders attend to the same
+  frames; a 16 kHz front end) and decodes a fixed test input; if it does not
+  apply, every utterance uses `generate()` without a log line, and if the test
+  decode fails it logs one warning and does the same. Utterances shorter than 50 ms or longer than 60 s, and an
   utterance whose one-shot decode fails, also use `generate()`. See
   [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
 - Nemotron logs the audio length, decode time and path (`oneshot` or

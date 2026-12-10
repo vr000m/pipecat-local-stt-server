@@ -120,6 +120,35 @@ def test_does_not_apply_when_the_checkpoint_sample_rate_is_unknown(oneshot):
     assert oneshot.oneshot_applies(model, sample_rate=_RATE) is False
 
 
+@pytest.mark.parametrize(
+    "context, applies",
+    [
+        ([56, 13], True),  # the default checkpoint: 4 chunks of 14 frames
+        ([70, 13], True),  # 5 chunks of 14
+        ((56, 13), True),
+        ([0, 13], True),  # no left context in either encoder
+        ([56, 0], True),  # 1-frame chunks
+        ([55, 13], False),  # full-encoder mask keeps 42 frames, streaming keeps 55
+        ([57, 13], False),
+        ([-1, 13], False),  # unlimited left context: streaming cache does not match
+        ([-14, 13], False),  # a negative multiple is still not a window
+        ([56, -1], False),  # zero-frame chunks
+        ([56], False),
+        ([56, 13, 0], False),  # the buffered three-value form
+        (None, False),
+        ("ab", False),
+        ([56.0, 13], False),
+        ([True, False], False),
+    ],
+)
+def test_applies_only_when_both_encoders_see_the_same_left_context(oneshot, context, applies):
+    """mlx-audio's full-encoder mask rounds the left context down to whole
+    ``right + 1``-frame chunks; ``generate()``'s streaming cache keeps every frame."""
+    model = _StreamingEraModel()
+    model.default_att_context_size = context
+    assert oneshot.oneshot_applies(model, sample_rate=_RATE) is applies
+
+
 # ---------------------------------------------------------------------------
 # transcribe_oneshot / probe: the call they make (mx / mlx_audio faked)
 # ---------------------------------------------------------------------------
@@ -927,10 +956,10 @@ def _words(text: str) -> list[str]:
 @pytest.mark.skipif(
     not _live_model_available(), reason="needs the nemotron extra, macOS and cached weights"
 )
-def test_live_one_shot_matches_generate_and_is_not_slower(tmp_path):
+def test_live_one_shot_matches_generate_and_is_not_slower(tmp_path, caplog):
     """On the real model the backend's text matches ``generate()`` (ignoring
     punctuation, which differs between mlx-audio's paths) and it is not slower; on a
-    streaming-era mlx-audio its time also shows the one-shot path engaged. Not a
+    streaming-era mlx-audio the measured decode itself took the one-shot path. Not a
     benchmark: it asserts no speed-up figure."""
     aiff, wav_path = tmp_path / "clip.aiff", tmp_path / "clip.wav"
     sentence = (
@@ -952,9 +981,11 @@ def test_live_one_shot_matches_generate_and_is_not_slower(tmp_path):
     async def run():
         await backend.start()
         await _decode(backend, pcm, language="auto")  # warm up (model load)
-        t0 = time.perf_counter()
-        backend_text = await _decode(backend, pcm, language="auto")
-        backend_s = time.perf_counter() - t0
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="stt_server.backends.nemotron"):
+            t0 = time.perf_counter()
+            backend_text = await _decode(backend, pcm, language="auto")
+            backend_s = time.perf_counter() - t0
         model = backend._get_model()
         streaming_era = "chunk_duration" in inspect.signature(model.generate).parameters
         # The load-time probe passed on the real model (16 kHz front end, internals intact).
@@ -966,14 +997,16 @@ def test_live_one_shot_matches_generate_and_is_not_slower(tmp_path):
         return backend_text, backend_s, generate_text, generate_s, streaming_era
 
     backend_text, backend_s, generate_text, generate_s, streaming_era = _run(run())
+    # The measured decode's own path, from its DEBUG line: a one-shot failure that
+    # fell back to ``generate()`` would log ``path=generate``. (0.4.x ``generate()``
+    # is already one-shot, so the backend never enables its own path there.)
+    (line,) = _decode_lines(caplog)
+    assert line.endswith("path=oneshot" if streaming_era else "path=generate"), line
     assert "quarterly" in backend_text.lower()
     assert _words(backend_text) == _words(generate_text)
     # Not a benchmark: only that the fast path is not a regression on this machine.
     assert backend_s <= generate_s * 1.25
-    # On a streaming-era mlx-audio, check that the one-shot path engaged. Timing is
-    # the only signal here: 0.6.x ``generate()`` streams, so a backend time at or
-    # above 0.8x of it is taken to mean a fallback to ``generate()``. This checks
-    # engagement only, not how much faster the path is.
-    # (0.4.x ``generate()`` is already one-shot; both paths are then the same.)
+    # 0.6.x ``generate()`` streams, so the one-shot path should also be clearly faster;
+    # this checks it is, not by how much.
     if streaming_era:
         assert backend_s < generate_s * 0.8, (backend_s, generate_s)

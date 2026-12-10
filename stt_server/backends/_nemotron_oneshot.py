@@ -1,17 +1,17 @@
-"""One-shot (whole-utterance) decode for Nemotron 3.5 on streaming-era mlx-audio (0.6.x).
+"""One-shot (whole-utterance) decode for Nemotron 3.5 on a streaming-era mlx-audio.
 
 Why this exists
 ---------------
 mlx-audio 0.4.x ``generate()`` ran the encoder once over the whole file, then the
-greedy RNN-T decoder. From 0.6.x ``generate()`` (and ``decode()``) route a
-``chunked_limited`` checkpoint such as Nemotron 3.5 through a cache-aware streaming
-encoder instead: about 1.1 s per chunk, all 24 layers per chunk. That bounds memory
+greedy RNN-T decoder. Later releases (measured on 0.6.x) route ``generate()`` (and
+``decode()``) for a ``chunked_limited`` checkpoint such as Nemotron 3.5 through a
+cache-aware streaming encoder instead: about 1.1 s per chunk, all 24 layers per chunk. That bounds memory
 but makes ``generate()`` 1.5x-4x slower than 0.4.x on a complete utterance, growing
 with its length. A server that decodes after end-of-turn has the whole utterance and
 pays the streaming cost for nothing. Upstream report:
 https://github.com/Neywa-Labs/mlx-audio/issues/1285
 
-This module re-runs the one-shot steps that 0.6.x still contains (the
+This module re-runs the one-shot steps those releases still contain (the
 non-streaming branch of ``decode()``: ``encoder`` -> ``apply_prompt`` ->
 ``GreedyDecoderState``). It depends on mlx-audio internals, so the backend decides
 once per process, right after the model loads, whether to use it: the model must
@@ -22,6 +22,11 @@ must succeed. Each per-utterance :func:`transcribe_oneshot` call still runs insi
 ``chunk_duration`` in ``generate()``'s signature is the marker for "``generate()``
 streams". Remove this workaround once upstream ``generate()`` decodes a whole
 utterance in one encoder pass again (mlx-audio#1285).
+
+The probe proves only that these private steps still run, not that their text still
+matches ``generate()``: re-run the live parity test
+``test_live_one_shot_matches_generate_and_is_not_slower`` (which needs the weights
+cached) whenever ``uv.lock`` bumps mlx-audio.
 
 Memory is the trade-off the streaming path exists for. Measured on Apple silicon
 with mlx 0.32 / mlx-audio 0.6.10: peak about 2.8 GB at 30 s and 3.0 GB at 60 s for
@@ -69,7 +74,11 @@ def oneshot_applies(model: Any, *, sample_rate: int) -> bool:
     * a model missing any attribute the one-shot steps read;
     * a checkpoint whose preprocessor sample rate is not ``sample_rate`` or is
       unknown: ``generate()`` resamples a file to that rate, the one-shot path
-      does not.
+      does not;
+    * a ``default_att_context_size`` that is not ``[left, right]`` with ``left`` a
+      whole number of ``right + 1``-frame chunks: the one-shot encoder's mask rounds
+      ``left`` down to whole chunks while ``generate()``'s streaming cache keeps all
+      ``left`` frames, so later chunks would attend to different frames.
     """
     try:
         if "chunk_duration" not in inspect.signature(model.generate).parameters:
@@ -83,7 +92,25 @@ def oneshot_applies(model: Any, *, sample_rate: int) -> bool:
         return False
     if not all(hasattr(model, name) for name in _REQUIRED_ATTRS):
         return False
+    if not _same_window_as_streaming(model.default_att_context_size):
+        return False
     return getattr(model.preprocessor_config, "sample_rate", None) == sample_rate
+
+
+def _same_window_as_streaming(att_context_size: Any) -> bool:
+    """Whether the full encoder and the streaming encoder see the same left context.
+
+    mlx-audio's ``create_chunked_limited_mask`` keeps ``left // (right + 1)`` whole
+    chunks; ``ConformerStreamingState`` caches the last ``left`` frames. The two agree
+    only when ``left`` is a non-negative multiple of ``right + 1``.
+    """
+    try:
+        left, right = att_context_size
+    except (TypeError, ValueError):
+        return False
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in (left, right)):
+        return False
+    return left >= 0 and right >= 0 and left % (right + 1) == 0
 
 
 class OneshotUnavailable(RuntimeError):
@@ -135,7 +162,7 @@ def _decode(k: SimpleNamespace, model: Any, pcm: bytes, language: str) -> str:
 def transcribe_oneshot(model: Any, pcm: bytes, language: str) -> str:
     """Decode ``pcm`` (PCM16LE mono 16 kHz) in one encoder pass; return the text.
 
-    Mirrors the non-streaming branch of mlx-audio 0.6.x ``NemotronASR.decode()``.
+    Mirrors the non-streaming branch of ``NemotronASR.decode()`` (mlx-audio 0.6.10).
 
     Raises :class:`OneshotUnavailable` if the internals are missing. Anything raised
     while decoding propagates unchanged, including ``AttributeError`` /
