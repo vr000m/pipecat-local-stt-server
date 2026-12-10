@@ -474,6 +474,33 @@ def test_an_odd_trailing_byte_is_dropped_before_the_one_shot_call(backend_env):
     assert backend_env.oneshot_calls[0][0] % 2 == 0
 
 
+def test_each_decode_logs_audio_seconds_decode_time_and_path_without_the_text(backend_env, caplog):
+    """Debug line for sizing the one-shot cap from real traffic; never the transcript."""
+    import logging
+
+    backend = backend_env.nemotron.NemotronBackend(model="fake")
+    try:
+        with caplog.at_level(logging.DEBUG, logger="stt_server.backends.nemotron"):
+            _run(_decode(backend, _pcm_seconds(2.0)))
+            backend_env.applies = False
+            _run(_decode(backend, _pcm_seconds(1.0), language="xx-secret-lang"))
+    finally:
+        backend.abort()
+    lines = [
+        r.getMessage() for r in caplog.records if r.getMessage().startswith("nemotron decode:")
+    ]
+    assert len(lines) == 2
+    assert re.fullmatch(
+        r"nemotron decode: audio_s=2\.00 decode_s=\d+\.\d{3} path=oneshot", lines[0]
+    )
+    assert re.fullmatch(
+        r"nemotron decode: audio_s=1\.00 decode_s=\d+\.\d{3} path=generate", lines[1]
+    )
+    joined = " ".join(r.getMessage() for r in caplog.records)
+    assert "from oneshot" not in joined and "from generate" not in joined, "transcript leaked"
+    assert "xx-secret-lang" not in joined
+
+
 def test_empty_audio_decodes_to_nothing_without_touching_either_path(backend_env):
     backend = backend_env.nemotron.NemotronBackend(model="fake")
     try:

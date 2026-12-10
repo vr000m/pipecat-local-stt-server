@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a flat 2.2 GB for `generate()`). Longer audio, and any failure of the
   one-shot path, use `generate()`. See
   [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
+- Nemotron logs each decode's audio length, decode time and path (`oneshot` or
+  `generate`) at DEBUG level, without the transcript, so real utterance lengths
+  can be read from the server log with `--log-level DEBUG`.
 
 ## [0.6.0] - 2026-11-16
 

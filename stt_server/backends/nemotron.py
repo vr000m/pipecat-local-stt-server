@@ -44,6 +44,7 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import wave
 from collections.abc import AsyncGenerator
 
@@ -146,9 +147,21 @@ class _NemotronStream:
             # another thread's decode on the Metal device.
             with self._thread_lock:
                 model = self._backend._get_model()  # lazy load; may raise
+                # Timed after the load so a first-decode model load is excluded.
+                started = time.perf_counter()
+                path = "oneshot"
                 text = self._decode_oneshot(model, pcm, lang)
                 if text is None:
+                    path = "generate"
                     text = self._decode_via_generate(model, pcm, lang)
+                # Utterance length and decode time only: no text (PII) and no
+                # client-supplied language. Shows the real length distribution.
+                logger.debug(
+                    "nemotron decode: audio_s=%.2f decode_s=%.3f path=%s",
+                    len(pcm) / (AUDIO_SAMPLE_RATE_HZ * AUDIO_SAMPLE_WIDTH_BYTES * AUDIO_CHANNELS),
+                    time.perf_counter() - started,
+                    path,
+                )
             return text.strip()
         finally:
             self._backend._mark_inflight_end()
