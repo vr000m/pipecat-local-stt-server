@@ -658,6 +658,60 @@ def test_a_cancelled_stream_whose_one_shot_fails_starts_no_second_decode(
     assert caplog.records == []
 
 
+def test_a_stream_cancelled_while_waiting_for_the_lock_starts_no_decode(backend_env, monkeypatch):
+    """A stream cancelled while another decode holds the shared lock must not run
+    an encoder pass (up to 60 s of work under that lock) once it gets the lock."""
+    monkeypatch.setattr(backend_env.nemotron.tempfile, "mkstemp", _no_wav)
+    backend = backend_env.nemotron.NemotronBackend(model="fake")
+
+    async def run():
+        stream = await backend.open_stream(language="en")
+        await stream.feed(_pcm_seconds(1.0))
+        backend._thread_lock.acquire()
+        try:
+            task = asyncio.create_task(stream.end())
+            # In flight: past ``end()``'s own cancel check, its thread at the lock.
+            while backend._inflight_count == 0:
+                await asyncio.sleep(0.001)
+            await stream.cancel()
+        finally:
+            backend._thread_lock.release()
+        await task
+        return [e async for e in stream.events()]
+
+    try:
+        events = _run(run())
+    finally:
+        backend.abort()
+    assert events == []
+    assert backend_env.oneshot_calls == []
+    assert backend_env.model.generate_calls == 0
+
+
+class _ModelWhoseCheckRaises(_GenerateModel):
+    @property
+    def buffered(self):
+        raise RuntimeError("xx-secret-detail")
+
+
+def test_a_check_that_raises_at_load_still_loads_and_uses_generate(backend_env, caplog):
+    """Any exception from the load-time applicability check disables one-shot with
+    one warning naming the type only; the model still loads and decodes."""
+    backend_env.model.__class__ = _ModelWhoseCheckRaises
+    backend = backend_env.nemotron.NemotronBackend(model="fake")
+    try:
+        with caplog.at_level("WARNING", logger="stt_server.backends.nemotron"):
+            texts = [_run(_decode(backend, _pcm_seconds(1.0))) for _ in range(2)]
+    finally:
+        backend.abort()
+    assert texts == ["from generate"] * 2
+    assert backend._oneshot_enabled is False
+    assert backend_env.oneshot_calls == [] and backend_env.probe_calls == []
+    (record,) = caplog.records
+    assert "RuntimeError" in record.getMessage()
+    assert "xx-secret-detail" not in caplog.text
+
+
 def test_an_odd_trailing_byte_is_dropped_before_the_one_shot_call(backend_env):
     backend = backend_env.nemotron.NemotronBackend(model="fake")
     try:
@@ -769,9 +823,10 @@ def test_decision_space(
     backend_env, monkeypatch, caplog, buffered, rate, probe_ok, language, seconds, raises, cancelled
 ):
     """The one-shot path is enabled iff the model applies at the wire rate and the
-    fixed probe passes; it runs iff enabled, the language is a str and the length is
-    in band; ``generate()`` runs iff the stream is live and one-shot did not produce
-    the text; and nothing per utterance changes whether the path is enabled."""
+    fixed probe passes; it runs iff enabled, the stream is live, the language is a str
+    and the length is in band; ``generate()`` runs iff the stream is live and one-shot
+    did not produce the text; and nothing per utterance changes whether the path is
+    enabled. (Cancellation here lands after the model load, before either decode.)"""
     model = backend_env.model
     model.buffered = buffered
     model.preprocessor_config = (
@@ -791,7 +846,7 @@ def test_decision_space(
 
     applies = not buffered and rate == _RATE
     enabled = applies and probe_ok
-    attempted = enabled and isinstance(language, str) and 0.05 <= seconds <= 60.0
+    attempted = enabled and not cancelled and isinstance(language, str) and 0.05 <= seconds <= 60.0
     generated = not cancelled and (not attempted or raises)
 
     backend = backend_env.nemotron.NemotronBackend(model="fake")
@@ -874,7 +929,9 @@ def _words(text: str) -> list[str]:
 )
 def test_live_one_shot_matches_generate_and_is_not_slower(tmp_path):
     """On the real model the backend's text matches ``generate()`` (ignoring
-    punctuation, which differs between mlx-audio's paths) and it is not slower."""
+    punctuation, which differs between mlx-audio's paths) and it is not slower; on a
+    streaming-era mlx-audio its time also shows the one-shot path engaged. Not a
+    benchmark: it asserts no speed-up figure."""
     aiff, wav_path = tmp_path / "clip.aiff", tmp_path / "clip.wav"
     sentence = (
         "The quarterly report shows that revenue grew by twelve percent, driven mostly "
@@ -913,8 +970,10 @@ def test_live_one_shot_matches_generate_and_is_not_slower(tmp_path):
     assert _words(backend_text) == _words(generate_text)
     # Not a benchmark: only that the fast path is not a regression on this machine.
     assert backend_s <= generate_s * 1.25
-    # On a streaming-era mlx-audio the one-shot path must actually have engaged:
-    # ``generate()`` is 1.5x-4x slower there, so the backend is clearly faster.
+    # On a streaming-era mlx-audio, check that the one-shot path engaged. Timing is
+    # the only signal here: 0.6.x ``generate()`` streams, so a backend time at or
+    # above 0.8x of it is taken to mean a fallback to ``generate()``. This checks
+    # engagement only, not how much faster the path is.
     # (0.4.x ``generate()`` is already one-shot; both paths are then the same.)
     if streaming_era:
         assert backend_s < generate_s * 0.8, (backend_s, generate_s)

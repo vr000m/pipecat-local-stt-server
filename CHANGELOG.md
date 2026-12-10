@@ -23,19 +23,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nemotron decodes utterances up to 60 s in one encoder pass again. mlx-audio
   0.6.x `generate()` encodes in streaming chunks: on a whole utterance it is
   1.5x to 4x slower than 0.4.x `generate()`, and it added a comma to one test
-  clip. The one-shot pass decodes the test clips about 2x to 5x faster than
-  0.6.x `generate()`, and the text matches 0.4.4. The trade-off is memory: peak
-  use grows with utterance length (about 2.8 GB at 30 s and 3.0 GB at 60 s,
-  against a flat 2.2 GB for `generate()`). The server checks once, when the
-  model loads, that the one-shot pass works with the installed mlx-audio; if
-  not, it logs one warning and uses `generate()` for every utterance. Audio
-  longer than 60 s, and an utterance whose one-shot decode fails, also use
-  `generate()`. See
+  clip. Warm decodes of 2.2 s, 8.4 s and 36 s test clips took 0.06, 0.13 and
+  0.41 s one-shot, against 0.12, 0.45 and 2.0 s through 0.6.10 `generate()`
+  (mlx 0.32, mlx-audio 0.6.10, Apple silicon), and the text matches 0.4.4.
+  The trade-off is memory: peak use grows with utterance length (about 2.8 GB
+  at 30 s and 3.0 GB at 60 s, against a flat 2.2 GB for `generate()`). When
+  the model loads, the server checks that the one-shot pass applies (mlx-audio
+  0.6.x, a `chunked_limited` checkpoint, a 16 kHz front end) and decodes a
+  fixed test input; if it does not apply, every utterance uses `generate()`
+  without a log line, and if the test decode fails it logs one warning and
+  does the same. Utterances shorter than 50 ms or longer than 60 s, and an
+  utterance whose one-shot decode fails, also use `generate()`. See
   [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
 - Nemotron logs the audio length, decode time and path (`oneshot` or
   `generate`) of each decode that completes, at DEBUG level and without the
-  transcript, so real utterance lengths can be read from the server log with
-  `--log-level DEBUG`.
+  transcript. `--log-level DEBUG` applies to the whole process and also turns
+  on the `websockets` library's DEBUG output, which can include audio,
+  transcripts and auth headers, so use it only on a trusted local run and do
+  not keep those logs.
 
 ## [0.6.0] - 2026-11-16
 

@@ -4,13 +4,12 @@ V1 is commit-oriented: we accumulate PCM16LE audio until ``end()`` is called,
 then run a single offline decode and emit one ``delta`` plus one ``completed``
 event. The decode is a one-shot encoder pass for utterances up to 60 s on
 mlx-audio 0.6.x (see ``_nemotron_oneshot``; 0.6.x ``generate()`` encodes in slower
-streaming chunks) and ``generate()`` otherwise: longer audio, a model the one-shot
-path does not apply to or whose load-time probe failed, or a failed one-shot decode
-of that utterance. True streaming partials are
-deferred — ``mlx-audio`` exposes a ``stream_generate()`` entrypoint, but it is
-intentionally unused until a streaming wire protocol lands; Nemotron runs after
-smart-turn, so it always sees a complete utterance and an offline decode is
-sufficient.
+streaming chunks) and ``generate()`` otherwise: audio under 50 ms or over 60 s, a
+model the one-shot path does not apply to or whose load-time check or probe failed,
+or a failed one-shot decode of that utterance. True streaming partials are deferred
+— ``mlx-audio`` exposes a ``stream_generate()`` entrypoint, but it is intentionally
+unused until a streaming wire protocol lands; Nemotron runs after smart-turn, so it
+always sees a complete utterance and an offline decode is sufficient.
 
 Mirrors ``stt_server/backends/parakeet.py`` in structure: lazy import of the
 optional ``mlx-audio`` package, a backend-scoped asyncio + threading decode
@@ -150,6 +149,10 @@ class _NemotronStream:
             # another thread's decode on the Metal device.
             with self._thread_lock:
                 model = self._backend._get_model()  # lazy load; may raise
+                if self._cancelled:
+                    # Cancelled while waiting for the lock: nobody will read the
+                    # result, so start no decode (one-shot or generate()).
+                    return ""
                 seconds = len(pcm) / _BYTES_PER_SECOND
                 # Timed after the load so a first-decode model load is excluded.
                 started = time.perf_counter()
@@ -311,18 +314,21 @@ class NemotronBackend(DecodeGuardMixin):
         It needs a model :func:`_nemotron_oneshot.oneshot_applies` accepts at the
         wire sample rate, and a decode of a fixed synthetic input in the default
         language must succeed. The input is fixed, so no client can influence the
-        outcome. A failed probe disables the path for the process.
+        outcome. A model the path does not apply to disables it silently; any
+        exception from the check or the probe disables it with one warning, so the
+        model still loads and every decode uses ``generate()``.
         """
-        if not _oneshot.oneshot_applies(model, sample_rate=AUDIO_SAMPLE_RATE_HZ):
-            return False
         try:
+            if not _oneshot.oneshot_applies(model, sample_rate=AUDIO_SAMPLE_RATE_HZ):
+                return False
             _oneshot.probe(model, DEFAULT_NEMOTRON_LANGUAGE)
         except Exception as exc:  # noqa: BLE001 -- any failure means "use generate()"
             logger.warning(
                 "nemotron: one-shot decode unavailable (%s); using generate()",
                 type(exc).__name__,
             )
-            # Safe to keep: the probe's input and language are fixed, not a client's.
+            # Safe to keep: the check and probe see only the model and a fixed input
+            # and language, never a client's.
             logger.debug("nemotron: one-shot probe failure", exc_info=True)
             return False
         return True
