@@ -1,6 +1,6 @@
 # Task: Add NVIDIA Nemotron 3.5 ASR streaming backend (0.3.0)
 
-**Status**: Shipped — PR #7 merged 2026-06-06 (all phases 0-3 complete 2026-06-05). Dependency-packaging follow-up done 2026-06-08: `nemotron` promoted from git-pinned dev group to a published `mlx-audio>=0.4.4` extra (v0.3.2). Post-ship decode-speed fix, PR #26 (open as of 2026-12-10): on mlx-audio 0.6.x, utterances of 50 ms to 60 s decode in one encoder pass instead of through `generate()`; see Findings.
+**Status**: Shipped — PR #7 merged 2026-06-06 (all phases 0-3 complete 2026-06-05). Dependency-packaging follow-up done 2026-06-08: `nemotron` promoted from git-pinned dev group to a published `mlx-audio>=0.4.4` extra (v0.3.2). Post-ship decode-speed fix, PR #26, released in 0.6.1: on mlx-audio 0.6.x, utterances of 50 ms to 60 s decode in one encoder pass instead of through `generate()`; see Findings.
 **Component**: ASR Backends
 **Assigned to**: Claude
 **Priority**: Medium
@@ -537,7 +537,7 @@ default). So the contract line should now read "mlx_whisper normalises
 `"auto"`/blank → `None`, then forwards". Shipped in **0.3.1** (CHANGELOG
 "Fixed"); the git tag `v0.3.1` + GitHub release are cut after PR #8 merges.
 
-### Post-ship — one-shot decode on mlx-audio 0.6.x (PR #26, open 2026-12-10)
+### Post-ship — one-shot decode on mlx-audio 0.6.x (PR #26, 0.6.1)
 
 After the lock refresh to mlx-audio 0.6.10, Nemotron `generate()` encodes in
 ~1.1 s streaming chunks. On a whole utterance that is 1.5x to 4x slower than the
