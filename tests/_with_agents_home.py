@@ -1,6 +1,6 @@
 """Run a smoke script with ``_smoke_lib.agents_home()`` moved to a temp directory.
 
-    python _with_agents_home.py HOME [--inject fail|crash|hang] SCRIPT [ARGS...]
+    python _with_agents_home.py HOME [--inject fail|crash|hang] [--up-timeout SECS] SCRIPT [ARGS...]
 
 The stubbed suites run ``scripts/smoke_launchd.py`` (and ``scripts/smoke.py``)
 as real processes; without this wrapper those processes would read the
@@ -19,6 +19,14 @@ kept out of the production script: SCRIPT is imported as a module, its
 raises ``CheckFailed``, ``crash`` raises ``LookupError`` and ``hang`` sleeps
 until a signal arrives; then the script's ``main`` runs. Teardown must still
 run in every mode.
+
+``--up-timeout SECS`` (the launchd harness only) shortens the harness's
+``UP_TIMEOUT`` ("wait for an agent to answer", 60 s in production) for this
+run. The stubbed ``launchctl`` never starts a real agent, so a run that reaches
+those waits would otherwise sit out the full timeout, twice, before failing.
+The patch is test-only: production code has no such override. Like ``--inject``
+it makes the wrapper import SCRIPT as a module instead of running it as
+``__main__``; the two options may come in either order, before SCRIPT.
 
 It chains with ``_audit_library_reads.py`` (``_audit_library_reads.py LOG
 _with_agents_home.py HOME SCRIPT ...``).
@@ -44,17 +52,42 @@ _TEST_PATH = os.environ.get("PATH", "")
 _smoke_lib.safe_path = lambda: _TEST_PATH
 rest = sys.argv[2:]
 inject = None
-if rest[:1] == ["--inject"]:
-    inject, rest = rest[1], rest[2:]
+up_timeout = None
+# The wrapper's own options, in either order, up to SCRIPT (a flag after SCRIPT
+# is the script's own argument and is never read here).
+while rest[:1] in (["--inject"], ["--up-timeout"]):
+    if len(rest) < 2:
+        raise SystemExit(f"{rest[0]} needs a value")
+    if rest[0] == "--inject":
+        inject = rest[1]
+    else:
+        up_timeout = float(rest[1])
+    rest = rest[2:]
 sys.argv = rest
 
-if inject is None:
+if inject is None and up_timeout is None:
     runpy.run_path(sys.argv[0], run_name="__main__")
 else:
     spec = importlib.util.spec_from_file_location("smoke_launchd", sys.argv[0])
     mod = importlib.util.module_from_spec(spec)
     sys.modules["smoke_launchd"] = mod
     spec.loader.exec_module(mod)
+    if up_timeout is not None:
+        # wait_for's default is bound at def time, so patch it as well as the
+        # module global the run-time bounds read. Only the ``timeout`` slot is
+        # replaced, found by name: a reordered or extended signature keeps its
+        # other defaults, and one without a defaulted ``timeout`` is an error
+        # here, not a silently unshortened wait.
+        mod.UP_TIMEOUT = up_timeout
+        wait_for = mod.Harness.wait_for
+        code = wait_for.__code__
+        names = code.co_varnames[: code.co_argcount]
+        defaults = list(wait_for.__defaults__ or ())
+        slot = names.index("timeout") - (len(names) - len(defaults))
+        if slot < 0:
+            raise SystemExit("Harness.wait_for has no defaulted `timeout` to shorten")
+        defaults[slot] = up_timeout
+        wait_for.__defaults__ = tuple(defaults)
     real_install = mod.install
     fired = []
 
@@ -73,5 +106,6 @@ else:
             raise SystemExit(f"unknown --inject mode {inject!r}")
         return out
 
-    mod.install = install
+    if inject is not None:
+        mod.install = install
     sys.exit(mod.main(sys.argv[1:]))

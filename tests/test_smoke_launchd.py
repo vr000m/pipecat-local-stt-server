@@ -45,6 +45,9 @@ AUDIT_WRAPPER = Path(__file__).resolve().parent / "_audit_library_reads.py"
 # answers the same value, so both name one gui/<uid> domain.
 FAKE_UID = str(os.getuid())
 SPARE = "pipecat.stt-server.smoke"
+# The stubbed launchctl never starts an agent, so every "wait for it to answer"
+# runs to its deadline. 60 s each (UP_TIMEOUT) made five tests take ~122 s apiece.
+STUB_UP_TIMEOUT = 5
 AGENTS_HOME_WRAPPER = Path(__file__).resolve().parent / "_with_agents_home.py"
 CANONICAL = (9565, 9665, 9765, 9865, 9965)
 
@@ -208,16 +211,23 @@ exec /usr/bin/id "$@"
             cwd=str(REPO_ROOT),
         )
 
-    def cmd(self, *args: str, audit=None, inject=None) -> list[str]:
+    def cmd(
+        self, *args: str, audit=None, inject=None, up_timeout: float | None = STUB_UP_TIMEOUT
+    ) -> list[str]:
         """The harness command line, run through tests/_with_agents_home.py so
         the real-agent scan reads the temp home, never the account's
         ~/Library/LaunchAgents (optionally under the audit wrapper first).
         INJECT is the wrapper's test-only failure injection (fail, crash or
-        hang right after the first install); the harness has no such flag."""
+        hang right after the first install); the harness has no such flag.
+        UP_TIMEOUT shortens the harness's agent-answer wait (the wrapper then
+        imports the script instead of running it as ``__main__``); None keeps
+        the production entry path and the 60 s wait."""
         pre = [str(AUDIT_WRAPPER), str(audit)] if audit is not None else []
         wrap = [str(AGENTS_HOME_WRAPPER), str(self.home)]
         if inject is not None:
             wrap += ["--inject", inject]
+        if up_timeout is not None:
+            wrap += ["--up-timeout", str(up_timeout)]
         return [str(VENV_PYTHON), *pre, *wrap, str(HARNESS), *args]
 
     def spare_residue(self) -> list[Path]:
@@ -381,7 +391,9 @@ def test_cli_ci_skips_with_exit_zero(env):
     # Env.env() pops CI by default; the skip path is exercised explicitly here.
     e["CI"] = "1"
     r = subprocess.run(
-        env.cmd(),
+        # No --up-timeout: the one stubbed run left on the harness's real
+        # `if __name__ == "__main__"` entry (the others import it as a module).
+        env.cmd(up_timeout=None),
         capture_output=True,
         text=True,
         timeout=60,
