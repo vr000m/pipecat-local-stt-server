@@ -316,3 +316,16 @@ See [Local security checks](security.md#verifying-the-boundary-locally).
 
 See [Backends and models](backends.md) for defaults, model revisions, and
 Whisper hallucination suppression.
+
+### Nemotron decode path and memory
+
+With `--log-level DEBUG`, Nemotron logs `audio_s`, `decode_s` and the path
+(`oneshot` or `generate`) of each decode, without the transcript. Use it to
+see real utterance lengths against the 60 s one-shot cap. The level applies to
+the whole process and also turns on the `websockets` library's DEBUG output,
+which can include audio, transcripts and auth headers: use it only on a
+trusted local run and do not keep those logs.
+
+Peak RSS (`server.status`) for Nemotron is about 2.2 GB when decoding through
+`generate()` and grows with utterance length on the one-shot path, to about
+2.8 GB at 30 s and 3.0 GB at 60 s.

@@ -20,6 +20,12 @@ uv run --no-sync python -m pytest -q
 ```
 
 The suite uses fake backend modules, so it does not require model downloads.
+The one exception is the live Nemotron test in
+`tests/test_nemotron_oneshot.py`
+(`test_live_one_shot_matches_generate_and_is_not_slower`): it compares the
+one-shot decode with mlx-audio's `generate()` for text and speed, and is
+skipped unless the `nemotron` extra, macOS and cached weights are present. CI
+does not run it, so run it by hand after any `uv.lock` bump of mlx-audio.
 Some checks need local sockets or platform-specific tools; inspect skips and
 failures before treating a run as complete.
 

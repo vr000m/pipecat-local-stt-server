@@ -34,8 +34,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attention context of whole chunks, so both encoders attend to the same
   frames; a 16 kHz front end) and decodes a fixed test input; if it does not
   apply, every utterance uses `generate()` without a log line, and if the test
-  decode fails it logs one warning and does the same. Utterances shorter than 50 ms or longer than 60 s, and an
-  utterance whose one-shot decode fails, also use `generate()`. See
+  decode fails it logs one warning and does the same. Utterances shorter
+  than 50 ms or longer than 60 s, and an utterance whose one-shot decode
+  fails, also use `generate()`. A live test
+  (`test_live_one_shot_matches_generate_and_is_not_slower` in
+  `tests/test_nemotron_oneshot.py`) compares text and speed with `generate()`;
+  it is skipped without the `nemotron` extra, macOS and cached weights, and
+  CI does not run it, so re-run it whenever `uv.lock` bumps mlx-audio. Remove
+  the one-shot path once mlx-audio fixes this upstream. See
   [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
 - Nemotron logs the audio length, decode time and path (`oneshot` or
   `generate`) of each decode that completes, at DEBUG level and without the
