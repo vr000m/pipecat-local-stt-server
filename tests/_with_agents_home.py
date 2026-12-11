@@ -26,13 +26,16 @@ run. The stubbed ``launchctl`` never starts a real agent, so a run that reaches
 those waits would otherwise sit out the full timeout, twice, before failing.
 The patch is test-only: production code has no such override. Like ``--inject``
 it makes the wrapper import SCRIPT as a module instead of running it as
-``__main__``; the two options may come in either order, before SCRIPT.
+``__main__``; the two options may come in either order, before SCRIPT. A bad
+option or an override that cannot be applied exits 97 with a message on stderr,
+a code the harness itself never uses.
 
 It chains with ``_audit_library_reads.py`` (``_audit_library_reads.py LOG
 _with_agents_home.py HOME SCRIPT ...``).
 """
 
 import importlib.util
+import math
 import os
 import runpy
 import sys
@@ -50,6 +53,16 @@ _smoke_lib.agents_home = lambda: HOME
 # production code uses the fixed _smoke_lib.SAFE_PATH and has no override.
 _TEST_PATH = os.environ.get("PATH", "")
 _smoke_lib.safe_path = lambda: _TEST_PATH
+# The wrapper's own errors exit with this code, never 1: the harness exits 1 on a
+# refusal or a failed check, so a broken override must not read as one.
+WRAPPER_ERROR_EXIT = 97
+
+
+def _wrapper_error(message):
+    print(f"_with_agents_home: {message}", file=sys.stderr)
+    raise SystemExit(WRAPPER_ERROR_EXIT)
+
+
 rest = sys.argv[2:]
 inject = None
 up_timeout = None
@@ -57,11 +70,16 @@ up_timeout = None
 # is the script's own argument and is never read here).
 while rest[:1] in (["--inject"], ["--up-timeout"]):
     if len(rest) < 2:
-        raise SystemExit(f"{rest[0]} needs a value")
+        _wrapper_error(f"{rest[0]} needs a value")
     if rest[0] == "--inject":
         inject = rest[1]
     else:
-        up_timeout = float(rest[1])
+        try:
+            up_timeout = float(rest[1])
+        except ValueError:
+            up_timeout = None
+        if up_timeout is None or not math.isfinite(up_timeout) or up_timeout <= 0:
+            _wrapper_error(f"--up-timeout needs a positive number of seconds, got {rest[1]!r}")
     rest = rest[2:]
 sys.argv = rest
 
@@ -83,9 +101,9 @@ else:
         code = wait_for.__code__
         names = code.co_varnames[: code.co_argcount]
         defaults = list(wait_for.__defaults__ or ())
-        slot = names.index("timeout") - (len(names) - len(defaults))
+        slot = names.index("timeout") - (len(names) - len(defaults)) if "timeout" in names else -1
         if slot < 0:
-            raise SystemExit("Harness.wait_for has no defaulted `timeout` to shorten")
+            _wrapper_error("Harness.wait_for has no defaulted `timeout` to shorten")
         defaults[slot] = up_timeout
         wait_for.__defaults__ = tuple(defaults)
     real_install = mod.install

@@ -198,12 +198,18 @@ exec /usr/bin/id "$@"
         return self.log.read_text().splitlines() if self.log.exists() else []
 
     def run(
-        self, args: list[str], env: dict[str, str], timeout: int = 180, audit=None, inject=None
+        self,
+        args: list[str],
+        env: dict[str, str],
+        timeout: int = 180,
+        audit=None,
+        inject=None,
+        up_timeout: float | None = STUB_UP_TIMEOUT,
     ):
         assert env["PATH"].split(":")[0] == str(self.stub)
         assert "CI" not in env
         return subprocess.run(
-            self.cmd(*args, audit=audit, inject=inject),
+            self.cmd(*args, audit=audit, inject=inject, up_timeout=up_timeout),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -348,7 +354,9 @@ def test_cli_refusal_issues_no_launchctl_mutation(env, extra, label):
     e = env.spare_env()
     if not extra:
         e["PIPECAT_STT_LABEL"] = label
-    r = env.run(extra, e)
+    # Refuses before any wait, so it runs on the harness's real `__main__` entry
+    # and pins the production exit status.
+    r = env.run(extra, e, up_timeout=None)
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert _mutating(env.argv()) == []
     assert not env.spare_residue()
@@ -357,14 +365,14 @@ def test_cli_refusal_issues_no_launchctl_mutation(env, extra, label):
 def test_cli_refuses_unset_env_label(env):
     e = env.spare_env()
     e.pop("PIPECAT_STT_LABEL")
-    r = env.run([], e)
+    r = env.run([], e, up_timeout=None)
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert _mutating(env.argv()) == []
 
 
 def test_cli_refuses_koda_label_override(env):
     e = env.spare_env(KODA_STT_LABEL="koda.stt-server")
-    r = env.run([], e)
+    r = env.run([], e, up_timeout=None)
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert _mutating(env.argv()) == []
 

@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sped up the stubbed `scripts/smoke_launchd.py` tests. The stubbed `launchctl`
   never starts an agent, so five tests each waited out two 60 s agent-answer
   timeouts (about 122 s apiece). The test wrapper now shortens that timeout to
-  5 s, so each takes about 12 s. Production code is unchanged.
+  5 s, so each takes about 12 s (measured locally). Production code is
+  unchanged.
 
 ## [0.6.1] - 2026-12-10
 

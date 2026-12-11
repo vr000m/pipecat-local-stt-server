@@ -131,7 +131,8 @@ and the fixed `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; `BASH_ENV`, `ENV`,
 exported shell functions, `PYTHON*`, `DYLD_*` and `LD_*` never reach it, and
 bash is `/bin/bash`. An agent
 gets 60 s to answer after each install, and the collision check polls its log
-for 30 s.
+for 30 s. The stubbed tests shorten the 60 s to 5 s through the
+`--up-timeout` option of `tests/_with_agents_home.py`; a real run keeps 60 s.
 
 ### Checking real agents remain unchanged
 
