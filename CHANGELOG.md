@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-10
+
 ### Changed
 
 - Clarified setup and contributor guidance, and split detailed operations
@@ -18,12 +20,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Kyutai transcripts are unchanged apart from one capital letter in Whisper's
   long-clip output.
 
-### Known issues
+### Fixed
 
-- Nemotron whole-file decoding is about 1.5x to 4x slower on mlx-audio 0.6.x
-  than on 0.4.4, growing with clip length, and the short test clip gains a
-  comma. mlx-audio now runs the encoder in streaming chunks. Tracked upstream
-  in [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
+- Nemotron decodes utterances from 50 ms to 60 s in one encoder pass again.
+  On mlx-audio 0.6.x that is 2x to 5x faster than `generate()` on the test
+  clips, and the text matches 0.4.4. Peak memory rises to about 3.0 GB at 60 s
+  (2.2 GB before). Nothing to configure; see
+  [Backends and models](docs/backends.md),
+  [timings](docs/testing.md#nemotron-decode-timings) and
+  [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
+- Nemotron logs each decode's audio length, decode time and path at DEBUG,
+  without the transcript. `--log-level DEBUG` also turns on `websockets`
+  DEBUG output, which can include audio and auth headers; see
+  [Operations](docs/operations.md#nemotron-decode-path-and-memory).
 
 ## [0.6.0] - 2026-11-16
 
@@ -861,6 +870,7 @@ import name `stt_server`.
 - Wire protocol is unchanged: `PROTOCOL_VERSION == "0.1"`; the `server.hello`
   and `server.status` shapes are stable.
 
+[0.6.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.1
 [0.6.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.0
 [0.5.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.5.1
 [0.5.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.5.0

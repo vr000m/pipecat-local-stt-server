@@ -6,7 +6,7 @@ update the row in the same change that updates the plan's `**Status**` line.
 | Plan | Component | Status |
 |---|---|---|
 | [De-brand the runtime surface (0.2.0)](20260530-refactor-debrand-runtime-surface.md) | Install & Packaging | ✅ Complete (2026-05-30) |
-| [Nemotron 3.5 ASR backend (0.3.0)](20260605-nemotron-asr-backend.md) | ASR Backends | ✅ Shipped — PR #7 merged 2026-06-06; packaged as `nemotron` extra in 0.3.2 |
+| [Nemotron 3.5 ASR backend (0.3.0)](20260605-nemotron-asr-backend.md) | ASR Backends | ✅ Shipped — PR #7 merged 2026-06-06; packaged as `nemotron` extra in 0.3.2; one-shot decode on mlx-audio 0.6.x in 0.6.1 (PR #26) |
 | [justfile operator layer for STT LaunchAgents](20260607-feature-stt-agents-justfile.md) | Install & Packaging | ✅ Complete |
 | [STT vocabulary/prompt biasing on the wire protocol](20260607-feature-stt-prompt-biasing.md) | Wire Protocol / ASR Backends | ⬜ Not started — analysis/handoff only |
 | [UDS server-side trust-boundary hardening](20260626-feature-uds-trust-boundary-hardening.md) | Server Transport | ✅ Shipped — PR #13 merged 2026-06-28 |

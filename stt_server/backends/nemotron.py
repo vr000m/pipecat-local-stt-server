@@ -1,11 +1,15 @@
 """Nemotron 3.5 ASR backend for Apple Silicon via ``mlx-audio``.
 
 V1 is commit-oriented: we accumulate PCM16LE audio until ``end()`` is called,
-then run a single offline ``generate()`` decode and emit one ``delta`` plus one
-``completed`` event. True streaming partials are deferred — ``mlx-audio``
-exposes a ``stream_generate()`` entrypoint, but it is intentionally unused
-until a streaming wire protocol lands; Nemotron runs after smart-turn, so it
-always sees a complete utterance and offline ``generate()`` is sufficient.
+then run a single offline decode and emit one ``delta`` plus one ``completed``
+event. The decode is a one-shot encoder pass for utterances up to 60 s on a
+streaming-era mlx-audio (see ``_nemotron_oneshot``; its ``generate()`` encodes in
+slower streaming chunks) and ``generate()`` otherwise: audio under 50 ms or over
+60 s, a model the one-shot path does not apply to or whose load-time check or probe
+failed, or a failed one-shot decode of that utterance. True streaming partials are deferred
+— ``mlx-audio`` exposes a ``stream_generate()`` entrypoint, but it is intentionally
+unused until a streaming wire protocol lands; Nemotron runs after smart-turn, so it
+always sees a complete utterance and an offline decode is sufficient.
 
 Mirrors ``stt_server/backends/parakeet.py`` in structure: lazy import of the
 optional ``mlx-audio`` package, a backend-scoped asyncio + threading decode
@@ -21,8 +25,8 @@ Three-way ``language`` contract across backends:
     cross-backend ``"auto"``/blank sentinel to ``None`` (Whisper's own
     auto-detect; it has no ``"auto"`` token and would raise on one) — see
     ``mlx_whisper._normalize_language``;
-  * ``nemotron`` (this module) forwards ``language`` to ``generate()`` and,
-    when the client sends ``None``, falls back to ``DEFAULT_NEMOTRON_LANGUAGE``
+  * ``nemotron`` (this module) forwards ``language`` to the decoder (either
+    path) and, when the client sends ``None``, falls back to ``DEFAULT_NEMOTRON_LANGUAGE``
     (``"auto"`` — the model's own LID-over-40-locales default), so a client
     ``"auto"`` and a client ``None`` both reach the model's LID mode here.
 There is deliberately no shared abstraction/registry — the per-call kwarg plus
@@ -40,8 +44,9 @@ import os
 import shutil
 import tempfile
 import threading
+import time
 import wave
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
 
 from ..backend import TranscriptEvent
 from ..protocol import (
@@ -51,6 +56,7 @@ from ..protocol import (
 )
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
+from . import _nemotron_oneshot as _oneshot
 from ._thread_util import DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.nemotron")
@@ -64,6 +70,8 @@ logger = logging.getLogger("stt_server.backends.nemotron")
 # one-line swap (single source of truth, mirrors ``DEFAULT_NEMOTRON_MODEL``).
 DEFAULT_NEMOTRON_LANGUAGE = "auto"
 
+_BYTES_PER_SECOND = AUDIO_SAMPLE_RATE_HZ * AUDIO_SAMPLE_WIDTH_BYTES * AUDIO_CHANNELS
+
 
 class _NemotronStream:
     def __init__(
@@ -71,7 +79,7 @@ class _NemotronStream:
         language: str | None,
         decode_lock: asyncio.Lock,
         thread_lock: threading.Lock,
-        backend: "NemotronBackend",
+        backend: NemotronBackend,
     ) -> None:
         # ``language`` IS forwarded to the decoder (unlike Parakeet, which
         # accepts-and-ignores it). Nemotron 3.5 ASR does per-call language
@@ -130,47 +138,108 @@ class _NemotronStream:
             pcm = bytes(self._buf)
             if not pcm:
                 return ""
-            # mlx-audio's ``generate()`` takes a file *path* (it runs
-            # ``load_audio`` internally) — exactly like parakeet's
-            # ``transcribe(path)`` and unlike ``mlx_whisper.transcribe`` it does
-            # NOT accept a raw audio array. Materialise the buffered PCM16LE
-            # audio as a temp WAV and hand generate() the path. The wire
-            # protocol pins channels / sample width / rate upstream, so the WAV
-            # header is fully determined by the protocol constants. The WAV
-            # holds raw utterance audio (PII); it is written inside the
-            # backend's private 0o700 temp dir, never the world-listable system
-            # temp dir — see ``NemotronBackend.__init__``.
-            fd, wav_path = tempfile.mkstemp(suffix=".wav", dir=self._backend._tmpdir)
-            os.close(fd)
-            try:
-                with wave.open(wav_path, "wb") as wav:
-                    wav.setnchannels(AUDIO_CHANNELS)
-                    wav.setsampwidth(AUDIO_SAMPLE_WIDTH_BYTES)
-                    wav.setframerate(AUDIO_SAMPLE_RATE_HZ)
-                    wav.writeframes(pcm)
-                # Effective language: forward the client value, falling back to
-                # the named "auto" default when the client did not specify one.
-                lang = self._language if self._language is not None else DEFAULT_NEMOTRON_LANGUAGE
-                # Hold the backend-scope threading lock for the entire decode
-                # so a second decode thread started after this stream's
-                # asyncio awaiter was cancelled still blocks until this one
-                # completes. ``_get_model()`` is acquired INSIDE the lock: a
-                # first-ever ``load`` does Metal work, and loading under the
-                # lock keeps it from racing another thread's ``generate()`` on
-                # the Metal device.
-                with self._thread_lock:
-                    model = self._backend._get_model()  # lazy load; may raise
-                    # Nemotron's ``generate()`` decodes the full file offline.
-                    # Unlike parakeet-mlx it takes no ``chunk_duration`` /
-                    # ``overlap_duration`` kwargs — just the path and language.
-                    result = model.generate(wav_path, language=lang)
-            finally:
-                with contextlib.suppress(OSError):
-                    os.unlink(wav_path)
-            text = getattr(result, "text", "") or ""
+            # Effective language: forward the client value, falling back to the
+            # named "auto" default when the client did not specify one.
+            lang = self._language if self._language is not None else DEFAULT_NEMOTRON_LANGUAGE
+            # Hold the backend-scope threading lock for the entire decode so a
+            # second decode thread started after this stream's asyncio awaiter
+            # was cancelled still blocks until this one completes.
+            # ``_get_model()`` is acquired INSIDE the lock: a first-ever ``load``
+            # does Metal work, and loading under the lock keeps it from racing
+            # another thread's decode on the Metal device.
+            with self._thread_lock:
+                model = self._backend._get_model()  # lazy load; may raise
+                if self._cancelled:
+                    # Cancelled while waiting for the lock: nobody will read the
+                    # result, so start no decode (one-shot or generate()).
+                    return ""
+                seconds = len(pcm) / _BYTES_PER_SECOND
+                # Timed after the load so a first-decode model load is excluded.
+                started = time.perf_counter()
+                path = "oneshot"
+                text = self._decode_oneshot(model, pcm, lang, seconds)
+                if text is None:
+                    if self._cancelled:
+                        # Nobody will read the result; a second decode would only
+                        # hold the shared lock and write the audio to disk.
+                        return ""
+                    path = "generate"
+                    # Restarted so a failed one-shot attempt is not charged to generate().
+                    started = time.perf_counter()
+                    text = self._decode_via_generate(model, pcm, lang)
+                # Utterance length and decode time only: no text (PII) and no
+                # client-supplied language. Shows the real length distribution.
+                logger.debug(
+                    "nemotron decode: audio_s=%.2f decode_s=%.3f path=%s",
+                    seconds,
+                    time.perf_counter() - started,
+                    path,
+                )
             return text.strip()
         finally:
             self._backend._mark_inflight_end()
+
+    def _decode_oneshot(self, model, pcm: bytes, lang: str, seconds: float) -> str | None:
+        """Whole-utterance decode in one encoder pass, or ``None`` to use ``generate()``.
+
+        A streaming-era mlx-audio ``generate()`` encodes a Nemotron 3.5 utterance in
+        streaming chunks, 1.5x-4x slower on 0.6.x than the one pass 0.4.x did (see
+        ``_nemotron_oneshot``). Runs only when the backend enabled the path at
+        model load (``NemotronBackend._oneshot_enabled``) and the utterance is long
+        enough for the mel front end yet short enough that the one-shot encoder's
+        memory is bounded. Never raises and never changes whether the path is
+        enabled: any failure returns ``None`` and the caller falls back to
+        ``generate()`` for this utterance only.
+        """
+        if not self._backend._oneshot_enabled:
+            return None
+        # ``language`` is whatever JSON the client sent. A non-string reaches
+        # ``apply_prompt`` and raises there; ``generate()`` then fails just this
+        # session with a clear error, so leave it to that path.
+        if not isinstance(lang, str):
+            return None
+        if not _oneshot.ONESHOT_MIN_SECONDS <= seconds <= _oneshot.ONESHOT_MAX_SECONDS:
+            # Too short for the mel front end (``generate()`` yields "" quietly) or
+            # long enough that one-shot memory is unbounded: ``generate()`` either way.
+            return None
+        try:
+            # ``frombuffer`` needs a whole number of int16 samples.
+            return _oneshot.transcribe_oneshot(model, pcm[: len(pcm) & ~1], lang)
+        except Exception as exc:  # noqa: BLE001 -- includes a bad client ``language``
+            # The type name only: mlx-audio's messages (and so any traceback) can
+            # quote the client's ``language``.
+            if not self._cancelled:
+                logger.warning(
+                    "nemotron: one-shot decode failed (%s); falling back to generate()",
+                    type(exc).__name__,
+                )
+        return None
+
+    def _decode_via_generate(self, model, pcm: bytes, lang: str) -> str:
+        """Decode through mlx-audio's own ``generate()`` (bounded-memory streaming
+        on a streaming-era mlx-audio, one-shot on 0.4.x)."""
+        # mlx-audio's ``generate()`` takes a file *path* (it runs ``load_audio``
+        # internally) — exactly like parakeet's ``transcribe(path)`` and unlike
+        # ``mlx_whisper.transcribe`` it does NOT accept a raw audio array.
+        # Materialise the buffered PCM16LE audio as a temp WAV and hand
+        # generate() the path. The wire protocol pins channels / sample width /
+        # rate upstream, so the WAV header is fully determined by the protocol
+        # constants. The WAV holds raw utterance audio (PII); it is written inside
+        # the backend's private 0o700 temp dir, never the world-listable system
+        # temp dir — see ``NemotronBackend.__init__``.
+        fd, wav_path = tempfile.mkstemp(suffix=".wav", dir=self._backend._tmpdir)
+        os.close(fd)
+        try:
+            with wave.open(wav_path, "wb") as wav:
+                wav.setnchannels(AUDIO_CHANNELS)
+                wav.setsampwidth(AUDIO_SAMPLE_WIDTH_BYTES)
+                wav.setframerate(AUDIO_SAMPLE_RATE_HZ)
+                wav.writeframes(pcm)
+            result = model.generate(wav_path, language=lang)
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(wav_path)
+        return getattr(result, "text", "") or ""
 
     async def events(self) -> AsyncGenerator[TranscriptEvent, None]:
         if self._cancelled or self._result is None:
@@ -200,6 +269,10 @@ class NemotronBackend(DecodeGuardMixin):
         # exactly once.
         self._model = None
         self._model_lock = threading.Lock()
+        # Whether decodes try the one-shot path first (see ``_nemotron_oneshot``).
+        # Written only by ``_get_model()`` when the model loads; nothing a client
+        # sends can change it.
+        self._oneshot_enabled = False
         # Decode-lock pair + in-flight counter (see ``DecodeGuardMixin``): the
         # lock pair is shared across every stream so concurrent sessions truly
         # serialize on the MLX/Metal side, and the in-flight counter backs the
@@ -231,7 +304,34 @@ class NemotronBackend(DecodeGuardMixin):
                     # ``revision=None`` is mlx_audio's own default (the repo's
                     # ``main``); a pinned default loads its recorded commit.
                     self._model = load(self._model_id, revision=pinned_revision(self._model_id))
+                self._oneshot_enabled = self._probe_oneshot(self._model)
             return self._model
+
+    @staticmethod
+    def _probe_oneshot(model) -> bool:
+        """Decide once, at model load, whether decodes try the one-shot path.
+
+        It needs a model :func:`_nemotron_oneshot.oneshot_applies` accepts at the
+        wire sample rate, and a decode of a fixed synthetic input in the default
+        language must succeed. The input is fixed, so no client can influence the
+        outcome. A model the path does not apply to disables it silently; any
+        exception from the check or the probe disables it with one warning, so the
+        model still loads and every decode uses ``generate()``.
+        """
+        try:
+            if not _oneshot.oneshot_applies(model, sample_rate=AUDIO_SAMPLE_RATE_HZ):
+                return False
+            _oneshot.probe(model, DEFAULT_NEMOTRON_LANGUAGE)
+        except Exception as exc:  # noqa: BLE001 -- any failure means "use generate()"
+            logger.warning(
+                "nemotron: one-shot decode unavailable (%s); using generate()",
+                type(exc).__name__,
+            )
+            # Safe to keep: the check and probe see only the model and a fixed input
+            # and language, never a client's.
+            logger.debug("nemotron: one-shot probe failure", exc_info=True)
+            return False
+        return True
 
     async def start(self) -> None:
         # ``abort()`` (run by the server when an earlier ``start()`` failed)
@@ -258,7 +358,7 @@ class NemotronBackend(DecodeGuardMixin):
                 f"({missing}) — run: uv sync --extra nemotron --inexact"
             ) from exc
 
-    async def open_stream(self, *, language: str | None = None) -> "_NemotronStream":
+    async def open_stream(self, *, language: str | None = None) -> _NemotronStream:
         return _NemotronStream(language, self._decode_lock, self._thread_lock, self)
 
     def abort(self) -> None:

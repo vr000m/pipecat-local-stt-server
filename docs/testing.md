@@ -8,6 +8,7 @@ quality and latency. For development setup, see [Contributing](contributing.md).
 - [Smoke tests](#smoke-tests-just-smoke)
 - [Supervised lifecycle checks](#supervised-smoke-test)
 - [Whisper vs Parakeet benchmark](#ab-benchmark-whisper-vs-parakeet)
+- [Nemotron decode timings](#nemotron-decode-timings)
 
 ## Automated checks
 
@@ -20,6 +21,12 @@ uv run --no-sync python -m pytest -q
 ```
 
 The suite uses fake backend modules, so it does not require model downloads.
+The one exception is the live Nemotron test in
+`tests/test_nemotron_oneshot.py`
+(`test_live_one_shot_matches_generate_and_is_not_slower`): it compares the
+one-shot decode with mlx-audio's `generate()` for text and speed, and is
+skipped unless the `nemotron` extra, macOS and cached weights are present. CI
+does not run it, so run it by hand after any `uv.lock` bump of mlx-audio.
 Some checks need local sockets or platform-specific tools; inspect skips and
 failures before treating a run as complete.
 
@@ -249,3 +256,23 @@ silently benchmarks a single ASR. The corpus is never baked into the script;
 financials, so the script refuses a `--corpus` under those roots unless
 `--allow-pii-corpus` is passed. Use a synthetic or consented-recording corpus
 and keep it outside the repo.
+
+## Nemotron decode timings
+
+Warm decode time for one utterance through the Nemotron backend, measured
+in-process with synthetic English clips (mlx 0.32.5, mlx-audio 0.6.10, Apple
+silicon). There is no committed script for this; the numbers are a point-in-time
+check, not a regression gate.
+
+| Clip | `generate()` | one-shot (50 ms to 60 s) |
+|---|---|---|
+| 2.2 s | 0.12 s | 0.06 s |
+| 8.4 s | 0.45 s | 0.13 s |
+| 36 s | 2.0 s | 0.41 s |
+
+The one-shot text matches mlx-audio 0.4.4. Peak memory is about 2.8 GB at 30 s
+and 3.0 GB at 60 s on the one-shot path, against 2.2 GB for `generate()`. To
+see real utterance lengths and the path taken, run the server with
+`--log-level DEBUG` and read the `nemotron decode:` lines (see
+[Operations](operations.md#nemotron-decode-path-and-memory)). Re-measure after
+any mlx-audio bump, with the live test in `tests/test_nemotron_oneshot.py`.
