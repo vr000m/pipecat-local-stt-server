@@ -1,4 +1,4 @@
-"""Cohere Transcribe 2 backend for Apple Silicon via ``mlx-audio`` (SKETCH).
+"""Cohere Transcribe 2 backend for Apple Silicon via ``mlx-audio``.
 
 V1 is commit-oriented, like every other backend: buffer PCM16LE until ``end()``,
 run one offline ``generate()``, emit one ``delta`` (non-empty text only) plus one
@@ -18,7 +18,7 @@ detected-language label. Cohere recommends passing the language explicitly for
 clips under 4 s.
 
 Needs ``mlx-audio>=0.6.10`` (the first release carrying ``cohere_asr_v2``).
-Open points are marked ``TODO(sketch)``; none has been run against the real model.
+Live-verified on mlx-audio 0.6.10 with both the 2B and Nano checkpoints.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ import threading
 from collections.abc import AsyncGenerator
 
 from ..backend import TranscriptEvent
+from ..env import env_first
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_COHERE_MODEL, pinned_revision
@@ -58,15 +59,34 @@ _MLX_AUDIO_ALLOW_PATTERNS = (
 )
 
 
+MIN_MLX_AUDIO = (0, 6, 10)  # first release carrying ``cohere_asr_v2``
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    """Leading numeric release components of ``version`` ("0.6.10.dev1" -> (0, 6, 10))."""
+    parts: list[int] = []
+    for piece in version.split("."):
+        digits = ""
+        for ch in piece:
+            if not ch.isdigit():
+                break
+            digits += ch
+        if not digits:
+            break
+        parts.append(int(digits))
+        if digits != piece:
+            break
+    return tuple(parts)
+
+
 def _normalize_language(language: str | None) -> str:
     """``None``/blank/``"auto"`` -> ``"auto"`` (detect); otherwise a supported code."""
     if language is None or language.strip().lower() in ("", "auto"):
         return "auto"
     code = language.strip().lower()
-    # TODO(sketch): reject vs. fall back to "auto" for an unsupported code (e.g.
-    # "hi"). Raising surfaces as transcript.failed / BACKEND_ERROR: loud, and the
-    # same outcome as whisper rejecting a bad code. Not verified what mlx-audio
-    # itself does with one.
+    # An unsupported code raises (surfacing as transcript.failed / BACKEND_ERROR),
+    # as mlx-audio itself does ("Unsupported language: hi"), so the failure is
+    # loud and names the supported set instead of silently mis-transcribing.
     if code not in SUPPORTED_LANGUAGES:
         raise ValueError(
             f"cohere: unsupported language {language!r} (supported: {sorted(SUPPORTED_LANGUAGES)})"
@@ -136,9 +156,8 @@ class _CohereStream:
             # the next one and a first-ever ``load`` cannot race a ``generate``.
             with self._thread_lock:
                 model = self._backend._get_model()  # lazy load; may raise
-                # TODO(sketch): signature taken from the mlx-audio README
-                # (array input + ``sample_rate``, ``language``, ``transcript_mode``);
-                # not yet exercised. Long audio is split into 35 s windows by
+                # Array input + ``sample_rate``, ``language`` and ``transcript_mode``,
+                # verified live on 0.6.10. Long audio is split into 35 s windows by
                 # mlx-audio itself, so no chunking here.
                 result = model.generate(
                     audio,
@@ -170,12 +189,18 @@ class CohereBackend(DecodeGuardMixin):
         self,
         *,
         model: str = DEFAULT_COHERE_MODEL,
-        # TODO(sketch): "clean" drops fillers ("uh", repeats), which suits
-        # dictation; the model's own default is "verbatim". That is my guess at
-        # what this server's clients want. Confirm, and decide whether it should
-        # be a CLI flag / env var rather than a constructor kwarg only.
-        transcript_mode: str = "clean",
+        # ``None`` reads ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE`` (default "clean").
+        # "clean" drops fillers ("um", "uh", "you know") and most stutters, which
+        # suits dictation and agent input; "verbatim" keeps them (the model's own
+        # default). Live-checked on both checkpoints with scripted TTS fillers.
+        transcript_mode: str | None = None,
     ) -> None:
+        if transcript_mode is None:
+            transcript_mode = (
+                (env_first("PIPECAT_STT_COHERE_TRANSCRIPT_MODE", default="clean") or "clean")
+                .strip()
+                .lower()
+            )
         if transcript_mode not in ("clean", "verbatim"):
             raise ValueError(
                 f"cohere: transcript_mode must be 'clean' or 'verbatim', not {transcript_mode!r}"
@@ -209,9 +234,19 @@ class CohereBackend(DecodeGuardMixin):
                 f"the 'cohere' extra is not installed or failed to import "
                 f"({missing}) -- run: uv sync --extra cohere --inexact"
             ) from exc
-        # TODO(sketch): an mlx-audio older than 0.6.10 imports fine but has no
-        # ``cohere_asr_v2``, so ``load()`` would fail on first decode instead.
-        # Consider an ``importlib.metadata`` version check here.
+        # An older mlx-audio imports fine but has no ``cohere_asr_v2``, so ``load()``
+        # would only fail on the first decode; fail here instead.
+        import importlib.metadata as md
+
+        try:
+            version = md.version("mlx-audio")
+        except md.PackageNotFoundError:  # pragma: no cover - import above succeeded
+            return
+        if _version_tuple(version) < MIN_MLX_AUDIO:
+            raise ModuleNotFoundError(
+                f"cohere needs mlx-audio>={'.'.join(map(str, MIN_MLX_AUDIO))} "
+                f"(found {version}) -- run: uv sync --extra cohere --inexact"
+            )
 
     async def open_stream(self, *, language: str | None = None) -> _CohereStream:
         return _CohereStream(language, self._decode_lock, self._thread_lock, self)
