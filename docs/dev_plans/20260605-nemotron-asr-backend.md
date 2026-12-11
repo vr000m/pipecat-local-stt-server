@@ -1,6 +1,6 @@
 # Task: Add NVIDIA Nemotron 3.5 ASR streaming backend (0.3.0)
 
-**Status**: Shipped — PR #7 merged 2026-06-06 (all phases 0-3 complete 2026-06-05). Dependency-packaging follow-up done 2026-06-08: `nemotron` promoted from git-pinned dev group to a published `mlx-audio>=0.4.4` extra (v0.3.2).
+**Status**: Shipped — PR #7 merged 2026-06-06 (all phases 0-3 complete 2026-06-05). Dependency-packaging follow-up done 2026-06-08: `nemotron` promoted from git-pinned dev group to a published `mlx-audio>=0.4.4` extra (v0.3.2). Post-ship decode-speed fix, PR #26 (open as of 2026-12-10): on mlx-audio 0.6.x, utterances of 50 ms to 60 s decode in one encoder pass instead of through `generate()`; see Findings.
 **Component**: ASR Backends
 **Assigned to**: Claude
 **Priority**: Medium
@@ -365,6 +365,7 @@ point-in-time claim: 80 ms-1.12 s chunks; re-check in Phase 0).
 V1's wire is commit-oriented and runs ASR **after** smart-turn, so the backend
 always sees a complete utterance — identical to why Parakeet streaming is
 deferred. We call `generate()` (full-file offline), not `stream_generate()`.
+(Changed by PR #26 for mlx-audio 0.6.x: see Findings, "one-shot decode".)
 Activating streaming is a separate, larger change (new wire events, partial
 `delta`s, VAD/turn interplay) tracked outside this plan.
 
@@ -535,3 +536,42 @@ backends (whisper auto-detects / parakeet ignores / nemotron → its `"auto"`
 default). So the contract line should now read "mlx_whisper normalises
 `"auto"`/blank → `None`, then forwards". Shipped in **0.3.1** (CHANGELOG
 "Fixed"); the git tag `v0.3.1` + GitHub release are cut after PR #8 merges.
+
+### Post-ship — one-shot decode on mlx-audio 0.6.x (PR #26, open 2026-12-10)
+
+After the lock refresh to mlx-audio 0.6.10, Nemotron `generate()` encodes in
+~1.1 s streaming chunks. On a whole utterance that is 1.5x to 4x slower than the
+0.4.x single encoder pass (the gap grows with length) and it changed one test
+clip's text (an added comma). The server only decodes after end of turn, so the
+streaming encoder buys nothing here. Upstream report:
+Neywa-Labs/mlx-audio#1285.
+
+- **Decision:** `_nemotron_oneshot.py` runs the steps 0.6.x still contains
+  (encoder, `apply_prompt`, greedy decoder) for utterances from 50 ms to 60 s.
+  Longer audio, a non-string `language` and any failed one-shot decode use
+  `generate()`. This replaces "we call `generate()`" in the Streaming deferred
+  section for those utterances; `generate()` remains the fallback.
+- **Decided once per process, at model load.** `_probe_oneshot` checks that the
+  pass applies (`generate()` takes `chunk_duration`; `chunked_limited`
+  checkpoint with the attributes the pass reads; 16 kHz front end; left
+  attention context a whole number of chunks, so both encoders attend to the
+  same frames) and decodes a fixed seeded noise input. Not applicable: silent
+  fallback. Probe fails: one warning, exception type only. A client's `language`
+  never influences the decision.
+- **Measured** (mlx 0.32.5, mlx-audio 0.6.10, synthetic English clips, warm):
+  2.2 s clip 0.12 s `generate()` vs 0.06 s one-shot; 8.4 s 0.45 vs 0.13 s;
+  36 s 2.0 vs 0.41 s. Text matches 0.4.4. Peak memory is the cost: 2.8 GB at
+  30 s and 3.0 GB at 60 s, against 2.2 GB flat for `generate()`; this is why the
+  path is capped at 60 s.
+- **Review (4 gauntlet rounds, stopped by choice).** Rounds 1 to 3 each found a
+  real defect: the per-utterance decision let one client's `language` change the
+  path for others; a cancelled session still ran a one-shot decode; the
+  one-shot encoder's attention window differed from `generate()`'s for
+  checkpoints whose left context is not whole chunks. All fixed. Accepted
+  difference: on the final partial chunk the one-shot encoder attends over the
+  whole utterance, as 0.4.x did.
+- **Follow-ups.** Re-run the live test
+  (`test_live_one_shot_matches_generate_and_is_not_slower`) whenever `uv.lock`
+  bumps mlx-audio; CI never runs it. Delete the one-shot path when mlx-audio
+  offers a non-streaming decode. Not measured: real speech WER, non-English,
+  Nemotron Unified.
