@@ -18,7 +18,7 @@ The PyPI package is `pipecat-local-stt-server`; the import and CLI module remain
 - pipeline-provided VAD (`turn_detection: null`); no server-side VAD
 - Unix sockets with same-uid peer checks, or loopback-only TCP with optional
   bearer-token authentication
-- MLX Whisper, Parakeet, Nemotron, Kyutai, and Moonshine backends
+- MLX Whisper, Parakeet, Nemotron, Cohere Transcribe 2, Kyutai, and Moonshine backends
 - supervised lifecycle events for launchd, menu bar apps, and other parents
 
 The protocol is intentionally smaller than OpenAI Realtime transcription. See
@@ -90,6 +90,7 @@ with that backend in the quick-start command. Stop the echo server first.
 | MLX Whisper (`mlx`) | `uv sync --extra mlx --inexact` | `mlx-community/whisper-large-v3-turbo` |
 | Parakeet | `uv sync --extra parakeet --inexact` | `mlx-community/parakeet-tdt-0.6b-v3` |
 | Nemotron | `uv sync --extra nemotron --inexact` | `mlx-community/nemotron-3.5-asr-streaming-0.6b` |
+| Cohere Transcribe 2 | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` (`-nano` for the 450M model) |
 | Kyutai | `just stt-install kyutai` | `kyutai/stt-1b-en_fr-mlx` |
 | Moonshine | `uv sync --extra moonshine --inexact` | `medium-streaming@en` (CPU) |
 

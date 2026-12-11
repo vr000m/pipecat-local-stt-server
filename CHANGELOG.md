@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Cohere Transcribe 2 backend (`--backend cohere`, `uv sync --extra cohere --inexact`)
+  through mlx-audio 0.6.10 or later. The 2B model `CohereLabs/cohere-transcribe-2.0`
+  is the default and `--model CohereLabs/cohere-transcribe-2.0-nano` selects the
+  450M model; both are pinned. It supports 14 languages, and `PIPECAT_STT_COHERE_TRANSCRIPT_MODE`
+  chooses `clean` (default, drops fillers) or `verbatim`. LaunchAgent label
+  `pipecat.stt-server.cohere`, canonical port 10065. See
+  [docs/backends.md](docs/backends.md#cohere).
+
 ### Changed
 
 - Sped up the stubbed `scripts/smoke_launchd.py` tests. The stubbed `launchctl`

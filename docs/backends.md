@@ -22,6 +22,7 @@ endpoints and point the client at the one you want.
 | `mlx` | `uv sync --extra mlx --inexact` | `mlx-community/whisper-large-v3-turbo` | MLX Whisper on Apple silicon. |
 | `parakeet` | `uv sync --extra parakeet --inexact` | `mlx-community/parakeet-tdt-0.6b-v3` | Writes raw utterance audio (PII) to a private per-process `0700` temporary directory and removes it on close. |
 | `nemotron` | `uv sync --extra nemotron --inexact` | `mlx-community/nemotron-3.5-asr-streaming-0.6b` | Requires `mlx-audio>=0.4.4`. Where mlx-audio's `generate()` encodes in streaming chunks (measured slower on 0.6.x), it decodes utterances up to 60 s in one encoder pass. A check when the model loads turns the one-shot pass off for the process if it does not apply (a non-streaming `generate()`, a checkpoint whose attention window would differ from `generate()`'s, a front end not at 16 kHz) or does not work with the installed mlx-audio; utterances shorter than 50 ms or longer than 60 s, and an utterance whose one-shot decode fails, use `generate()`; raw utterance audio (PII) goes to a private temporary WAV only on that `generate()` path, with the same boundary as Parakeet. The one-shot pass peaks at about 2.8 GB (30 s) to 3.0 GB (60 s), against a flat 2.2 GB for `generate()`, which is why it is capped at 60 s. `--log-level DEBUG` logs each decode's audio length, time and path without the transcript. |
+| `cohere` | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` | Cohere Transcribe 2 (2.15B, Apache-2.0) via mlx-audio; needs `mlx-audio>=0.6.10`. `--model CohereLabs/cohere-transcribe-2.0-nano` selects the 450M model, about 2x faster. Both are pinned to the revisions tested. Commit-oriented, 14 languages; see [Cohere](#cohere). |
 | `kyutai` | `uv sync --extra kyutai` | `kyutai/stt-1b-en_fr-mlx` | English and French; CC-BY-4.0; Python 3.12; runs from its own `.venv-kyutai` because its MLX pins conflict with the other extras. |
 | `moonshine` | `uv sync --extra moonshine --inexact` | `medium-streaming@en` | Moonshine Voice on CPU (ONNX Runtime, no MLX); commit-oriented. `--model` is a spec, not a repo id; see [Moonshine](#moonshine). |
 
@@ -47,11 +48,38 @@ uv run --no-sync python -m stt_server serve --backend parakeet \
 uv sync --extra nemotron --inexact
 uv run --no-sync python -m stt_server serve --backend nemotron \
   --socket-path ~/Library/Caches/pipecat-stt/nemotron.sock
+
+# Cohere
+uv sync --extra cohere --inexact
+uv run --no-sync python -m stt_server serve --backend cohere \
+  --socket-path ~/Library/Caches/pipecat-stt/cohere.sock
 ```
 
 Kyutai decodes in memory through `moshi_mlx`. Its extra pins an older MLX stack
 and must not be installed alongside the other MLX extras. Run it through its
 dedicated environment or use `just stt-install kyutai`.
+
+### Cohere
+
+Cohere Transcribe 2 has no native streaming, so the backend buffers the
+utterance and decodes once at end of speech, like the other backends. The audio
+goes to mlx-audio as an in-memory array and never touches disk. mlx-audio splits
+audio longer than 35 s into windows itself, so no length cap applies; warm
+decodes of a 36 s, 120 s and 300 s clip took 0.5 s, 1.5 s and 3.8 s on the 2B
+model and 0.22 s, 0.66 s and 1.7 s on Nano (mlx-audio 0.6.10).
+
+- **Languages:** `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`,
+  `pt`, `vi`, `zh`. A client `auto`, blank or missing `language` means detect,
+  as for the other backends. mlx-audio returns no detected-language label. Any
+  other code fails that session's decode with `BACKEND_ERROR` instead of
+  guessing. Cohere recommends passing the language for clips under 4 s; the 2.2 s
+  English test clip decoded correctly with `auto` on both models.
+- **`transcript_mode`:** `clean` (the default) drops fillers such as "um", "uh"
+  and "you know" and most stutters; `verbatim` keeps them. Set
+  `PIPECAT_STT_COHERE_TRANSCRIPT_MODE=verbatim` to change it. The two modes were
+  checked on both models with synthetic speech only.
+- **Models:** the 2B and Nano repos are both pinned in `PINNED_REVISIONS`; any
+  other `--model` follows the repo's `main`.
 
 ### Moonshine
 

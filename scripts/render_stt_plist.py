@@ -50,7 +50,7 @@ DEFAULT_LABEL = "pipecat.stt-server"
 _ABSPATH_RE = re.compile(r"^/[A-Za-z0-9._/+\- @]+$")
 # `@` and `,` carry the moonshine spec grammar `[<arch>][@<lang>[,<lang>...]]`.
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._/@,\-]+$")
-_BACKEND_RE = re.compile(r"^(echo|mlx|parakeet|nemotron|kyutai|moonshine)$")
+_BACKEND_RE = re.compile(r"^(echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine)$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
 _PORT_RE = re.compile(r"^[0-9]{1,5}$")
 
@@ -168,7 +168,7 @@ def main() -> None:
         "BACKEND",
         os.environ.get("BACKEND"),
         _BACKEND_RE,
-        "echo|mlx|parakeet|nemotron|kyutai|moonshine",
+        "echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine",
     )
     model = _require(
         "MODEL",

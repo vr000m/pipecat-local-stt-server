@@ -1,6 +1,6 @@
 """``python -m stt_server prefetch`` — fetch a backend's weights without serving.
 
-The ``mlx``, ``parakeet``, ``nemotron`` and ``moonshine`` backends download their checkpoint
+The ``mlx``, ``parakeet``, ``nemotron``, ``cohere`` and ``moonshine`` backends download their checkpoint
 on the first decode, so a fresh server answers its first request only after a
 silent multi-GB download. ``prefetch`` does that download up front, with
 optional JSON-lines progress for a supervising app, and ``--check`` answers

@@ -30,7 +30,7 @@ see [Kyutai](#kyutai-agent-and-its-own-venv). Set
 A bare `uv sync` or `uv run` can remove extras, so use `uv run --no-sync`
 for commands in an existing environment.
 
-Replace `parakeet` with `whisper`, `nemotron`, `kyutai`, or `moonshine` to
+Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, or `moonshine` to
 install another backend. The [port table](#per-backend-port-convention) lists
 their endpoints. Each install starts that agent.
 
@@ -86,6 +86,7 @@ by choosing its endpoint.
 | nemotron | `pipecat.stt-server.nemotron` | 9865 |
 | kyutai | `pipecat.stt-server.kyutai` | 9665 |
 | moonshine | `pipecat.stt-server.moonshine` | 9965 |
+| cohere | `pipecat.stt-server.cohere` | 10065 |
 
 Agents bind loopback TCP (`127.0.0.1:<port>`) by default. A Unix socket is
 opt-in: set `PIPECAT_STT_SOCKET` when running `just stt-install` (see

@@ -50,12 +50,13 @@ RENDERER = REPO_ROOT / "scripts" / "render_stt_plist.py"
 VENV_PYTHON = REPO_ROOT / ".venv" / "bin" / "python"
 
 FAKE_UID = "501"
-BACKENDS = ("whisper", "parakeet", "nemotron", "kyutai", "moonshine")
+BACKENDS = ("whisper", "parakeet", "nemotron", "cohere", "kyutai", "moonshine")
 # backend -> (label, port, installer backend-name)
 EXPECTED = {
     "whisper": ("pipecat.stt-server", 9565, "mlx"),
     "parakeet": ("pipecat.stt-server.parakeet", 9765, "parakeet"),
     "nemotron": ("pipecat.stt-server.nemotron", 9865, "nemotron"),
+    "cohere": ("pipecat.stt-server.cohere", 10065, "cohere"),
     "kyutai": ("pipecat.stt-server.kyutai", 9665, "kyutai"),
     "moonshine": ("pipecat.stt-server.moonshine", 9965, "moonshine"),
 }
