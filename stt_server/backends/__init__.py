@@ -30,6 +30,7 @@ DEFAULT_KYUTAI_MODEL = "kyutai/stt-1b-en_fr-mlx"
 DEFAULT_MOONSHINE_MODEL = "medium-streaming@en"
 # Cohere Transcribe 2 (2B). ``cohere-transcribe-2.0-nano`` (450M) is the small variant.
 DEFAULT_COHERE_MODEL = "CohereLabs/cohere-transcribe-2.0"
+COHERE_NANO_MODEL = "CohereLabs/cohere-transcribe-2.0-nano"
 
 # Hub commit each pinned default loads, so a push to the repo's ``main`` cannot
 # change the weights under a released server. Keyed by the exact repo id: any
@@ -43,6 +44,10 @@ PINNED_REVISIONS: dict[str, str] = {
     DEFAULT_KYUTAI_MODEL: "2b995724eef1e964b7ccb6a762b35a665c4abe0d",
     DEFAULT_PARAKEET_MODEL: "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
     DEFAULT_NEMOTRON_MODEL: "e550040c0478027ed679b2b6b0d055502c103663",
+    # Both Cohere checkpoints were live-decoded (2B and Nano, auto and en) on
+    # mlx-audio 0.6.10; Nano is pinned too because it is the documented small variant.
+    DEFAULT_COHERE_MODEL: "e317dfd3fbb332e2478a9d8f6672a5a73731ce6b",
+    COHERE_NANO_MODEL: "bb5db01cc62986c11ea68c7e141ca95a262cc35b",
 }
 
 
