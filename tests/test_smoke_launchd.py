@@ -46,7 +46,7 @@ AUDIT_WRAPPER = Path(__file__).resolve().parent / "_audit_library_reads.py"
 FAKE_UID = str(os.getuid())
 SPARE = "pipecat.stt-server.smoke"
 # The stubbed launchctl never starts an agent, so every "wait for it to answer"
-# runs to its deadline. 60 s each (UP_TIMEOUT) made five tests take ~122 s apiece.
+# runs to its deadline; the wrapper shortens that deadline from UP_TIMEOUT (60 s).
 STUB_UP_TIMEOUT = 5
 AGENTS_HOME_WRAPPER = Path(__file__).resolve().parent / "_with_agents_home.py"
 CANONICAL = (9565, 9665, 9765, 9865, 9965)
@@ -862,9 +862,14 @@ def _assert_torn_down(env: Env):
 
 
 def test_inject_fail_still_tears_down(env):
+    start = time.monotonic()
     r = env.run(["--port", str(_free_port())], env.spare_env(), inject="fail")
+    elapsed = time.monotonic() - start
     assert r.returncode == 1, (r.stdout, r.stderr)
     _assert_torn_down(env)
+    # Guards the --up-timeout override on the real harness: with it lost this run
+    # sits out two 60 s waits (about 120 s); with it applied it takes about 12 s.
+    assert elapsed < 60, f"the stubbed run took {elapsed:.0f}s: --up-timeout is not applied"
 
 
 def test_unreadable_baseline_snapshot_refuses_before_any_install(env):
@@ -2097,7 +2102,13 @@ def test_current_uid_state_space(smoke, monkeypatch, uid, id_answer):
 @pytest.mark.parametrize("mode", ["fail", "crash", "hang"])
 def test_production_harness_has_no_inject_hook(smoke, env, mode):
     assert not hasattr(smoke.Harness, "maybe_inject")
-    r = env.run(["--inject", mode, "--port", str(_free_port())], env.spare_env(), timeout=60)
+    # Real `__main__` entry (no --up-timeout): this pins the production argv handling.
+    r = env.run(
+        ["--inject", mode, "--port", str(_free_port())],
+        env.spare_env(),
+        timeout=60,
+        up_timeout=None,
+    )
     assert r.returncode == 2, (r.stdout, r.stderr)
     assert "unrecognized arguments: --inject" in r.stderr
     assert _mutating(env.argv()) == []
@@ -3570,3 +3581,80 @@ def test_no_test_inherits_a_harness_path_from_the_shell(smoke, tmp_path_factory)
     assert home != Path(os.path.expanduser("~" + os.environ.get("USER", ""))).resolve()
     assert smoke._log_dir().resolve().is_relative_to(home)
     assert not any(home.iterdir())  # a fresh, empty home
+
+
+# --------------------------------------------------------------------------
+# the wrapper's --up-timeout override, against a stand-in harness (fast)
+# --------------------------------------------------------------------------
+
+_FAKE_HARNESS = """
+import sys
+UP_TIMEOUT = 60
+WAIT_EVERY = 1.0
+class Harness:
+    def wait_for(self, what, pred, {sig}):
+        pass
+def install(*a, **k):
+    pass
+def main(argv=None):
+    print("DEFAULTS", Harness.wait_for.__defaults__, UP_TIMEOUT)
+    return 0
+if __name__ == "__main__":
+    sys.exit(main())
+"""
+_PLAIN_SIG = "timeout=UP_TIMEOUT, every=WAIT_EVERY"
+
+
+def _run_wrapper(tmp_path, source, *opts):
+    script = tmp_path / "fake_smoke.py"
+    script.write_text(source)
+    return subprocess.run(
+        [str(VENV_PYTHON), str(AGENTS_HOME_WRAPPER), str(tmp_path / "home"), *opts, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(REPO_ROOT),
+    )
+
+
+def test_wrapper_up_timeout_patches_default_and_global(tmp_path):
+    r = _run_wrapper(tmp_path, _FAKE_HARNESS.format(sig=_PLAIN_SIG), "--up-timeout", "5")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "DEFAULTS (5.0, 1.0) 5.0" in r.stdout
+
+
+def test_wrapper_without_up_timeout_keeps_production_values(tmp_path):
+    r = _run_wrapper(tmp_path, _FAKE_HARNESS.format(sig=_PLAIN_SIG))
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "DEFAULTS (60, 1.0) 60" in r.stdout
+
+
+def test_wrapper_up_timeout_replaces_only_the_timeout_slot(tmp_path):
+    src = _FAKE_HARNESS.format(sig="every=WAIT_EVERY, timeout=UP_TIMEOUT")
+    r = _run_wrapper(tmp_path, src, "--up-timeout", "5")
+    assert r.returncode == 0, (r.stdout, r.stderr)
+    assert "DEFAULTS (1.0, 5.0) 5.0" in r.stdout
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "0", "-3", "abc"])
+def test_wrapper_rejects_a_bad_up_timeout_with_its_own_exit_code(tmp_path, value):
+    r = _run_wrapper(tmp_path, _FAKE_HARNESS.format(sig=_PLAIN_SIG), "--up-timeout", value)
+    assert r.returncode == 97, (r.stdout, r.stderr)
+    assert "--up-timeout" in r.stderr
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        _FAKE_HARNESS.format(sig="*, timeout=UP_TIMEOUT"),  # keyword-only: not patchable
+        _FAKE_HARNESS.format(sig="timeout, every=WAIT_EVERY"),  # no default to shorten
+        _FAKE_HARNESS.format(sig=_PLAIN_SIG).replace(
+            "class Harness:", "class Other:"
+        ),  # no Harness
+        _FAKE_HARNESS.replace("UP_TIMEOUT = 60\n", "").format(sig="timeout=5"),  # no UP_TIMEOUT
+    ],
+    ids=["keyword-only", "no-default", "no-harness", "no-global"],
+)
+def test_wrapper_exits_97_when_the_override_cannot_be_applied(tmp_path, source):
+    r = _run_wrapper(tmp_path, source, "--up-timeout", "5")
+    assert r.returncode == 97, (r.stdout, r.stderr)

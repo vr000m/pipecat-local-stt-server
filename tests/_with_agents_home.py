@@ -96,14 +96,19 @@ else:
         # replaced, found by name: a reordered or extended signature keeps its
         # other defaults, and one without a defaulted ``timeout`` is an error
         # here, not a silently unshortened wait.
-        mod.UP_TIMEOUT = up_timeout
-        wait_for = mod.Harness.wait_for
-        code = wait_for.__code__
-        names = code.co_varnames[: code.co_argcount]
-        defaults = list(wait_for.__defaults__ or ())
-        slot = names.index("timeout") - (len(names) - len(defaults)) if "timeout" in names else -1
+        try:
+            if not hasattr(mod, "UP_TIMEOUT"):
+                raise AttributeError("UP_TIMEOUT")
+            wait_for = mod.Harness.wait_for
+            code = wait_for.__code__
+            names = code.co_varnames[: code.co_argcount]
+            defaults = list(wait_for.__defaults__ or ())
+            slot = names.index("timeout") - (len(names) - len(defaults))
+        except (AttributeError, ValueError) as exc:
+            _wrapper_error(f"cannot shorten the agent-answer wait: {exc!r}")
         if slot < 0:
             _wrapper_error("Harness.wait_for has no defaulted `timeout` to shorten")
+        mod.UP_TIMEOUT = up_timeout
         defaults[slot] = up_timeout
         wait_for.__defaults__ = tuple(defaults)
     real_install = mod.install
