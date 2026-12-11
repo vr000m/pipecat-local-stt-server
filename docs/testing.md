@@ -131,10 +131,11 @@ and the fixed `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; `BASH_ENV`, `ENV`,
 exported shell functions, `PYTHON*`, `DYLD_*` and `LD_*` never reach it, and
 bash is `/bin/bash`. An agent
 gets 60 s to answer after each install, and the collision check polls its log
-for 30 s. The stubbed tests shorten the 60 s to 5 s through the
-`--up-timeout` option of `tests/_with_agents_home.py`; a real run keeps 60 s.
-The wrapper exits 97 on a bad option or an override it cannot apply, a code
-the harness itself never uses.
+for 30 s. The stubbed failure-injection runs, which reach those waits, shorten
+the 60 s to 5 s through the `--up-timeout` option of
+`tests/_with_agents_home.py`; every other run, and a real run, keeps 60 s. The
+wrapper exits 97 on a bad option, a missing script or an override it cannot
+apply, a code the harness itself never uses.
 
 ### Checking real agents remain unchanged
 

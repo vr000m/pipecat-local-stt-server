@@ -27,8 +27,8 @@ those waits would otherwise sit out the full timeout, twice, before failing.
 The patch is test-only: production code has no such override. Like ``--inject``
 it makes the wrapper import SCRIPT as a module instead of running it as
 ``__main__``; the two options may come in either order, before SCRIPT. A bad
-option or an override that cannot be applied exits 97 with a message on stderr,
-a code the harness itself never uses.
+option, a missing SCRIPT or an override that cannot be applied exits 97 with a
+message on stderr, a code the harness itself never uses.
 
 It chains with ``_audit_library_reads.py`` (``_audit_library_reads.py LOG
 _with_agents_home.py HOME SCRIPT ...``).
@@ -73,6 +73,8 @@ while rest[:1] in (["--inject"], ["--up-timeout"]):
         _wrapper_error(f"{rest[0]} needs a value")
     if rest[0] == "--inject":
         inject = rest[1]
+        if inject not in ("fail", "crash", "hang"):
+            _wrapper_error(f"--inject needs fail, crash or hang, got {inject!r}")
     else:
         try:
             up_timeout = float(rest[1])
@@ -81,6 +83,8 @@ while rest[:1] in (["--inject"], ["--up-timeout"]):
         if up_timeout is None or not math.isfinite(up_timeout) or up_timeout <= 0:
             _wrapper_error(f"--up-timeout needs a positive number of seconds, got {rest[1]!r}")
     rest = rest[2:]
+if not rest:
+    _wrapper_error("SCRIPT is required after the options")
 sys.argv = rest
 
 if inject is None and up_timeout is None:

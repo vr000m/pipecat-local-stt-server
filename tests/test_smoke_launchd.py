@@ -46,7 +46,8 @@ AUDIT_WRAPPER = Path(__file__).resolve().parent / "_audit_library_reads.py"
 FAKE_UID = str(os.getuid())
 SPARE = "pipecat.stt-server.smoke"
 # The stubbed launchctl never starts an agent, so every "wait for it to answer"
-# runs to its deadline; the wrapper shortens that deadline from UP_TIMEOUT (60 s).
+# runs to its deadline. Failure-injection runs reach those waits, and the wrapper
+# shortens the deadline for them from UP_TIMEOUT (60 s).
 STUB_UP_TIMEOUT = 5
 AGENTS_HOME_WRAPPER = Path(__file__).resolve().parent / "_with_agents_home.py"
 CANONICAL = (9565, 9665, 9765, 9865, 9965)
@@ -204,7 +205,7 @@ exec /usr/bin/id "$@"
         timeout: int = 180,
         audit=None,
         inject=None,
-        up_timeout: float | None = STUB_UP_TIMEOUT,
+        up_timeout: float | None = None,
     ):
         assert env["PATH"].split(":")[0] == str(self.stub)
         assert "CI" not in env
@@ -218,16 +219,20 @@ exec /usr/bin/id "$@"
         )
 
     def cmd(
-        self, *args: str, audit=None, inject=None, up_timeout: float | None = STUB_UP_TIMEOUT
+        self, *args: str, audit=None, inject=None, up_timeout: float | None = None
     ) -> list[str]:
         """The harness command line, run through tests/_with_agents_home.py so
         the real-agent scan reads the temp home, never the account's
         ~/Library/LaunchAgents (optionally under the audit wrapper first).
         INJECT is the wrapper's test-only failure injection (fail, crash or
         hang right after the first install); the harness has no such flag.
-        UP_TIMEOUT shortens the harness's agent-answer wait (the wrapper then
-        imports the script instead of running it as ``__main__``); None keeps
-        the production entry path and the 60 s wait."""
+        UP_TIMEOUT shortens the harness's agent-answer wait. A failure-injection
+        run reaches that wait (the stubbed launchctl never starts an agent), so it
+        gets STUB_UP_TIMEOUT unless told otherwise; every other run keeps the 60 s
+        wait and the production ``__main__`` entry, which refusals and argv
+        handling go through."""
+        if up_timeout is None and inject is not None:
+            up_timeout = STUB_UP_TIMEOUT
         pre = [str(AUDIT_WRAPPER), str(audit)] if audit is not None else []
         wrap = [str(AGENTS_HOME_WRAPPER), str(self.home)]
         if inject is not None:
@@ -354,9 +359,7 @@ def test_cli_refusal_issues_no_launchctl_mutation(env, extra, label):
     e = env.spare_env()
     if not extra:
         e["PIPECAT_STT_LABEL"] = label
-    # Refuses before any wait, so it runs on the harness's real `__main__` entry
-    # and pins the production exit status.
-    r = env.run(extra, e, up_timeout=None)
+    r = env.run(extra, e)
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert _mutating(env.argv()) == []
     assert not env.spare_residue()
@@ -365,14 +368,14 @@ def test_cli_refusal_issues_no_launchctl_mutation(env, extra, label):
 def test_cli_refuses_unset_env_label(env):
     e = env.spare_env()
     e.pop("PIPECAT_STT_LABEL")
-    r = env.run([], e, up_timeout=None)
+    r = env.run([], e)
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert _mutating(env.argv()) == []
 
 
 def test_cli_refuses_koda_label_override(env):
     e = env.spare_env(KODA_STT_LABEL="koda.stt-server")
-    r = env.run([], e, up_timeout=None)
+    r = env.run([], e)
     assert r.returncode == 1, (r.stdout, r.stderr)
     assert _mutating(env.argv()) == []
 
@@ -399,9 +402,7 @@ def test_cli_ci_skips_with_exit_zero(env):
     # Env.env() pops CI by default; the skip path is exercised explicitly here.
     e["CI"] = "1"
     r = subprocess.run(
-        # No --up-timeout: the one stubbed run left on the harness's real
-        # `if __name__ == "__main__"` entry (the others import it as a module).
-        env.cmd(up_timeout=None),
+        env.cmd(),
         capture_output=True,
         text=True,
         timeout=60,
@@ -2102,13 +2103,7 @@ def test_current_uid_state_space(smoke, monkeypatch, uid, id_answer):
 @pytest.mark.parametrize("mode", ["fail", "crash", "hang"])
 def test_production_harness_has_no_inject_hook(smoke, env, mode):
     assert not hasattr(smoke.Harness, "maybe_inject")
-    # Real `__main__` entry (no --up-timeout): this pins the production argv handling.
-    r = env.run(
-        ["--inject", mode, "--port", str(_free_port())],
-        env.spare_env(),
-        timeout=60,
-        up_timeout=None,
-    )
+    r = env.run(["--inject", mode, "--port", str(_free_port())], env.spare_env(), timeout=60)
     assert r.returncode == 2, (r.stdout, r.stderr)
     assert "unrecognized arguments: --inject" in r.stderr
     assert _mutating(env.argv()) == []
@@ -3641,6 +3636,23 @@ def test_wrapper_rejects_a_bad_up_timeout_with_its_own_exit_code(tmp_path, value
     r = _run_wrapper(tmp_path, _FAKE_HARNESS.format(sig=_PLAIN_SIG), "--up-timeout", value)
     assert r.returncode == 97, (r.stdout, r.stderr)
     assert "--up-timeout" in r.stderr
+
+
+def test_wrapper_rejects_an_unknown_inject_mode_before_running_the_script(tmp_path):
+    r = _run_wrapper(tmp_path, _FAKE_HARNESS.format(sig=_PLAIN_SIG), "--inject", "bogus")
+    assert r.returncode == 97, (r.stdout, r.stderr)
+    assert "DEFAULTS" not in r.stdout
+
+
+def test_wrapper_requires_a_script_after_its_options(tmp_path):
+    r = subprocess.run(
+        [str(VENV_PYTHON), str(AGENTS_HOME_WRAPPER), str(tmp_path), "--up-timeout", "5"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=str(REPO_ROOT),
+    )
+    assert r.returncode == 97, (r.stdout, r.stderr)
 
 
 @pytest.mark.parametrize(
