@@ -173,11 +173,11 @@ def pcm():
         return w.readframes(w.getnframes())
 
 
-async def transcribe(label="c"):
+async def transcribe(label="c", language=None):
     from stt_server.client import TranscriptionClient
 
     async with TranscriptionClient(socket_path=SOCK) as c:
-        await c.update_session(turn_detection=None)
+        await c.update_session(turn_detection=None, language=language)
         data = pcm()
         for i in range(0, len(data), 3200):
             await c.send_audio(data[i : i + 3200])
@@ -238,6 +238,17 @@ def s_happy_and_stdin_eof():
         "S2 client transcribes real speech + server.status",
         bool(text.strip()) and heard and st,
         f"text={text!r}",
+    )
+    # "auto" is the one language value every backend must accept (blank and
+    # "auto" both mean detect). Backends differ on other codes, so only "auto"
+    # is checked here.
+    text_auto, _ = asyncio.run(transcribe(language="auto"))
+    words = text_auto.lower()
+    rec(
+        'S2b language "auto" transcribes the same clip',
+        bool(text_auto.strip())
+        and (BACKEND == "echo" or _args.wav is not None or ("smoke" in words and "test" in words)),
+        f"text={text_auto!r}",
     )
     rec(
         "S3 socket 0600 in 0700 dir",

@@ -99,7 +99,12 @@ environment's interpreter:
 The script needs audio for both echo and real-model checks. Use macOS `say`
 and `afconvert` or pass `--wav` with a 16 kHz mono PCM16 clip. A failed scenario
 returns exit 1. If the script cannot confirm the model is cached, it exits 2.
-Check the scenario summary for coverage. [Prefetch the model](backends.md#prefetching-and-cache-checks)
+Check the scenario summary for coverage. The transcription checks (S2, and S2b
+with `language` set to `auto`) require the words "smoke" and "test" from the
+default clip; echo and a `--wav` clip only need non-empty text. The stop-during-warm-up
+scenarios (S9) print `SKIP` when the backend was ready in under 0.9 s, because the
+stop would land after `ready`; Nemotron, Cohere Nano and Moonshine usually skip them
+on a cached model. A skip does not fail the run. [Prefetch the model](backends.md#prefetching-and-cache-checks)
 first, using the same backend and repository ID.
 
 ## References
