@@ -51,6 +51,31 @@ PINNED_REVISIONS: dict[str, str] = {
 }
 
 
+# Cohere ``transcript_mode`` values: "clean" drops fillers and most stutters,
+# "verbatim" keeps them. Here, not in ``backends.cohere``, so the plist renderer
+# validates ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE`` with the backend's own rule
+# without importing the backend.
+COHERE_TRANSCRIPT_MODES = ("clean", "verbatim")
+DEFAULT_COHERE_TRANSCRIPT_MODE = "clean"
+
+
+def normalize_cohere_transcript_mode(raw: str | None) -> str:
+    """``raw`` stripped and lower-cased; blank or ``None`` is the default mode.
+
+    Raises :class:`~stt_server.errors.ConfigError` for anything else, so a bad
+    value is reported as configuration, not as a backend failure.
+    """
+    if raw is not None and not isinstance(raw, str):
+        raise ConfigError(f"cohere transcript mode must be a string, not {type(raw).__name__}")
+    mode = (raw or "").strip().lower() or DEFAULT_COHERE_TRANSCRIPT_MODE
+    if mode not in COHERE_TRANSCRIPT_MODES:
+        raise ConfigError(
+            f"cohere transcript mode must be one of {', '.join(COHERE_TRANSCRIPT_MODES)}, "
+            f"not {raw!r} (PIPECAT_STT_COHERE_TRANSCRIPT_MODE)"
+        )
+    return mode
+
+
 def pinned_revision(model: str | None) -> str | None:
     """The pinned Hub commit for ``model``, or ``None`` when it is not a pinned default."""
     return PINNED_REVISIONS.get(model) if model else None

@@ -2215,14 +2215,20 @@ def test_ensure_extra_shared_venv_arms_never_touch_kyutai_venv(tmp_path, backend
 # CohereBackend.start() enforces, or `stt-install cohere` skips the sync on a shared
 # venv holding an older wheel and the agent crash-loops. Runs the real probe under
 # a real interpreter against a fake mlx_audio of each version. State space: installed
-# version (below / at / above the floor) x probe outcome (ready / needs sync).
+# version (below, a pre-release of, at, a post-release of, above the floor; PEP 440
+# order) x probe outcome (ready / needs sync).
 @pytest.mark.parametrize(
     "version,ready",
     [
         ("0.4.4", False),
         ("0.6.9", False),
+        ("0.6.10.dev1", False),
+        ("0.6.10a1", False),
+        ("0.6.10b2", False),
+        ("0.6.10rc1", False),
         ("0.6.10", True),
-        ("0.6.10.dev1", True),
+        ("0.6.10.post1", True),
+        ("0.6.11.dev1", True),
         ("0.6.11", True),
         ("0.7.0", True),
         ("1.0", True),
@@ -2791,3 +2797,28 @@ exec {path} "$@"
     # one the warning compares the foreign listener (777) with.
     assert SQUAT_WARNING in res.stderr and "pid 4242" in res.stderr, res.stderr
     assert LEGACY_SECRET not in res.stdout + res.stderr
+
+
+def test_moonshine_probe_pin_matches_the_backend_and_pyproject():
+    """The installer's moonshine probe, ``backend.start()`` and the ``moonshine``
+    extra must name one exact ``moonshine-voice`` version."""
+    import ast
+    import tomllib
+
+    root = Path(__file__).resolve().parent.parent
+    (probe,) = re.findall(
+        r"moonshine\)\s+extra=\"moonshine\";\s+probe=\"([^\"]+)\"", (root / "justfile").read_text()
+    )
+    (probe_pin,) = re.findall(r"!= '([^']+)'", probe)
+    tree = ast.parse((root / "stt_server/backends/moonshine.py").read_text())
+    (backend_pin,) = [
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(getattr(t, "id", None) == "MOONSHINE_VOICE_VERSION" for t in node.targets)
+    ]
+    deps = tomllib.loads((root / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    (dep,) = [d for d in deps["moonshine"] if d.startswith("moonshine-voice")]
+    match = re.fullmatch(r"moonshine-voice==([0-9][0-9A-Za-z.]*)", dep)
+    assert match, f"moonshine extra must pin an exact version, got {dep!r}"
+    assert probe_pin == backend_pin == match.group(1)

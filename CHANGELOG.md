@@ -20,9 +20,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pipecat.stt-server.cohere`, canonical port 10065. The installer forwards
   `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` into the LaunchAgent plist (only `clean` or
   `verbatim`; other values fail the install), and `just stt-install cohere` treats
-  an mlx-audio older than 0.6.10 as missing and upgrades it. `prefetch --check`
-  counts a sharded checkpoint as cached only with every shard its index names. See
-  [docs/backends.md](docs/backends.md#cohere).
+  an mlx-audio older than 0.6.10 as missing and upgrades it. Pre-releases count
+  as older under PEP 440 ordering, so 0.6.10.dev1 and 0.6.10rc1 are refused and
+  0.6.10.post1 is accepted. An invalid transcript mode is reported as a
+  configuration error (`ConfigError` under `--supervised`), not a backend failure.
+  See [docs/backends.md](docs/backends.md#cohere).
+- Cohere and Nemotron check the model snapshot before loading it, with the same
+  rule `prefetch --check` uses. A snapshot missing a required file, or a shard its
+  `model.safetensors.index.json` names, fails with `ModelInvalidError` before any
+  weights load. mlx-audio loads non-strictly, so it used to start with random
+  weights in place of a missing shard. An index whose `weight_map` names anything
+  but top-level `*.safetensors` files, such as `config.json`, is incomplete. With
+  no index, any top-level `*.safetensors` file except Cohere's calibration-only
+  `fp8_scales.safetensors` counts as weights, so `weights.safetensors` is accepted
+  as the loader accepts it. Nemotron previously accepted any `*.safetensors`, one
+  shard of a sharded checkpoint included.
 
 ### Fixed
 
@@ -32,17 +44,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running decode finished, so repeated cancels piled copies up behind one decode.
   It now leaves the queue within about 50 ms without touching the audio, and
   `cancel()` frees the buffered audio. A cancel during the first model load also
-  skips the decode on Cohere, Nemotron, Parakeet and Moonshine.
+  skips the decode on every backend. All six backends now share one stream
+  implementation, so these rules cannot differ between them.
+- A directory in the working directory named like a pinned default
+  (`CohereLabs/cohere-transcribe-2.0`, the Nemotron default) replaced the pinned
+  Hub snapshot when serving Cohere or Nemotron, because mlx-audio prefers an
+  existing local directory. A pinned default now always loads its pinned
+  snapshot, in `serve` and in `prefetch`. Use `./<dir>` to load a local directory
+  of that name.
 - Parakeet failed every decode under `serve --supervised` with `There is no
   Stream(cpu, 1) in current thread`. Supervised startup loads the model in the
   warm-up decode, and parakeet-mlx leaves some weights lazy on that thread's MLX
   stream, so decodes on later threads failed. The backend now evaluates the
   weights right after loading. Non-supervised LaunchAgents were not affected.
+  Cohere, Nemotron and Kyutai now evaluate their weights after loading the same
+  way; mlx-whisper's own loader already does.
 - `scripts/smoke_supervised.py` stop-during-warm-up scenarios (S9) stopped the
   server 0.4 s after spawning it. That failed for backends ready sooner, and could
   pass for a server killed before its warm-up began. S9 now stops the server only
   once it reports that warm-up has begun, delays the warm-up by 3 s for a backend
-  ready in under 0.9 s, and requires exit status 0. Reading the server's stderr
+  whose warm-up took under 0.9 s in S1, and requires exit status 0. S1 times the
+  warm-up from the start-of-warm-up line to the ready event, so slow start-up or
+  imports no longer hide a short warm-up. Every scenario stops its server in a
+  `finally`, so a failed check no longer leaves a server running into the next
+  scenario. Reading the server's stderr
   while it was still writing could overwrite the start of the log; it no longer
   moves the server's write position. The transcription check requires the spoken
   words, and a new S2b check sends `language=auto`.

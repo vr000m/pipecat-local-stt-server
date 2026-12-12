@@ -9,6 +9,8 @@ a venv that cannot import ``stt_server`` itself.
 from __future__ import annotations
 
 import importlib.metadata as md
+import math
+import re
 
 # What ``mlx_audio``'s ``load()`` downloads (``mlx_audio.utils.DEFAULT_ALLOW_PATTERNS``),
 # so prefetch fetches exactly what a decode would.
@@ -30,21 +32,51 @@ ALLOW_PATTERNS = (
 COHERE_MIN_MLX_AUDIO = (0, 6, 10)
 
 
-def version_tuple(version: str) -> tuple[int, ...]:
-    """Leading numeric release components of ``version`` ("0.6.10.dev1" -> (0, 6, 10))."""
-    parts: list[int] = []
-    for piece in version.split("."):
-        digits = ""
-        for ch in piece:
-            if not ch.isdigit():
-                break
-            digits += ch
-        if not digits:
-            break
-        parts.append(int(digits))
-        if digits != piece:
-            break
-    return tuple(parts)
+# PEP 440 public version (normalised to lower case), plus an optional local label.
+_VERSION_RE = re.compile(
+    r"v?(?P<release>[0-9]+(?:\.[0-9]+)*)"
+    r"(?:[-_.]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[-_.]?(?P<pre_n>[0-9]*))?"
+    r"(?:-(?P<post_implicit>[0-9]+)|[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n>[0-9]*))?"
+    r"(?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]*))?"
+    r"(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?"
+)
+_PRE_RANK = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2, "pre": 2, "preview": 2}
+
+
+def version_key(version: str) -> tuple | None:
+    """A key that orders versions as PEP 440 does, or ``None`` when ``version``
+    is not a PEP 440 version.
+
+    Stdlib-only (no ``packaging``), because the installer probe loads this file
+    by path under any interpreter. The point is the pre-release ordering:
+    ``0.6.10.dev1 < 0.6.10a1 < 0.6.10rc1 < 0.6.10 < 0.6.10.post1 < 0.6.11.dev1``,
+    so a build cut before a release never passes that release's floor.
+    """
+    m = _VERSION_RE.fullmatch(version.strip().lower())
+    if m is None:
+        return None
+    release = tuple(int(p) for p in m["release"].split("."))
+    while len(release) > 1 and release[-1] == 0:
+        release = release[:-1]  # 1.0 == 1
+    pre = (_PRE_RANK[m["pre_l"]], int(m["pre_n"] or 0)) if m["pre_l"] else None
+    has_post = m["post_l"] is not None or m["post_implicit"] is not None
+    post = int(m["post_implicit"] or m["post_n"] or 0) if has_post else None
+    dev = int(m["dev_n"] or 0) if m["dev_l"] else None
+    if pre is None:
+        # A bare ``.devN`` sorts before every pre-release of its release.
+        pre = (-1, 0) if post is None and dev is not None else (3, 0)
+    return (
+        release,
+        pre,
+        -1 if post is None else post,
+        math.inf if dev is None else dev,
+    )
+
+
+def meets_floor(version: str, floor: tuple[int, ...]) -> bool:
+    """``version >= floor`` under PEP 440; an unparseable version never does."""
+    key = version_key(version)
+    return key is not None and key >= version_key(".".join(map(str, floor)))
 
 
 def installed_version() -> str | None:
@@ -62,4 +94,4 @@ def cohere_floor_met() -> bool:
     shared venv holding an older wheel is never reported ready.
     """
     version = installed_version()
-    return version is None or version_tuple(version) >= COHERE_MIN_MLX_AUDIO
+    return version is None or meets_floor(version, COHERE_MIN_MLX_AUDIO)

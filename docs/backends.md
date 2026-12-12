@@ -113,6 +113,15 @@ mlx-audio splits audio longer than 35 s into windows. The server's
   `zh`, the model's only Chinese code. An unsupported language, with or without a
   region (`hi`, `hi-IN`), fails the decode with `BACKEND_ERROR`. Cohere recommends passing the language for clips
   under 4 s. On both models, `auto` decoded the 2.2 s English test clip correctly.
+- **Snapshot check:** before loading, the backend checks the snapshot with the
+  rule `prefetch --check` uses: `config.json`, `tokenizer.json` and the weights,
+  meaning every shard `model.safetensors.index.json` names, or with no index any
+  top-level `*.safetensors` other than the calibration-only
+  `fp8_scales.safetensors`. A snapshot that fails it is reported as
+  `ModelInvalidError` and nothing loads. Nemotron applies the same weights rule
+  with `config.json`. A pinned default always loads its pinned Hub snapshot, even
+  if the working directory has a directory of that name; pass `./<dir>` for a
+  local checkpoint.
 - **`transcript_mode`:** `clean` (the default) drops fillers such as "um", "uh"
   and "you know" and most stutters; `verbatim` keeps them. Set
   `PIPECAT_STT_COHERE_TRANSCRIPT_MODE=verbatim` to change it. For a LaunchAgent,
@@ -122,7 +131,8 @@ mlx-audio splits audio longer than 35 s into windows. The server's
   agent: `PIPECAT_STT_LABEL=pipecat.stt-server.cohere PIPECAT_STT_BACKEND=cohere
   scripts/install_stt_agent.sh install` (it skips the extra check
   `just stt-install` runs). Only `clean` and `verbatim` are accepted (case and
-  surrounding spaces are ignored); anything else fails the install. Export it on
+  surrounding spaces are ignored); anything else fails the install, and a server
+  started with it exits with a configuration error. Export it on
   every reinstall, since an install without it renders the default. The two modes
   were checked on both models with synthetic speech only.
 
@@ -281,7 +291,9 @@ uv run --no-sync python -m stt_server prefetch --backend mlx \
 Hugging Face models are stored in the standard cache (`HF_HOME` /
 `HF_HUB_CACHE`). Moonshine uses its [own cache](#cache-and-pinning).
 For backends that support local models, a value beginning with `/`, `./`,
-`../`, or `~`, or an existing relative path, is treated as a model directory. Local models are never
+`../`, or `~`, or an existing relative path, is treated as a model directory,
+except that a pinned default repository ID is always the Hub repository (Cohere
+and Nemotron apply the same rule when serving). Local models are never
 downloaded. `--check` reports one as cached only when every backend-required
 file exists; fetch mode raises `ModelInvalidError` when it is incomplete.
 Kyutai accepts Hub repository IDs only and rejects local paths in `prefetch`.

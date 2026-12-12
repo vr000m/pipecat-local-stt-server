@@ -53,17 +53,28 @@ from .errors import ConfigError, is_config_error
 
 # ``SnapshotSpec`` lives in the stdlib-only ``stt_server.snapshot`` (the backends
 # import it from there); re-exported here for existing callers.
+# The completeness predicate and the local-or-Hub decision live there too, so a
+# backend's loader applies exactly the rule ``--check`` reports.
 from .snapshot import (
     PREFETCH_REPO_ATTR,
-    SafetensorsWeights,
     SnapshotSpec,
     check_plain_filenames,
     download_phase,
+    is_local_model,
     mark_model_invalid,
+    missing_required,
+    snapshot_complete,
     tag_prefetch_repo,
 )
 
-__all__ = ["SnapshotSpec", "check_spec", "fetch_spec", "run_prefetch", "specs_for"]
+__all__ = [
+    "SnapshotSpec",
+    "check_spec",
+    "fetch_spec",
+    "is_local_model",
+    "run_prefetch",
+    "specs_for",
+]
 
 logger = logging.getLogger("stt_server.prefetch")
 
@@ -97,30 +108,13 @@ def _validated(spec: SnapshotSpec, path: str | Path, *, what: str) -> SnapshotSp
     """
     try:
         spec = _resolved(spec, path)
-        if not _complete(path, spec.required):
-            missing = ", ".join(_describe(entry) for entry in spec.required)
-            raise FileNotFoundError(f"{what} is missing {missing}")
+        missing = missing_required(path, spec.required)
+        if missing:
+            raise FileNotFoundError(f"{what} is missing {', '.join(missing)}")
     except Exception as exc:
         mark_model_invalid(exc)
         raise
     return spec
-
-
-def is_local_model(model: str, *, backend: str | None = None) -> bool:
-    """True when ``model`` names a local path rather than a hub repo id.
-
-    A backend whose registry entry has ``local_model_paths=False`` (moonshine,
-    kyutai) takes a model name, never a path, so a bare name that happens to exist
-    in the cwd stays a name; only an explicit path form (``/``, ``./``, ``../``,
-    ``~``) is still read as a path, and ``local_specs_for`` then refuses it."""
-    if model.startswith(("/", "./", "../", "~")):
-        return True
-    from .backends import BACKENDS
-
-    entry = BACKENDS.get(backend) if backend is not None else None
-    if entry is not None and not entry.local_model_paths:
-        return False
-    return Path(model).expanduser().exists()
 
 
 def _module_specs(loaded, model: str | None) -> list[SnapshotSpec]:
@@ -226,47 +220,6 @@ def _snapshot_size(path: str | Path) -> int:
     return total
 
 
-_RequiredEntry = str | tuple[str, ...] | SafetensorsWeights
-
-
-def _alternatives(entry: str | tuple[str, ...]) -> tuple[str, ...]:
-    """A ``required`` entry as its globs: a string is one glob, taken literally."""
-    return (entry,) if isinstance(entry, str) else tuple(entry)
-
-
-def _describe(entry: _RequiredEntry) -> str:
-    if isinstance(entry, SafetensorsWeights):
-        return f"{entry.name} (or every shard {entry.index} names)"
-    return " or ".join(_alternatives(entry))
-
-
-def _shards_complete(root: Path, names: set[str], entry: SafetensorsWeights) -> bool:
-    if entry.index not in names:
-        return entry.name in names
-    try:
-        weight_map = json.loads((root / entry.index).read_text())["weight_map"]
-        shards = set(weight_map.values())
-        # The names come from a downloaded file and are compared as paths: a
-        # traversal or glob could match a file the loader never opens.
-        check_plain_filenames(tuple(shards), source=f"{entry.index}")
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return False  # an unreadable index is an incomplete snapshot
-    return bool(shards) and shards <= names
-
-
-def _complete(path: str | Path, required: tuple[_RequiredEntry, ...]) -> bool:
-    """Every ``required`` entry is met: a glob matches a file, a tuple entry needs
-    any one of its globs, and a ``SafetensorsWeights`` entry needs all its shards."""
-    root = Path(path)
-    names = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
-    return all(
-        _shards_complete(root, set(names), entry)
-        if isinstance(entry, SafetensorsWeights)
-        else any(fnmatch.fnmatch(n, alt) for n in names for alt in _alternatives(entry))
-        for entry in required
-    )
-
-
 # --- check / fetch ---------------------------------------------------------------
 
 
@@ -325,7 +278,7 @@ def check_spec(spec: SnapshotSpec) -> dict[str, Any]:
     except (OSError, ValueError, KeyError) as exc:  # no/odd config.json = incomplete snapshot
         logger.debug("prefetch: %s config unreadable (%s)", spec.repo_id, exc)
         return row
-    if not _complete(path, spec.required):
+    if not snapshot_complete(path, spec.required):
         return row
     row.update(cached=True, path=path, size_bytes=_snapshot_size(path))
     return row

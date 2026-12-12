@@ -51,6 +51,9 @@ class _FakeCohereModel:
         self.max_active = 0
         self._lock = threading.Lock()
 
+    def parameters(self) -> dict:
+        return {"weights": "fake-cohere-parameters"}
+
     def generate(self, audio: Any, **kwargs: Any) -> _FakeResult:
         with self._lock:
             self.active += 1
@@ -71,19 +74,23 @@ class _FakeSTTModule(types.ModuleType):
     def __init__(self) -> None:
         super().__init__("mlx_audio.stt")
         self.model = _FakeCohereModel()
-        self.load_calls: list[tuple[str, dict[str, Any]]] = []
+        self.load_calls: list[tuple[Any, dict[str, Any]]] = []
         self.raise_on_load: BaseException | None = None
+        self.snapshot: Any = None  # the ``_fake_mlx_loader`` recorder
 
-    def load(self, model_id: str, **kwargs: Any) -> _FakeCohereModel:
-        self.load_calls.append((model_id, kwargs))
+    def load(self, model_path: Any, **kwargs: Any) -> _FakeCohereModel:
+        self.load_calls.append((model_path, kwargs))
         if self.raise_on_load is not None:
             raise self.raise_on_load
         return self.model
 
 
 @pytest.fixture
-def fake(monkeypatch):
+def fake(monkeypatch, tmp_path):
+    from _fake_mlx_loader import install
+
     stt = _FakeSTTModule()
+    stt.snapshot = install(monkeypatch, tmp_path / "snapshot")
     pkg = types.ModuleType("mlx_audio")
     pkg.stt = stt  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "mlx_audio", pkg)
@@ -340,10 +347,12 @@ def test_blank_env_falls_back_to_clean(mod, fake, monkeypatch):
 
 @pytest.mark.parametrize("bad", ["loud", "Clean2"])
 def test_invalid_transcript_mode_rejected(mod, bad, monkeypatch):
-    with pytest.raises(ValueError, match="transcript_mode"):
+    from stt_server.errors import ConfigError
+
+    with pytest.raises(ConfigError, match="transcript mode"):
         mod.CohereBackend(model="fake-cohere", transcript_mode=bad)
     monkeypatch.setenv("PIPECAT_STT_COHERE_TRANSCRIPT_MODE", bad)
-    with pytest.raises(ValueError, match="transcript_mode"):
+    with pytest.raises(ConfigError, match="transcript mode"):
         mod.CohereBackend(model="fake-cohere")
 
 
@@ -352,14 +361,18 @@ def test_invalid_transcript_mode_rejected(mod, bad, monkeypatch):
 
 @pytest.mark.parametrize("name", ["DEFAULT_COHERE_MODEL", "COHERE_NANO_MODEL"])
 async def test_load_receives_pinned_revision(mod, fake, name):
+    """The pinned snapshot is resolved here and ``load`` gets its directory as a
+    ``Path`` (a string would let a same-named local directory win)."""
     model_id = getattr(backends, name)
     await _drive(mod.CohereBackend(model=model_id))
-    assert fake.load_calls == [(model_id, {"revision": backends.PINNED_REVISIONS[model_id]})]
+    assert fake.snapshot.downloads == [(model_id, backends.PINNED_REVISIONS[model_id])]
+    assert fake.load_calls == [(fake.snapshot.root, {})]
+    assert isinstance(fake.load_calls[0][0], Path)
 
 
 async def test_unpinned_model_follows_main(mod, fake):
     await _drive(mod.CohereBackend(model="someone/else"))
-    assert fake.load_calls == [("someone/else", {"revision": None})]
+    assert fake.snapshot.downloads == [("someone/else", None)]
 
 
 async def test_model_loaded_once_across_decodes(mod, fake):
@@ -391,10 +404,40 @@ async def test_start_rejects_old_mlx_audio(mod, monkeypatch):
         await mod.CohereBackend(model="fake-cohere").start()
 
 
-@pytest.mark.parametrize("v", ["0.6.10", "0.6.11", "0.7.0", "1.0", "0.6.10.dev1"])
-async def test_start_accepts_new_enough_mlx_audio(mod, monkeypatch, v):
+# PEP 440 ordering: a pre-release or dev build of the floor sorts below it.
+_FLOOR_CELLS = {
+    "0.6.9": False,
+    "0.6.10.dev1": False,
+    "0.6.10a1": False,
+    "0.6.10b2": False,
+    "0.6.10rc1": False,
+    "0.6.10": True,
+    "0.6.10.post1": True,
+    "0.6.10+local.1": True,
+    "0.6.11.dev1": True,
+    "0.6.11": True,
+    "0.7.0": True,
+    "1.0": True,
+    "not-a-version": False,
+}
+
+
+@pytest.mark.parametrize(("v", "ok"), sorted(_FLOOR_CELLS.items()))
+async def test_start_enforces_the_floor_under_pep440(mod, monkeypatch, v, ok):
     monkeypatch.setattr(md, "version", lambda n: v)
-    await mod.CohereBackend(model="fake-cohere").start()
+    backend = mod.CohereBackend(model="fake-cohere")
+    if ok:
+        await backend.start()
+    else:
+        with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.10"):
+            await backend.start()
+
+
+@pytest.mark.parametrize(("v", "ok"), sorted(_FLOOR_CELLS.items()))
+def test_meets_floor_table(v, ok):
+    from stt_server.backends._mlx_audio import COHERE_MIN_MLX_AUDIO, meets_floor
+
+    assert meets_floor(v, COHERE_MIN_MLX_AUDIO) is ok
 
 
 async def test_start_without_extra_is_actionable(mod, monkeypatch):
@@ -403,21 +446,29 @@ async def test_start_without_extra_is_actionable(mod, monkeypatch):
         await mod.CohereBackend(model="fake-cohere").start()
 
 
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [("0.6.10", (0, 6, 10)), ("0.6.10.dev1", (0, 6, 10)), ("0.6.10rc1", (0, 6, 10)), ("1", (1,))],
-)
-def test_version_tuple(raw, expected):
-    from stt_server.backends._mlx_audio import version_tuple
+def test_version_key_orders_as_pep440():
+    from stt_server.backends._mlx_audio import version_key
 
-    assert version_tuple(raw) == expected
+    ordered = [
+        "0.6.9",
+        "0.6.10.dev1",
+        "0.6.10a1",
+        "0.6.10b2",
+        "0.6.10rc1",
+        "0.6.10",
+        "0.6.10.post1",
+        "0.6.11.dev1",
+        "0.6.11",
+        "0.7.0",
+    ]
+    keys = [version_key(v) for v in ordered]
+    assert keys == sorted(keys) and len(set(map(repr, keys))) == len(keys)
+    assert version_key("1.0") == version_key("1") and version_key("junk") is None
 
 
 def _mlx_audio_floor(extra: str) -> tuple[int, ...]:
     import re
     import tomllib
-
-    from stt_server.backends._mlx_audio import version_tuple
 
     root = Path(__file__).resolve().parent.parent
     deps = tomllib.loads((root / "pyproject.toml").read_text())["project"]["optional-dependencies"][
@@ -426,7 +477,7 @@ def _mlx_audio_floor(extra: str) -> tuple[int, ...]:
     (spec,) = [d for d in deps if re.match(r"mlx-audio\b", d)]
     match = re.fullmatch(r"mlx-audio\s*>=\s*([0-9][0-9.]*)", spec)
     assert match, f"{extra}: expected a plain lower bound, got {spec!r}"
-    return version_tuple(match.group(1))
+    return tuple(int(p) for p in match.group(1).split("."))
 
 
 def test_cohere_extra_floor_is_the_backend_floor():
@@ -441,7 +492,7 @@ def test_nemotron_extra_does_not_contradict_the_cohere_floor():
     must admit the cohere floor, and the lock must satisfy both."""
     import tomllib
 
-    from stt_server.backends._mlx_audio import COHERE_MIN_MLX_AUDIO, version_tuple
+    from stt_server.backends._mlx_audio import COHERE_MIN_MLX_AUDIO, meets_floor
 
     assert _mlx_audio_floor("nemotron") <= COHERE_MIN_MLX_AUDIO
     root = Path(__file__).resolve().parent.parent
@@ -449,7 +500,7 @@ def test_nemotron_extra_does_not_contradict_the_cohere_floor():
     assert not any({"cohere", "nemotron"} <= {c.get("extra") for c in group} for group in conflicts)
     lock = tomllib.loads((root / "uv.lock").read_text())
     (locked,) = [p["version"] for p in lock["package"] if p["name"] == "mlx-audio"]
-    assert version_tuple(locked) >= COHERE_MIN_MLX_AUDIO
+    assert meets_floor(locked, COHERE_MIN_MLX_AUDIO)
 
 
 # --- concurrency ------------------------------------------------------------
@@ -514,15 +565,16 @@ class _AudioSpy(bytearray):
 
 
 # Cancellation contract: a stream cancelled at any stage starts no work that
-# stage has not already begun. Stage -> (audio copied and converted, generate()
-# reached). The result of a cancelled stream is never emitted, and the in-flight
-# count always returns to zero.
+# stage has not already begun. Stage -> (audio copied, audio converted,
+# generate() reached). The result of a cancelled stream is never emitted, and
+# the in-flight count always returns to zero.
 _CANCEL_STAGES = {
-    "before end": (False, False),
-    "queued for the slot": (False, False),
-    "during the lazy load": (False, False),
-    "during the audio conversion": (True, False),
-    "during generate": (True, True),
+    "before end": (False, False, False),
+    "queued for the slot": (False, False, False),
+    "during the lazy load": (False, False, False),
+    "during the audio copy": (True, False, False),
+    "during the audio conversion": (True, True, False),
+    "during generate": (True, True, True),
 }
 
 
@@ -530,25 +582,28 @@ _CANCEL_STAGES = {
 async def test_cancellation_is_checked_at_every_stage(mod, fake, stage, monkeypatch):
     conversions = []
     real_frombuffer = np.frombuffer
-    monkeypatch.setattr(
-        np, "frombuffer", lambda *a, **k: conversions.append(1) or real_frombuffer(*a, **k)
-    )
     b = mod.CohereBackend(model="fake-cohere")
     s = await b.open_stream(language="en")
+
+    def frombuffer(*a, **k):
+        conversions.append(1)
+        if stage == "during the audio conversion":
+            asyncio.run(s.cancel())
+        return real_frombuffer(*a, **k)
+
+    monkeypatch.setattr(np, "frombuffer", frombuffer)
     load_gate = threading.Event()
     if stage == "during the lazy load":
         real_load = fake.load
 
-        def slow_load(model_id, **kw):
+        def slow_load(model_path, **kw):
             load_gate.wait(5)
-            return real_load(model_id, **kw)
+            return real_load(model_path, **kw)
 
         fake.load = slow_load
     if stage == "during generate":
         fake.model.gate = threading.Event()
-    spy = _AudioSpy(
-        (lambda: asyncio.run(s.cancel())) if stage == "during the audio conversion" else None
-    )
+    spy = _AudioSpy((lambda: asyncio.run(s.cancel())) if stage == "during the audio copy" else None)
     s._buf = spy
     await s.feed(_pcm())
     if stage == "queued for the slot":
@@ -573,9 +628,9 @@ async def test_cancellation_is_checked_at_every_stage(mod, fake, stage, monkeypa
         assert spy.exports >= 1 and len(conversions) == 1 and len(fake.model.calls) == 1
         assert events == [("delta", "hello from cohere"), ("completed", "hello from cohere")]
         return
-    copied, generated = _CANCEL_STAGES[stage]
+    copied, converted, generated = _CANCEL_STAGES[stage]
     assert (spy.exports > 0) is copied, spy.exports
-    assert len(conversions) == int(copied)
+    assert len(conversions) == int(converted)
     assert (len(fake.model.calls) == 1) is generated
     assert events == []
 
@@ -666,7 +721,7 @@ def test_prefetch_required_tracks_what_the_loader_opens(mod, tmp_path, repo_name
     ``fp8_scales.safetensors`` ships in both pinned snapshots; it is calibration
     metadata the loader ignores, so it must never stand in for the weights.
     """
-    from stt_server.prefetch import _complete
+    from stt_server.snapshot import snapshot_complete as _complete
 
     model = backends.DEFAULT_COHERE_MODEL if repo_name == "default" else backends.COHERE_NANO_MODEL
     (spec,) = mod.prefetch_specs(model)
@@ -677,58 +732,8 @@ def test_prefetch_required_tracks_what_the_loader_opens(mod, tmp_path, repo_name
     assert _complete(tmp_path, spec.required) is (drop is None)
 
 
-_SHARDS = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors")
-_INDEX = "model.safetensors.index.json"
-
-
-def _index_text(shards=_SHARDS) -> str:
-    import json
-
-    return json.dumps({"metadata": {}, "weight_map": {f"w{i}": s for i, s in enumerate(shards)}})
-
-
-# Weight layouts -> whether the snapshot counts as cached. The loader reads every
-# ``model*.safetensors`` it finds without checking the index, so a sharded
-# checkpoint counts only with every shard its index names; with no index, only
-# the single ``model.safetensors`` does. ``fp8_scales.safetensors`` (in both
-# pinned snapshots) is never weights.
-_WEIGHT_LAYOUTS = {
-    "single file": ({"model.safetensors": "x"}, True),
-    "sharded complete": ({_INDEX: _index_text(), **dict.fromkeys(_SHARDS, "x")}, True),
-    "sharded partial": ({_INDEX: _index_text(), _SHARDS[0]: "x"}, False),
-    "index, no shards": ({_INDEX: _index_text()}, False),
-    "shard without index": ({_SHARDS[0]: "x"}, False),
-    "all shards, no index": (dict.fromkeys(_SHARDS, "x"), False),
-    "index with single file but its shards missing": (
-        {_INDEX: _index_text(), "model.safetensors": "x"},
-        False,
-    ),
-    "index naming no shards": ({_INDEX: _index_text(()), "model.safetensors": "x"}, False),
-    "corrupt index": ({_INDEX: "{not json", **dict.fromkeys(_SHARDS, "x")}, False),
-    "index naming a path outside the snapshot": (
-        {_INDEX: _index_text(("../model.safetensors",)), "model.safetensors": "x"},
-        False,
-    ),
-    "fp8_scales only": ({"fp8_scales.safetensors": "x"}, False),
-    "no weights": ({}, False),
-}
-
-
-@pytest.mark.parametrize("repo_name", ["default", "nano"])
-@pytest.mark.parametrize("layout", sorted(_WEIGHT_LAYOUTS))
-def test_prefetch_required_needs_every_shard(mod, tmp_path, repo_name, layout):
-    from stt_server.prefetch import _complete
-
-    model = backends.DEFAULT_COHERE_MODEL if repo_name == "default" else backends.COHERE_NANO_MODEL
-    (spec,) = mod.prefetch_specs(model)
-    files, cached = _WEIGHT_LAYOUTS[layout]
-    for name, text in {"config.json": "{}", "tokenizer.json": "{}", **files}.items():
-        (tmp_path / name).write_text(text)
-    assert _complete(tmp_path, spec.required) is cached
-
-
 def test_prefetch_required_rejects_calibration_file_only(mod, tmp_path):
-    from stt_server.prefetch import _complete
+    from stt_server.snapshot import snapshot_complete as _complete
 
     (spec,) = mod.prefetch_specs(None)
     for name in ("config.json", "fp8_scales.safetensors"):

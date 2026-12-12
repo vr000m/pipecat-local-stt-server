@@ -2128,7 +2128,139 @@ def test_smoke_supervised_every_s9_run_announces_warm_up(monkeypatch, tmp_path, 
     sup = _load_supervised(monkeypatch, tmp_path)
     argv = sup.slow_warmup_cmd(delay)
     assert argv[1] == "-c" and sup.WARMUP_MARKER in argv[2] and argv[3] == str(delay)
-    assert argv[4:] == sup.cmd()[3:]
+    # Both launchers run the same server arguments, built in one place.
+    assert argv[4:] == sup.serve_args() == sup.cmd()[3:]
+    assert sup.cmd()[:3] == [sup.PY, "-m", "stt_server"]
+
+
+def test_smoke_supervised_wrapper_patches_what_the_real_server_awaits(monkeypatch, tmp_path):
+    """The wrapper replaces ``stt_server.__main__.<WARMUP_ATTR>``: it must exist and
+    be what the supervised path's warm-up awaits, so a rename fails here rather
+    than at live-smoke time."""
+    import asyncio
+    import types
+
+    import stt_server.__main__ as m
+
+    sup = _load_supervised(monkeypatch, tmp_path)
+    assert callable(getattr(m, sup.WARMUP_ATTR))
+    seen = []
+
+    async def recorded(backend):
+        seen.append(backend)
+
+    monkeypatch.setattr(m, sup.WARMUP_ATTR, recorded)
+    marker = object()
+    asyncio.run(m._prepare_ready(types.SimpleNamespace(backend=marker)))
+    assert seen == [marker], "_prepare_ready no longer awaits the patched warm-up"
+    # The supervised serve path hands _prepare_ready to the server as its ready hook.
+    assert "_prepare_ready" in m._cmd_serve.__code__.co_names
+    # The wrapper itself runs against the real module and reaches main().
+    r = subprocess.run(
+        [sys.executable, "-c", sup._SLOW_WARMUP, "0", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=REPO_ROOT,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "serve" in r.stdout
+
+
+# S9's delayed path is chosen by the warm-up alone (marker -> ready), never by
+# interpreter start-up and imports (spawn -> marker). State space: imports
+# {fast, slow} x warm-up {fast, slow} -> delayed iff the warm-up is fast.
+_S9_TIMING_CELLS = {
+    "slow imports, fast warm-up": ((2.0, 0.05), True),
+    "fast imports, slow warm-up": ((0.1, 2.0), False),
+    "both slow": ((2.0, 2.0), False),
+    "both fast": ((0.1, 0.05), True),
+}
+
+
+@pytest.mark.parametrize("cell", list(_S9_TIMING_CELLS))
+def test_smoke_supervised_s9_delay_follows_the_warm_up_only(monkeypatch, tmp_path, cell):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    (imports_s, warmup_s), delayed = _S9_TIMING_CELLS[cell]
+    spawn_t = 1000.0
+    marker_t = spawn_t + imports_s
+    ready_t = marker_t + warmup_s
+    assert sup.s9_needs_delay(sup.warmup_length(marker_t, ready_t)) is delayed
+
+
+_TIMED_CHILD = r"""
+import json, sys, time
+imports_s, warmup_s, marker = float(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
+time.sleep(imports_s)
+print(marker, file=sys.stderr, flush=True)
+time.sleep(warmup_s)
+print(json.dumps({"event": "ready"}), flush=True)
+sys.stdin.read()
+"""
+
+
+@pytest.mark.parametrize("cell", ["slow imports, fast warm-up", "fast imports, slow warm-up"])
+def test_smoke_supervised_s1_measures_the_warm_up_alone(monkeypatch, tmp_path, cell):
+    """S1 times a real child from its warm-up marker to ready and S9 decides on that."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    (imports_s, warmup_s), delayed = _S9_TIMING_CELLS[cell]
+    script = tmp_path / "child.py"
+    script.write_text(_TIMED_CHILD)
+    p = sup.server_popen(
+        [sys.executable, str(script), str(imports_s), str(warmup_s), sup.WARMUP_MARKER]
+    )
+    try:
+        evs, _bad, marker_t, ready_t = sup.await_ready_timed(p, 30)
+    finally:
+        sup.stop_server(p, timeout=5)
+    assert [e["event"] for e in evs] == ["ready"]
+    measured = sup.warmup_length(marker_t, ready_t)
+    assert measured is not None and abs(measured - warmup_s) < 0.5, measured
+    assert sup.s9_needs_delay(measured) is delayed
+
+
+# Every scenario that spawns a server stops it in a ``finally``: a failed check
+# never leaves a child running into the next scenario's socket and lock. State:
+# the S2b ``language=auto`` request fails x the child {exits on stdin EOF,
+# ignores it} -> the child is gone when the scenario returns.
+_S1_CHILD = r"""
+import json, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print(sys.argv[1], file=sys.stderr, flush=True)
+print(json.dumps({"event": "ready"}), flush=True)
+if sys.argv[2] == "exits on EOF":
+    sys.stdin.read()
+else:
+    time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("child", ["exits on EOF", "ignores EOF"])
+def test_smoke_supervised_failed_s2b_still_stops_the_server(monkeypatch, tmp_path, child):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    monkeypatch.setattr(sup, "STOP_TIMEOUT_S", 1)
+    script = tmp_path / "child.py"
+    script.write_text(_S1_CHILD)
+    started = []
+    real_popen = sup.server_popen
+
+    def popen(_argv):
+        p = real_popen([sys.executable, str(script), sup.WARMUP_MARKER, child])
+        started.append(p)
+        return p
+
+    monkeypatch.setattr(sup, "server_popen", popen)
+
+    async def transcribe(label="c", language=None):
+        if language == "auto":
+            raise TimeoutError("transcript.failed: language auto")
+        return "echo:1", True
+
+    monkeypatch.setattr(sup, "transcribe", transcribe)
+    with pytest.raises(TimeoutError):
+        sup.s_happy_and_stdin_eof()
+    (p,) = started
+    assert p.poll() is not None, "S2b failure left the server running"
 
 
 def test_smoke_supervised_s9_fails_when_the_child_never_reaches_warmup(monkeypatch, tmp_path):

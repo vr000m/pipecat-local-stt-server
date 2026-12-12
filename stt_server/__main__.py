@@ -54,13 +54,16 @@ def _make_backend(name: str, model: str | None):
     imported only inside ``start()``/``_get_model``), so a missing extra
     surfaces fast in ``start()``, not at construction.
     """
+    # An unknown name, or a constructor refusing its configuration (Cohere's
+    # transcript mode), is the CLI's exit message: a ``ConfigError`` event under
+    # ``--supervised``, never a backend-start traceback.
     try:
         cls = import_backend(name).cls
-    except ConfigError as exc:  # unknown name: the CLI's exit message
+        if cls is None:
+            return EchoBackend()
+        return cls(model=model)
+    except ConfigError as exc:
         raise SystemExit(str(exc)) from None
-    if cls is None:
-        return EchoBackend()
-    return cls(model=model)
 
 
 # Every ``--backend`` name; shared by ``serve`` and ``prefetch``.

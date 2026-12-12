@@ -14,31 +14,45 @@ importing ``huggingface_hub``.
 - :func:`mark_model_invalid` tags a failure where the fetched snapshot itself is
   unusable (incomplete, a corrupt or incomplete ``config.json``): reported as
   ``ModelInvalidError``, neither a download nor a backend-start failure.
+- :func:`snapshot_complete` / :func:`missing_required` are the one completeness
+  predicate: ``prefetch`` (cached or not) and the ``mlx-audio`` loader (refuse to
+  load) both call it, so what counts as a usable snapshot cannot differ between
+  the cache check and serving.
+- :func:`is_local_model` is the one local-path-or-Hub-id decision, shared by
+  ``prefetch`` and the backends that resolve snapshots themselves.
 """
 
 from __future__ import annotations
 
 import contextlib
+import fnmatch
+import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
 class SafetensorsWeights:
-    """A ``required`` entry for weights that may be sharded.
+    """A ``required`` entry for safetensors weights, sharded or not.
 
-    Met when ``<name>.index.json`` exists and every shard its ``weight_map``
-    names is on disk, or, with no index, when ``name`` itself is. A glob such
-    as ``model*.safetensors`` cannot express this: one shard of a sharded
-    checkpoint matches it, and a loader that reads the shards it finds
-    non-strictly would then start with missing weights.
+    Met when, with ``index`` present, it parses to an object whose ``weight_map``
+    is a non-empty mapping, every value of which is a plain top-level
+    ``*.safetensors`` filename (not ``index`` itself, not in ``exclude``) that is
+    on disk; or, with no ``index``, when at least one top-level ``*.safetensors``
+    file outside ``exclude`` exists. Anything unreadable or malformed is unmet.
+
+    The no-index rule follows the ``mlx-audio`` loader, which loads every
+    top-level ``*.safetensors`` it finds (so ``weights.safetensors`` is as good as
+    ``model.safetensors``) and non-strictly: a glob such as ``*.safetensors``
+    cannot express the sharded case, since one shard matches it and the loader
+    would then start with random weights in place of the missing ones.
+    ``exclude`` names files that ship beside the weights but are never weights
+    (Cohere's calibration-only ``fp8_scales.safetensors``).
     """
 
-    name: str = "model.safetensors"
-
-    @property
-    def index(self) -> str:
-        return f"{self.name}.index.json"
+    index: str = "model.safetensors.index.json"
+    exclude: tuple[str, ...] = ("fp8_scales.safetensors",)
 
 
 @dataclass(frozen=True)
@@ -167,3 +181,101 @@ def check_plain_filenames(names: tuple[str, ...], *, source: str) -> tuple[str, 
         ):
             raise ValueError(f"{source} names an invalid file: {name!r}")
     return names
+
+
+# --- completeness ----------------------------------------------------------------
+
+RequiredEntry = str | tuple[str, ...] | SafetensorsWeights
+
+
+def _alternatives(entry: str | tuple[str, ...]) -> tuple[str, ...]:
+    """A ``required`` entry as its globs: a string is one glob, taken literally."""
+    return (entry,) if isinstance(entry, str) else tuple(entry)
+
+
+def describe_required(entry: RequiredEntry) -> str:
+    """``entry`` as the words an error message uses for it."""
+    if isinstance(entry, SafetensorsWeights):
+        return f"*.safetensors weights (or every shard {entry.index} names)"
+    return " or ".join(_alternatives(entry))
+
+
+def _is_weight_file(name: object, entry: SafetensorsWeights) -> bool:
+    """A plain top-level ``*.safetensors`` filename that may hold weights."""
+    if not isinstance(name, str) or not name.endswith(".safetensors"):
+        return False
+    try:
+        check_plain_filenames((name,), source=entry.index)
+    except ValueError:
+        return False
+    return name != entry.index and name not in entry.exclude
+
+
+def _weights_present(root: Path, entry: SafetensorsWeights) -> bool:
+    index = root / entry.index
+    if not index.is_file():
+        return any(p.is_file() and _is_weight_file(p.name, entry) for p in root.glob("*"))
+    try:
+        weight_map = json.loads(index.read_text()).get("weight_map")
+    except (OSError, ValueError, AttributeError):
+        return False  # unreadable, not JSON, or not an object
+    if not isinstance(weight_map, dict) or not weight_map:
+        return False
+    shards = set(weight_map.values())
+    # Names from a downloaded file are compared as paths: a traversal, glob or
+    # non-weight file (``config.json``) could pass for a file the loader never
+    # reads as weights.
+    return all(_is_weight_file(s, entry) and (root / s).is_file() for s in shards)
+
+
+def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> list[str]:
+    """``describe_required`` of every ``required`` entry ``path`` does not meet
+    (all of them when ``path`` is not a directory)."""
+    root = Path(path)
+    if not root.is_dir():
+        return [describe_required(e) for e in required]
+    names = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
+    missing = []
+    for entry in required:
+        if isinstance(entry, SafetensorsWeights):
+            met = _weights_present(root, entry)
+        else:
+            met = any(fnmatch.fnmatch(n, alt) for n in names for alt in _alternatives(entry))
+        if not met:
+            missing.append(describe_required(entry))
+    return missing
+
+
+def snapshot_complete(path: str | Path, required: tuple[RequiredEntry, ...]) -> bool:
+    """Every ``required`` entry is met: a glob matches a file, a tuple entry needs
+    any one of its globs, and a :class:`SafetensorsWeights` entry needs its
+    weights as that class defines them."""
+    return not missing_required(path, required)
+
+
+# --- local path or Hub id --------------------------------------------------------
+
+_EXPLICIT_PATH_PREFIXES = ("/", "./", "../", "~")
+
+
+def is_local_model(model: str, *, backend: str | None = None) -> bool:
+    """True when ``model`` names a local directory rather than a Hub repo id.
+
+    - An explicit path form (``/``, ``./``, ``../``, ``~``) is always local.
+    - A pinned default (a ``PINNED_REVISIONS`` key) is always a Hub id, even when
+      a directory of that name exists in the working directory: the pin is what
+      the release was tested against, and a stray directory must not replace it.
+    - A backend whose registry entry has ``local_model_paths=False`` (moonshine,
+      kyutai) takes a name, never a bare path.
+    - Otherwise a bare name is local when it exists.
+    """
+    if model.startswith(_EXPLICIT_PATH_PREFIXES):
+        return True
+    from .backends import BACKENDS, PINNED_REVISIONS
+
+    if model in PINNED_REVISIONS:
+        return False
+    entry = BACKENDS.get(backend) if backend is not None else None
+    if entry is not None and not entry.local_model_paths:
+        return False
+    return Path(model).exists()

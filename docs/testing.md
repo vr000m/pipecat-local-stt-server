@@ -104,10 +104,13 @@ with `language` set to `auto`) require the words "smoke" and "test" from the
 default clip; echo and a `--wav` clip only need non-empty text. The
 stop-during-warm-up scenarios (S9) run the server through a wrapper in the smoke
 script that reports on stderr when warm-up begins, and stop the server only after
-that line appears. A backend that S1 saw become ready in under 0.9 s (interpreter
-start-up included) has too little warm-up for the stop to land in, so S9 delays
-its warm-up by 3 s and marks the result `(delayed warm-up)`; any other backend's
-real warm-up is interrupted. S9 fails if the server never reports warm-up, exits
+that line appears. S1 runs through the same wrapper with no delay and times the
+warm-up alone, from that line to the ready event (interpreter start-up and imports
+excluded). A backend whose warm-up took under 0.9 s has too little warm-up for the
+stop to land in, so S9 delays its warm-up by 3 s and marks the result `(delayed
+warm-up)`; any other backend's real warm-up is interrupted. Every scenario stops
+its server in a `finally` (stdin EOF, then a kill after 15 s), so a failed check
+never leaves a server holding the socket and lock for the next one. S9 fails if the server never reports warm-up, exits
 before the stop, becomes ready before the stop lands, or exits with anything but
 0 (a server killed by the signal itself has not handled it). The server code is
 unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
@@ -119,7 +122,10 @@ The scenarios cross a thread boundary that the unit tests' stub backends do not,
 so run the script against each backend after changing a backend or bumping MLX.
 It caught Parakeet failing every decode under `--supervised` (the warm-up loads
 the model on one thread and later decodes run on others) while the unit tests and
-non-supervised agents were fine.
+non-supervised agents were fine. Every MLX backend now evaluates its weights on
+the loading thread through one helper (`materialize_parameters` in
+`stt_server/backends/_thread_util.py`; mlx-whisper's loader does it itself), and
+`tests/test_decode_guard.py` requires each registered backend to state how.
 
 ```bash
 PY=.venv/bin/python   # an environment with the mlx, parakeet, nemotron, cohere and moonshine extras

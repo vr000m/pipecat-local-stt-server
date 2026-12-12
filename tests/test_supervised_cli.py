@@ -615,13 +615,14 @@ def test_backend_model_fetch_connection_error_is_download_error(monkeypatch, bac
         from stt_server.backends.parakeet import ParakeetBackend as cls
 
         _fake_modules(monkeypatch, parakeet_mlx={"from_pretrained": _reset})
-    elif backend_name == "nemotron":
-        from stt_server.backends.nemotron import NemotronBackend as cls
+    elif backend_name in ("nemotron", "cohere"):
+        from stt_server.backends import _mlx_loader
+        from stt_server.backends.cohere import CohereBackend
+        from stt_server.backends.nemotron import NemotronBackend
 
-        _fake_modules(monkeypatch, mlx_audio={}, **{"mlx_audio.stt": {"load": _reset}})
-    elif backend_name == "cohere":
-        from stt_server.backends.cohere import CohereBackend as cls
-
+        cls = NemotronBackend if backend_name == "nemotron" else CohereBackend
+        # The snapshot fetch is the download; ``load`` never runs.
+        monkeypatch.setattr(_mlx_loader, "_snapshot_download", _reset)
         _fake_modules(monkeypatch, mlx_audio={}, **{"mlx_audio.stt": {"load": _reset}})
     else:
         from stt_server.backends.kyutai import KyutaiBackend as cls
@@ -1004,3 +1005,35 @@ def test_moonshine_abort_while_decode_thread_runs_is_safe(fake_moonshine):
             backend.abort()
 
     asyncio.run(body())
+
+
+# A rejected Cohere transcript mode is configuration, not a backend failure:
+# supervised -> one ConfigError event and no traceback; foreground -> a one-line
+# message and no traceback. State space: mode source {env, padded env} x mode
+# {supervised, foreground}.
+@pytest.mark.parametrize("raw", ["loud", "  Verbose "])
+@pytest.mark.parametrize("supervised", [True, False])
+def test_invalid_cohere_transcript_mode_is_a_config_error_through_the_cli(raw, supervised):
+    import subprocess
+
+    env = {**os.environ, "PIPECAT_STT_COHERE_TRANSCRIPT_MODE": raw}
+    argv = [sys.executable, "-m", "stt_server", "serve"]
+    argv += ["--supervised"] if supervised else []
+    argv += ["--host", "127.0.0.1", "--port", "0", "--backend", "cohere"]
+    r = subprocess.run(
+        argv,
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=60,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        cwd=Path(__file__).resolve().parent.parent,
+    )
+    assert r.returncode != 0
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "transcript mode" in r.stderr
+    if supervised:
+        events = [json.loads(line) for line in r.stdout.splitlines()]
+        assert [(e["event"], e["code"]) for e in events] == [("error", "ConfigError")], events
+        assert "transcript mode" in events[0]["message"]

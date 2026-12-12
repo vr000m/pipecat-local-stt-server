@@ -742,3 +742,27 @@ def test_rendered_transcript_mode_is_what_the_backend_resolves(
     env = plistlib.loads(dst.read_bytes())["EnvironmentVariables"]
     monkeypatch.setenv(_MODE_VAR, env[_MODE_VAR])
     assert CohereBackend()._transcript_mode == raw.strip().lower()
+
+
+# One transcript-mode rule: for every value, the renderer accepts it iff the
+# backend's ``normalize_cohere_transcript_mode`` does, and writes what it returns.
+@pytest.mark.parametrize(
+    "raw", [*(r for r, _ in _VALID_MODES), *_INVALID_MODES, "Clean\t", "VERBATIM"]
+)
+def test_renderer_and_backend_share_one_transcript_mode_rule(tmp_path: Path, raw: str):
+    from stt_server.backends import normalize_cohere_transcript_mode
+    from stt_server.errors import ConfigError
+
+    try:
+        expected = normalize_cohere_transcript_mode(raw)
+    except ConfigError:
+        expected = None
+    dst = tmp_path / "cohere.plist"
+    r = _run_render({"BACKEND": "cohere", "MODEL": _DEFAULT_COHERE_MODEL, _MODE_VAR: raw}, dst)
+    if expected is None:
+        assert r.returncode == 2 and not dst.exists()
+    else:
+        assert r.returncode == 0, r.stderr
+        assert plistlib.loads(dst.read_bytes())["EnvironmentVariables"][_MODE_VAR] == expected
+    source = (Path(__file__).resolve().parent.parent / "scripts/render_stt_plist.py").read_text()
+    assert "clean|verbatim" not in source.replace("'|'.join", ""), "renderer re-declares the modes"

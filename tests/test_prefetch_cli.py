@@ -632,9 +632,11 @@ def test_kyutai_pipe_name_never_reads_as_cached(tmp_path, monkeypatch, capsys):
 
 def test_required_string_entry_is_one_literal_glob(tmp_path):
     """A plain string entry is never split: alternatives are a tuple."""
+    from stt_server.snapshot import snapshot_complete
+
     (tmp_path / "config.json").write_text("{}")
-    assert PF._complete(tmp_path, ("x|config.json",)) is False
-    assert PF._complete(tmp_path, (("x", "config.json"),)) is True
+    assert snapshot_complete(tmp_path, ("x|config.json",)) is False
+    assert snapshot_complete(tmp_path, (("x", "config.json"),)) is True
 
 
 def _mlx_hub(tmp_path, monkeypatch, weights: str):

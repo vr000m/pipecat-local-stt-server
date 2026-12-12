@@ -40,7 +40,9 @@ from pathlib import Path
 # traceback.
 try:
     from stt_server.auth import LOOPBACK_HOSTS
+    from stt_server.backends import COHERE_TRANSCRIPT_MODES, normalize_cohere_transcript_mode
     from stt_server.env import env_first
+    from stt_server.errors import ConfigError
 except ImportError:
     print(
         "error: cannot import stt_server — run this with the project venv "
@@ -57,8 +59,6 @@ _MODEL_RE = re.compile(r"^[A-Za-z0-9._/@,\-]+$")
 _BACKEND_RE = re.compile(r"^(echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine)$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
 _PORT_RE = re.compile(r"^[0-9]{1,5}$")
-# The values ``CohereBackend`` accepts for its transcript mode.
-_COHERE_MODE_RE = re.compile(r"^(clean|verbatim)$")
 COHERE_MODE_ENV = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
 
 
@@ -185,14 +185,21 @@ def main() -> None:
     )
     # launchd gives the agent only the plist's environment, so a cohere transcript
     # mode set for the installer reaches the server only if it is written here.
-    # Normalised like ``CohereBackend`` reads it (strip, lower-case); blank is unset.
+    # Normalised and validated by the backend's own rule
+    # (``normalize_cohere_transcript_mode``); blank is unset (``env_first``).
     cohere_mode: str | None = None
     if backend == "cohere":
         raw_mode = env_first(COHERE_MODE_ENV)
         if raw_mode is not None:
-            cohere_mode = _require(
-                COHERE_MODE_ENV, raw_mode.strip().lower(), _COHERE_MODE_RE, "clean|verbatim"
-            )
+            try:
+                cohere_mode = normalize_cohere_transcript_mode(raw_mode)
+            except ConfigError:
+                print(
+                    f"error: {COHERE_MODE_ENV}={raw_mode!r} rejected by allowlist "
+                    f"({'|'.join(COHERE_TRANSCRIPT_MODES)})",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
     home = _require("HOME", os.environ.get("HOME"), _ABSPATH_RE, "absolute path")
     log_dir = _require("LOG_DIR", os.environ.get("LOG_DIR"), _ABSPATH_RE, "absolute path")
     plist_dst = _require("PLIST_DST", os.environ.get("PLIST_DST"), _ABSPATH_RE, "absolute path")

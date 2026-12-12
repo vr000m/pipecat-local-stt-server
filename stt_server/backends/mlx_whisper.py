@@ -14,20 +14,16 @@ ignores / mlx_whisper recasts-then-forwards / nemotron forwards-with-default).
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import threading
-from collections.abc import AsyncGenerator
 
 import numpy as np
 
 from stt_server.env import env_bool_first, env_float_first
 from stt_server.text_quality import dominant_unigram_ratio, is_degenerate
 
-from ..backend import TranscriptEvent
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_MLX_MODEL, pinned_revision
-from ._thread_util import DecodeGuardMixin, decode_slot
+from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.mlx")
 
@@ -67,203 +63,126 @@ def _normalize_language(language: str | None) -> str | None:
     return None if language.strip().lower() in ("", "auto") else language
 
 
-class _MLXStream:
-    def __init__(
-        self,
-        model: str,
-        language: str | None,
-        decode_lock: asyncio.Lock,
-        thread_lock: threading.Lock,
-        backend: MLXWhisperBackend,
-    ) -> None:
-        self._model = model
-        self._language = language
-        self._buf = bytearray()
-        self._ended = False
-        self._cancelled = False
-        self._result: str | None = None
-        self._decode_lock = decode_lock
-        self._thread_lock = thread_lock
-        self._backend = backend
+class _MLXStream(BufferedDecodeStream):
+    thread_name = "mlx-decode"
 
-    async def feed(self, chunk: bytes) -> None:
-        if self._cancelled:
-            return
-        self._buf.extend(chunk)
+    # No ``_load`` hook: ``mlx_whisper.transcribe`` loads (and caches) the model
+    # itself, and its loader (``load_models.load_model``) already evaluates the
+    # parameters, so nothing stays bound to the loading thread.
+    def _decode(self, _loaded: None, pcm: bytes) -> str:
+        import mlx_whisper  # type: ignore
 
-    async def end(self) -> None:
-        if self._ended or self._cancelled:
-            return
-        self._ended = True
-        # Serialize decodes across all sessions: MLX/Metal is not safe for
-        # concurrent calls against the same cached model. The asyncio lock
-        # orders decodes on the event-loop side, but cancelling the awaiter
-        # releases it immediately while the daemon thread keeps running —
-        # so we *also* hold a ``threading.Lock`` inside ``_decode_sync``.
-        # That way a second decode thread will block until the first truly
-        # finishes, even across cancel/reconnect/shutdown boundaries.
-        async with self._decode_lock:
-            if self._cancelled:
-                return
-            # ``_run_guarded_decode`` marks the decode in-flight BEFORE
-            # spawning the daemon thread so ``backend.close()`` can observe it
-            # immediately (and undoes the mark if the thread cannot start).
-            # The daemon thread (``_decode_sync``) owns the decrement in a
-            # finally block, so the marker survives asyncio cancellation
-            # of this awaiter — the daemon thread is what shutdown must
-            # actually drain, not this coroutine.
-            # If the caller's task is cancelled mid-decode, the await here
-            # raises CancelledError and unwinds; the daemon thread keeps
-            # running (but holds ``_thread_lock`` until it finishes) and is
-            # reaped by the OS at process exit. Shutdown is bounded
-            # regardless of MLX decode duration.
-            self._result = await self._backend._run_guarded_decode(
-                self._decode_sync, thread_name="mlx-decode"
-            )
+        audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        if audio.size == 0:
+            return ""
+        # mlx_whisper.transcribe resamples internally using its own constant;
+        # audio must already be at AUDIO_SAMPLE_RATE_HZ (16 kHz), which the
+        # protocol enforces on the wire. Do not pass sample_rate — it's not a
+        # valid DecodingOptions kwarg. Resolve suppression knobs at call time so
+        # tests / operators can monkeypatch env vars without re-importing the
+        # module. Canonical PIPECAT_STT_* name wins; the legacy KODA_STT_* name
+        # is still honoured as a deprecated alias.
+        condition_on_previous_text = env_bool_first(
+            "PIPECAT_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
+            "KODA_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
+            default=_BOOL_DEFAULT_CONDITION,
+        )
+        compression_ratio_threshold = env_float_first(
+            "PIPECAT_STT_WHISPER_COMPRESSION_RATIO_THRESHOLD",
+            "KODA_STT_WHISPER_COMPRESSION_RATIO_THRESHOLD",
+            default=_FLOAT_DEFAULT_COMPRESSION,
+        )
+        logprob_threshold = env_float_first(
+            "PIPECAT_STT_WHISPER_LOGPROB_THRESHOLD",
+            "KODA_STT_WHISPER_LOGPROB_THRESHOLD",
+            default=_FLOAT_DEFAULT_LOGPROB,
+        )
+        no_speech_threshold = env_float_first(
+            "PIPECAT_STT_WHISPER_NO_SPEECH_THRESHOLD",
+            "KODA_STT_WHISPER_NO_SPEECH_THRESHOLD",
+            default=_FLOAT_DEFAULT_NO_SPEECH,
+        )
+        result = mlx_whisper.transcribe(
+            audio,
+            path_or_hf_repo=self._backend._model_path(),
+            # "auto"/blank -> None so Whisper auto-detects instead of raising on
+            # an unknown language token (see _normalize_language).
+            language=_normalize_language(self._language),
+            fp16=True,
+            verbose=False,
+            condition_on_previous_text=condition_on_previous_text,
+            compression_ratio_threshold=compression_ratio_threshold,
+            logprob_threshold=logprob_threshold,
+            no_speech_threshold=no_speech_threshold,
+        )
+        return _filter_degenerate(result)
 
-    async def cancel(self) -> None:
-        self._cancelled = True
-        self._ended = True
-        # The decode thread references this stream until it exits, so the
-        # buffer is dropped here rather than when the stream is collected.
-        self._buf = bytearray()
 
-    def _is_cancelled(self) -> bool:
-        return self._cancelled
-
-    def _decode_sync(self) -> str:
-        # Decrement the backend-scope in-flight counter in a finally so
-        # ``backend.close()``'s drain wait is correct across every exit
-        # path (normal return, transcribe() raising, cancellation).
-        try:
-            import mlx_whisper  # type: ignore
-
-            # Hold the backend-scope slot for the entire transcribe() call so a
-            # second decode thread started after our asyncio awaiter was
-            # cancelled still blocks until this one completes. Without this,
-            # cancel-then-reopen can put two mlx-decode threads live at once.
-            # The audio is converted only inside the slot: a cancelled stream's
-            # thread leaves the queue without a copy (``decode_slot``).
-            with decode_slot(self._thread_lock, self._is_cancelled) as granted:
-                if not granted:
-                    return ""
-                audio = np.frombuffer(bytes(self._buf), dtype=np.int16).astype(np.float32) / 32768.0
-                if audio.size == 0:
-                    return ""
-                # mlx_whisper.transcribe resamples internally using its own
-                # constant; audio must already be at AUDIO_SAMPLE_RATE_HZ
-                # (16 kHz), which the protocol enforces on the wire. Do not
-                # pass sample_rate — it's not a valid DecodingOptions kwarg.
-                # Resolve suppression knobs at call time so tests / operators
-                # can monkeypatch env vars without re-importing the module.
-                # Canonical PIPECAT_STT_* name wins; the legacy KODA_STT_*
-                # name is still honoured as a deprecated alias.
-                condition_on_previous_text = env_bool_first(
-                    "PIPECAT_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
-                    "KODA_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
-                    default=_BOOL_DEFAULT_CONDITION,
-                )
-                compression_ratio_threshold = env_float_first(
-                    "PIPECAT_STT_WHISPER_COMPRESSION_RATIO_THRESHOLD",
-                    "KODA_STT_WHISPER_COMPRESSION_RATIO_THRESHOLD",
-                    default=_FLOAT_DEFAULT_COMPRESSION,
-                )
-                logprob_threshold = env_float_first(
-                    "PIPECAT_STT_WHISPER_LOGPROB_THRESHOLD",
-                    "KODA_STT_WHISPER_LOGPROB_THRESHOLD",
-                    default=_FLOAT_DEFAULT_LOGPROB,
-                )
-                no_speech_threshold = env_float_first(
-                    "PIPECAT_STT_WHISPER_NO_SPEECH_THRESHOLD",
-                    "KODA_STT_WHISPER_NO_SPEECH_THRESHOLD",
-                    default=_FLOAT_DEFAULT_NO_SPEECH,
-                )
-                result = mlx_whisper.transcribe(
-                    audio,
-                    path_or_hf_repo=self._backend._model_path(),
-                    # "auto"/blank -> None so Whisper auto-detects instead of
-                    # raising on an unknown language token (see _normalize_language).
-                    language=_normalize_language(self._language),
-                    fp16=True,
-                    verbose=False,
-                    condition_on_previous_text=condition_on_previous_text,
-                    compression_ratio_threshold=compression_ratio_threshold,
-                    logprob_threshold=logprob_threshold,
-                    no_speech_threshold=no_speech_threshold,
-                )
-            # Post-decode degenerate-output filter. Whisper occasionally
-            # emits a single segment that is one token repeated dozens of
-            # times (e.g. "subscription subscription ...") even with the
-            # decode-time suppression knobs in place. We catch those at the
-            # segment level and replace the text with empty so the rest of
-            # the pipeline treats the segment as silence.
-            segments = result.get("segments") or []
-            if segments:
-                kept: list[str] = []
-                for seg in segments:
-                    seg_text = seg.get("text") or ""
-                    if seg_text and is_degenerate(seg_text):
-                        ratio, token, total = dominant_unigram_ratio(seg_text)
-                        logger.warning(
-                            "mlx_whisper.degenerate_dropped tokens=%d dominant=%r ratio=%.2f",
-                            total,
-                            token,
-                            ratio,
-                        )
-                        continue
-                    kept.append(seg_text)
-                # Build the on-wire return value AND the safety-net check
-                # text from the same ``kept`` list, side-by-side, so a future
-                # refactor of the segment loop cannot let them diverge.
-                #
-                # ``joined_kept`` is the on-wire return value — unmodified
-                # ``"".join(kept)`` so downstream readers see exactly what
-                # mlx_whisper produced (segments carry a leading space).
-                #
-                # ``check_text`` is a whitespace-normalised view used only
-                # by the post-join safety net below. Whisper sometimes splits
-                # a wall into multiple short segments (5-8 tokens each),
-                # each below MIN_TOKENS and individually passing the per-
-                # segment check; re-running ``is_degenerate`` on the joined
-                # survivors catches the reconstructed wall. Normalised
-                # separately so the safety net is robust if a future backend
-                # ships space-trimmed segments.
-                joined_kept = "".join(kept).strip()
-                check_text = " ".join(s.strip() for s in kept if s.strip()).strip()
-                if check_text and is_degenerate(check_text):
-                    ratio, token, total = dominant_unigram_ratio(check_text)
-                    logger.warning(
-                        "mlx_whisper.degenerate_dropped post-join tokens=%d dominant=%r ratio=%.2f",
-                        total,
-                        token,
-                        ratio,
-                    )
-                    return ""
-                return joined_kept
-            # Fallback: backend returned no segments (older mlx_whisper, or
-            # no-speech path). Apply the filter to the joined text directly
-            # so a wholly-degenerate decode is still suppressed.
-            joined = result.get("text") or ""
-            if joined and is_degenerate(joined):
-                ratio, token, total = dominant_unigram_ratio(joined)
+def _filter_degenerate(result: dict) -> str:
+    """The transcript of ``result`` with degenerate (one-token wall) output dropped."""
+    # Post-decode degenerate-output filter. Whisper occasionally
+    # emits a single segment that is one token repeated dozens of
+    # times (e.g. "subscription subscription ...") even with the
+    # decode-time suppression knobs in place. We catch those at the
+    # segment level and replace the text with empty so the rest of
+    # the pipeline treats the segment as silence.
+    segments = result.get("segments") or []
+    if segments:
+        kept: list[str] = []
+        for seg in segments:
+            seg_text = seg.get("text") or ""
+            if seg_text and is_degenerate(seg_text):
+                ratio, token, total = dominant_unigram_ratio(seg_text)
                 logger.warning(
                     "mlx_whisper.degenerate_dropped tokens=%d dominant=%r ratio=%.2f",
                     total,
                     token,
                     ratio,
                 )
-                return ""
-            return joined.strip()
-        finally:
-            self._backend._mark_inflight_end()
-
-    async def events(self) -> AsyncGenerator[TranscriptEvent, None]:
-        if self._cancelled or self._result is None:
-            return
-        text = self._result
-        if text:
-            yield TranscriptEvent(kind="delta", text=text)
-        yield TranscriptEvent(kind="completed", text=text)
+                continue
+            kept.append(seg_text)
+        # Build the on-wire return value AND the safety-net check
+        # text from the same ``kept`` list, side-by-side, so a future
+        # refactor of the segment loop cannot let them diverge.
+        #
+        # ``joined_kept`` is the on-wire return value — unmodified
+        # ``"".join(kept)`` so downstream readers see exactly what
+        # mlx_whisper produced (segments carry a leading space).
+        #
+        # ``check_text`` is a whitespace-normalised view used only
+        # by the post-join safety net below. Whisper sometimes splits
+        # a wall into multiple short segments (5-8 tokens each),
+        # each below MIN_TOKENS and individually passing the per-
+        # segment check; re-running ``is_degenerate`` on the joined
+        # survivors catches the reconstructed wall. Normalised
+        # separately so the safety net is robust if a future backend
+        # ships space-trimmed segments.
+        joined_kept = "".join(kept).strip()
+        check_text = " ".join(s.strip() for s in kept if s.strip()).strip()
+        if check_text and is_degenerate(check_text):
+            ratio, token, total = dominant_unigram_ratio(check_text)
+            logger.warning(
+                "mlx_whisper.degenerate_dropped post-join tokens=%d dominant=%r ratio=%.2f",
+                total,
+                token,
+                ratio,
+            )
+            return ""
+        return joined_kept
+    # Fallback: backend returned no segments (older mlx_whisper, or
+    # no-speech path). Apply the filter to the joined text directly
+    # so a wholly-degenerate decode is still suppressed.
+    joined = result.get("text") or ""
+    if joined and is_degenerate(joined):
+        ratio, token, total = dominant_unigram_ratio(joined)
+        logger.warning(
+            "mlx_whisper.degenerate_dropped tokens=%d dominant=%r ratio=%.2f",
+            total,
+            token,
+            ratio,
+        )
+        return ""
+    return joined.strip()
 
 
 class MLXWhisperBackend(DecodeGuardMixin):
@@ -316,7 +235,7 @@ class MLXWhisperBackend(DecodeGuardMixin):
             ) from exc
 
     async def open_stream(self, *, language: str | None = None) -> _MLXStream:
-        return _MLXStream(self._model, language, self._decode_lock, self._thread_lock, self)
+        return _MLXStream(language, self)
 
     async def close(self) -> None:
         # Give any in-flight MLX decode a bounded window to finish flushing
