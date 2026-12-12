@@ -161,23 +161,22 @@ if any run failed or was skipped.
 Kyutai runs from its own `.venv-kyutai`. Result with every default model cached (mlx 0.32.5,
 mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
 
-| Backend | Scenarios passed | S9 |
-|---|---|---|
-| `echo` | 14 of 14 | not run (no warm-up) |
-| `mlx` | 19 of 19 | real warm-up |
-| `parakeet` | 19 of 19 | delayed warm-up |
-| `nemotron` | 19 of 19 | delayed warm-up |
-| `cohere` (2B) | 19 of 19 | delayed warm-up |
-| `cohere` (Nano) | 19 of 19 | delayed warm-up |
-| `moonshine` | 18 of 18 | delayed warm-up |
-| `kyutai` | 18 of 18 | real warm-up |
+| Backend | Scenarios passed |
+|---|---|
+| `echo` | 14 of 14 |
+| `mlx` | 19 of 19 |
+| `parakeet` | 19 of 19 |
+| `nemotron` | 19 of 19 |
+| `cohere` (2B) | 19 of 19 |
+| `cohere` (Nano) | 19 of 19 |
+| `moonshine` | 18 of 18 |
+| `kyutai` | 18 of 18 |
 
-The table, including its S9 column, came from a run under the earlier rule, which
-ran S9 undelayed whenever S1's warm-up was at least 0.9 s. It has not been
-re-measured. The script now runs S9 undelayed only when S1's warm-up is at least
-1.8 s (`S9_WARMUP_MARGIN = 2.0` times `MIN_WARMUP_FOR_S9_S = 0.9` in
-`scripts/smoke_supervised.py`), so the two `real warm-up` rows can now show
-`delayed warm-up`. Moonshine and Kyutai have one scenario fewer: S0c, a
+Each run prints whether S9 stopped the server during a real or a delayed
+warm-up. That is not listed here: this run used an earlier rule for choosing
+between them, and the current rule (S9 is undelayed only when S1's warm-up is
+at least 1.8 s, `S9_WARMUP_MARGIN = 2.0` times `MIN_WARMUP_FOR_S9_S = 0.9` in
+`scripts/smoke_supervised.py`) has not been re-measured. Moonshine and Kyutai have one scenario fewer: S0c, a
 prefetch check on a nonexistent local path, is skipped for backends that do not
 accept local model paths.
 

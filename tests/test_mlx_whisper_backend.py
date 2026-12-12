@@ -1,7 +1,7 @@
 """Tests for the MLX Whisper backend hallucination-suppression knobs.
 
-Four ``KODA_STT_WHISPER_*`` env-driven kwargs are wired into
-``mlx_whisper.transcribe()``. These tests pin:
+Four ``PIPECAT_STT_WHISPER_*`` env-driven kwargs (``KODA_STT_WHISPER_*`` still
+read as deprecated aliases) are wired into ``mlx_whisper.transcribe()``. These tests pin:
 
   * the four kwargs are forwarded with the documented defaults,
   * env-var overrides flow through to the call,

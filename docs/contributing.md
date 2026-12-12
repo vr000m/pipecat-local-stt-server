@@ -86,12 +86,17 @@ until worker threads finish. The full contracts are in `stt_server/backend.py`.
 ### Define prefetch and errors
 
 Add module-level `prefetch_specs(model) -> list[SnapshotSpec]`.
-Each `SnapshotSpec.required` value is a glob relative to the snapshot root;
-a tuple means any one of its alternatives is sufficient. Use
-`SafetensorsWeights` for weights a loader globs, and `RequiredIfConfig` for
+Each `SnapshotSpec.required` entry is checked against the top level of the
+snapshot only. A plain string is one literal file name, never a glob or a path.
+Use `SafetensorsWeights` for weights a loader globs, `FirstExisting` when the
+loader opens the first of several names that exists, `UsableIfPresent` for
+files the loader opens only when they are there, and `RequiredIfConfig` for
 files only one `config.json` format reads. If the loader parses `config.json`,
 require `ConfigObject()`; if it picks the model class from the config, require
-`ConfigEquals("model_type", ...)` so another architecture is refused.
+`ConfigIn("model_type", ...)` so another architecture is refused, and pass the
+same `model_type` values to `load_checked`. A backend that loads through
+`mlx_audio.stt.load` also requires `NotPhonon()`. `SnapshotSpec` refuses a
+`RequiredIfConfig` or `NotPhonon` entry without a config entry beside it.
 
 Every path the check reads goes through `snapshot.file_state`. A regular file,
 or a symlink to one, is usable. Anything else that exists counts as present but

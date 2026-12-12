@@ -6,14 +6,14 @@
 and fetches, and applies the local-or-Hub rule ``prefetch`` uses
 (``backends.model_is_local``), then the completeness predicate
 ``prefetch --check`` uses (``snapshot.missing_required``) against that spec's
-``required``. The loaders are then given the resolved directory, never a bare
-id: each prefers any existing directory of that name over the Hub and fetches a
-bare id from ``main``, ignoring the pin.
+``required``. The loaders are then given the resolved directory as an absolute
+path, never a bare id or a relative path: each prefers any existing directory
+of that name over the Hub and fetches a bare id from ``main``, ignoring the pin.
 
 ``load_checked`` adds the ``mlx_audio.stt.load`` step for ``nemotron`` and
-``cohere``. That loader loads non-strictly (a missing shard becomes randomly
-initialised weights), which is why their ``required`` names the weights with a
-:class:`~stt_server.snapshot.SafetensorsWeights` entry.
+``cohere``: it names the architecture itself instead of letting mlx-audio
+guess it, loads strictly (a parameter the checkpoint does not hold is an
+error, not random weights), and checks the class it got.
 
 Not part of ``_mlx_audio`` on purpose: that file is loaded by path, outside the
 package, by the installer probe and must stay import-free of ``stt_server``.
@@ -21,52 +21,37 @@ package, by the installer probe and must stay import-free of ``stt_server``.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .. import _hub
 from ..snapshot import (
+    CONFIG,
     SnapshotSpec,
     download_phase,
     local_model_path,
     mark_model_invalid,
     missing_required,
+    read_json_object,
 )
 from . import model_is_local
 from ._thread_util import materialize_parameters
 
-
-def _snapshot_download(
-    model_id: str, revision: str | None, allow_patterns: tuple[str, ...] | None
-) -> str:
-    """Fetch (or find in the cache) ``model_id`` at ``revision``; ``None``
-    patterns fetch the whole repo."""
-    from huggingface_hub import snapshot_download  # type: ignore
-
-    return str(
-        snapshot_download(
-            model_id,
-            revision=revision,
-            allow_patterns=list(allow_patterns) if allow_patterns is not None else None,
-        )
-    )
+#: Where ``mlx_audio.stt.load`` finds an architecture's classes.
+_MLX_AUDIO_MODELS = "mlx_audio.stt.models"
 
 
 def resolve_snapshot(spec: SnapshotSpec, *, backend: str) -> Path:
-    """The directory ``spec.repo_id`` loads from: the path itself for a local
-    model, else the Hub snapshot at ``spec.revision`` (fetched if not cached,
+    """The absolute directory ``spec.repo_id`` loads from: the path itself for a
+    local model (``snapshot.local_model_path``), else the Hub snapshot at
+    ``spec.revision`` (``_hub.snapshot_download``: fetched if not cached,
     limited to ``spec.allow_patterns``, the files the backend's own loader would
-    fetch).
-
-    Local or Hub is ``backends.model_is_local``'s decision alone. A spec whose
-    ``local_path`` is set (``prefetch.local_specs_for``, which sets it from that
-    same decision) carries the decision already, and is honoured as is rather
-    than decided a second time."""
-    if spec.local_path is not None:
-        return Path(spec.local_path)
+    fetch). Local or Hub is ``backends.model_is_local``'s decision alone."""
     if model_is_local(spec.repo_id, backend):
         return local_model_path(spec.repo_id)
     with download_phase():
-        return Path(_snapshot_download(spec.repo_id, spec.revision, spec.allow_patterns))
+        return Path(_hub.snapshot_download(spec))
 
 
 def resolve_checked(spec: SnapshotSpec, *, backend: str) -> Path:
@@ -75,10 +60,13 @@ def resolve_checked(spec: SnapshotSpec, *, backend: str) -> Path:
     ``mark_model_invalid`` (``ModelInvalidError``) naming what is missing, before
     anything loads. ``spec`` is the backend's ``prefetch_specs(model)`` entry.
 
-    A spec with ``resolve``, ``check`` or ``fetch`` set is refused with
-    ``ValueError``: ``prefetch`` honours those fields and this resolution does
-    not, so accepting one would make serving and the cache check diverge."""
-    unsupported = [f for f in ("resolve", "check", "fetch") if getattr(spec, f) is not None]
+    A spec with ``local_path``, ``resolve``, ``check`` or ``fetch`` set is
+    refused with ``ValueError``: ``prefetch`` honours those fields and this
+    resolution does not, so accepting one would make serving and the cache
+    check diverge."""
+    unsupported = [
+        f for f in ("local_path", "resolve", "check", "fetch") if getattr(spec, f) is not None
+    ]
     if unsupported:
         raise ValueError(
             f"{backend}: resolve_checked does not support a SnapshotSpec with "
@@ -94,18 +82,40 @@ def resolve_checked(spec: SnapshotSpec, *, backend: str) -> Path:
     return path
 
 
-def load_checked(spec: SnapshotSpec, *, backend: str) -> Any:
+def _invalid(message: str) -> ValueError:
+    exc = ValueError(message)
+    mark_model_invalid(exc)
+    return exc
+
+
+def load_checked(spec: SnapshotSpec, *, backend: str, architectures: Mapping[str, str]) -> Any:
     """Resolve, check and load ``spec`` through ``mlx_audio.stt.load``; the
-    loaded model has its parameters materialised (``materialize_parameters``)."""
+    loaded model has its parameters materialised (``materialize_parameters``).
+
+    ``architectures`` maps each ``config.json`` ``model_type`` the backend
+    serves to the mlx-audio model package that implements it. That
+    ``model_type`` is passed to ``load`` with no name hints, so neither the
+    path's name nor mlx-audio's guessing picks another class, and a model whose
+    class is not from that package is refused before any decode
+    (``ModelInvalidError``)."""
     path = resolve_checked(spec, backend=backend)
+    config = read_json_object(path / CONFIG) or {}
+    model_type = config.get("model_type")
+    package = architectures.get(model_type) if isinstance(model_type, str) else None
+    if package is None:
+        raise _invalid(f"{backend}: {path} config.json model_type is not one this backend serves")
     from mlx_audio.stt import load  # type: ignore
 
-    # An absolute string, not a ``Path``: given a ``Path``, mlx-audio derives the
-    # model name from the component after ``hub`` and raises ``IndexError`` when
-    # ``hub`` is the last one. Absolute, so it can never be taken for a Hub id.
-    # Kept in the download phase so a network error from any fetch the model
-    # code still makes is reported as a download failure.
+    # A string, not a ``Path``: given a ``Path``, mlx-audio derives the model
+    # name from the component after ``hub`` and raises ``IndexError`` when
+    # ``hub`` is the last one. Kept in the download phase so a network error
+    # from any fetch the model code still makes is reported as a download
+    # failure. ``strict``: mlx-audio otherwise leaves a parameter the checkpoint
+    # lacks at its random initial value.
     with download_phase():
-        model = load(str(path.absolute()))
+        model = load(str(path), strict=True, model_type=model_type, model_name_parts=[])
+    module = type(model).__module__
+    if not module.startswith(f"{_MLX_AUDIO_MODELS}.{package}."):
+        raise _invalid(f"{backend}: {path} loaded as {module}, not {_MLX_AUDIO_MODELS}.{package}")
     materialize_parameters(model)
     return model

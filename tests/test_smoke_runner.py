@@ -2620,3 +2620,46 @@ def test_smoke_supervised_line_buffer_is_capped(monkeypatch, tmp_path, reader):
     finally:
         p.kill()
         p.wait()
+
+
+@pytest.mark.parametrize("read", ["readline", "drain"])
+def test_smoke_supervised_line_cap_holds_when_the_newline_arrives_too(monkeypatch, tmp_path, read):
+    """The cap is on a line's content: 257 bytes plus its newline, arriving in
+    one read under a 256-byte cap, raises ``LineTooLong`` through ``readline``
+    and through ``drain``; 256 bytes plus a newline is still a line."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    for size, too_long in ((257, True), (256, False)):
+        r, w = os.pipe()
+        try:
+            os.write(w, b"x" * size + b"\n")
+            reader = sup.LineReader(r, max_line=256)
+            if too_long:
+                with pytest.raises(sup.LineTooLong):
+                    reader.readline(5) if read == "readline" else reader.drain()
+            else:
+                got = reader.readline(5) if read == "readline" else reader.drain()
+                assert (got if read == "readline" else got[0]) == "x" * size + "\n"
+        finally:
+            os.close(r)
+            os.close(w)
+
+
+def test_smoke_supervised_drain_is_bounded(monkeypatch, tmp_path):
+    """A descendant that keeps writing short lines while a reaped child is
+    drained cannot grow the drain past ``max_drain``: it raises, and the buffer
+    never holds more than one partial line plus one read."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    r, w = os.pipe()
+    try:
+        os.set_blocking(w, False)
+        written = 0
+        with contextlib.suppress(BlockingIOError):
+            while written < 64 * 1024:
+                written += os.write(w, b"y" * 99 + b"\n")
+        reader = sup.LineReader(r, max_line=256, max_drain=4096)
+        with pytest.raises(sup.LineTooLong):
+            reader.drain(grace=5)
+        assert len(reader._buf) <= 256 + 65536
+    finally:
+        os.close(r)
+        os.close(w)

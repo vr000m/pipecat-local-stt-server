@@ -51,7 +51,14 @@ from ..protocol import (
     AUDIO_SAMPLE_RATE_HZ,
     AUDIO_SAMPLE_WIDTH_BYTES,
 )
-from ..snapshot import ConfigObject, RequiredIfConfig, SafetensorsWeights, SnapshotSpec
+from ..snapshot import (
+    ConfigIn,
+    NotPhonon,
+    RequiredIfConfig,
+    SafetensorsWeights,
+    SnapshotSpec,
+    UsableIfPresent,
+)
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
 from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
@@ -70,12 +77,26 @@ MLX_AUDIO_WEIGHTS = SafetensorsWeights(npz_fallback=True)
 STREAMING_FILES = RequiredIfConfig(
     "model_type", "nemotron_asr_streaming", ("tokenizer.json", "processor_config.json")
 )
+#: The ``config.json`` ``model_type`` values this backend serves -> the
+#: mlx-audio package that implements them (``stt.load`` maps the streaming
+#: format onto ``nemotron_asr``). Anything else would load another
+#: architecture's code under this backend, which decodes only through
+#: ``nemotron_asr``'s ``generate()`` and one-shot encoder.
+NEMOTRON_ARCHITECTURES = {"nemotron_asr": "nemotron_asr", "nemotron_asr_streaming": "nemotron_asr"}
+#: mlx-audio's ``prepare_modelopt_weights`` reads this sidecar when present.
+NEMOTRON_OPTIONAL = UsableIfPresent(("hf_quant_config.json",))
 # What must be on disk before the model loads (checked by both ``prefetch`` and
-# ``_get_model``): a ``config.json`` that parses to an object (mlx-audio's
-# ``load_config``), and the weights. The pinned checkpoint ships one ``model.safetensors``; a
-# ``--model`` override may be sharded, and then every shard is required, or hold
-# ``*.npz`` weights, which mlx-audio's loader reads when no safetensors exist.
-NEMOTRON_REQUIRED = (ConfigObject(), MLX_AUDIO_WEIGHTS, STREAMING_FILES)
+# ``_get_model``): a ``config.json`` object of a Nemotron ``model_type``, and the
+# weights. The pinned checkpoint ships one ``model.safetensors``; a ``--model``
+# override may be sharded, and then every shard is required, or hold ``*.npz``
+# weights, which mlx-audio's loader reads when no safetensors exist.
+NEMOTRON_REQUIRED = (
+    ConfigIn("model_type", tuple(NEMOTRON_ARCHITECTURES)),
+    MLX_AUDIO_WEIGHTS,
+    STREAMING_FILES,
+    NEMOTRON_OPTIONAL,
+    NotPhonon(),
+)
 
 # Default model for ``--backend nemotron``: defined once in the backend
 # registry (``backends/__init__.py``) and re-exported here.
@@ -237,7 +258,9 @@ class NemotronBackend(DecodeGuardMixin):
                 # other id at ``main``. ``load_checked`` refuses an incomplete
                 # snapshot before any weights load.
                 (spec,) = prefetch_specs(self._model_id)
-                self._model = load_checked(spec, backend=self.backend_name)
+                self._model = load_checked(
+                    spec, backend=self.backend_name, architectures=NEMOTRON_ARCHITECTURES
+                )
                 self._oneshot_enabled = self._probe_oneshot(self._model)
             return self._model
 

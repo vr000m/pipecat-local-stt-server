@@ -23,7 +23,7 @@ importing ``huggingface_hub``.
   any form but is not a readable regular file, or a symlink resolving to one,
   is present but unusable, never absent, and is never opened.
 - :func:`local_model_path` is the one conversion of a local ``--model``
-  reference to a directory. Whether a reference is local is decided by
+  reference to an absolute directory. Whether a reference is local is decided by
   ``stt_server.backends.model_is_local`` (it needs the registry), so this module
   imports nothing from the backends.
 """
@@ -71,10 +71,15 @@ class SafetensorsWeights:
 
     Why: the ``mlx-audio`` loaders ignore the index. They read every matching
     file (Cohere: sorted ``model*.safetensors``; the generic loader: every
-    ``*.safetensors``, else every ``*.npz``) and merge them with ``dict.update``,
-    non-strictly. A missing shard leaves randomly initialised weights, and an
-    extra file overwrites tensors of the same name. ``npz_fallback`` mirrors the
-    generic loader's ``*.npz`` fallback.
+    ``*.safetensors``, else every ``*.npz``) and merge them with ``dict.update``.
+    A missing shard leaves tensors out (random weights unless the load is
+    strict), and an extra file overwrites tensors of the same name.
+    ``npz_fallback`` mirrors the generic loader's ``*.npz`` fallback.
+
+    The check is at the level of file names: it never reads which tensors a
+    file holds. ``_mlx_loader.load_checked`` loads strictly, so a file that
+    lacks a parameter fails at load; a loader with no strict mode (mlx-whisper,
+    parakeet-mlx) gets no tensor-level check.
 
     Limit: with no index, what a plain (non-shard-form) file holds cannot be
     read off its name. A stale extra file is accepted, and so is a lone
@@ -92,20 +97,68 @@ class SafetensorsWeights:
 class RequiredIfConfig:
     """A ``required`` entry that applies only to one checkpoint format: when the
     snapshot's ``config.json`` is a JSON object whose ``key`` equals ``equals``,
-    every glob in ``files`` must match a file (the same rule as a plain string
-    entry). Example: mlx-audio's Nemotron loader reads ``tokenizer.json`` and
-    ``processor_config.json`` only for ``model_type: nemotron_asr_streaming``.
+    every name in ``files`` must be a usable file (the same rule as a plain
+    string entry). Example: mlx-audio's Nemotron loader reads ``tokenizer.json``
+    and ``processor_config.json`` only for ``model_type: nemotron_asr_streaming``.
 
     Not triggered (met) when ``config.json`` is absent, unusable, not JSON or
     not an object, or when the value differs. That is deliberate: ``config.json``
-    has its own ``required`` entry (:class:`ConfigObject` or
-    :class:`ConfigEquals`) and its own load error, so reporting these files as
-    well would name a second, guessed cause for one fault.
+    has its own ``required`` entry (:class:`ConfigObject` or :class:`ConfigIn`,
+    which :class:`SnapshotSpec` insists on) and its own load error, so reporting
+    these files as well would name a second, guessed cause for one fault.
     """
 
     key: str
     equals: object
     files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class FirstExisting:
+    """A ``required`` entry for a loader that opens the first of ``names`` that
+    exists, the way ``Path.exists`` sees it (following a symlink, so a dangling
+    link does not exist and the next name is tried). Met when that first
+    existing name is usable (:func:`file_state`); unmet when it is not, even if
+    a later name is usable, because the loader never falls back past a name
+    that exists. Unmet when none exists. ``mlx_whisper`` opens
+    ``weights.safetensors`` whenever it exists, else ``weights.npz``.
+
+    A type of its own rather than "any one of": a later alternative is used only
+    when every earlier one is absent, so "any one usable" would accept a
+    snapshot whose loader opens a directory or a FIFO."""
+
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class UsableIfPresent:
+    """A ``required`` entry for files a loader opens only when they are there
+    (Cohere's ``processor_config.json``; mlx-audio's ``hf_quant_config.json``
+    sidecar). Absent is met; present in any form, it must be usable
+    (:func:`file_state`): a directory, a FIFO, an unreadable file or a dangling
+    link is unmet. The loaders skip a dangling link; it is refused anyway, as
+    one rule for every file the check reads, and no export ships one."""
+
+    files: tuple[str, ...]
+
+
+#: ``mlx_audio.stt.load`` loads a snapshot as Phonon (``is_phonon_model``),
+#: whatever ``model_type`` says, when ``config.json`` carries this schema or a
+#: ``packed_manifest.json`` names a packed format.
+PHONON_CONFIG_SCHEMA = "fermion.phonon/1"
+PACKED_MANIFEST = "packed_manifest.json"
+
+
+@dataclass(frozen=True)
+class NotPhonon:
+    """A ``required`` entry for a backend that loads through ``mlx_audio.stt.load``
+    and must not be redirected to its Phonon transport: met when ``config.json``
+    has no Phonon ``config_schema`` and no ``packed_manifest.json`` exists in any
+    form. Refusing any manifest, rather than modelling which ones mlx-audio
+    takes as Phonon, keeps a stale one from changing what loads.
+
+    Like :class:`RequiredIfConfig`, met when ``config.json`` is not a JSON
+    object: its own entry reports that."""
 
 
 @dataclass(frozen=True)
@@ -118,18 +171,19 @@ class ConfigObject:
 
 
 @dataclass(frozen=True)
-class ConfigEquals:
+class ConfigIn:
     """A ``required`` entry naming the checkpoint's architecture: met only when
-    ``config.json`` meets :class:`ConfigObject` and its ``key`` equals
-    ``equals``. A missing key or any other value is unmet.
+    ``config.json`` meets :class:`ConfigObject` and its ``key`` is one of
+    ``values``. A missing key or any other value is unmet.
 
     Why: ``mlx_audio.stt.load`` picks the model class from ``config.json``
     (``model_type``), not from the backend that asked, so a checkpoint of
     another architecture with the right file names would load and serve under
-    the wrong backend, silently ignoring that backend's options."""
+    the wrong backend, silently ignoring that backend's options, or run model
+    code the backend was never written for."""
 
     key: str
-    equals: object
+    values: tuple[object, ...]
 
 
 @dataclass(frozen=True)
@@ -141,19 +195,18 @@ class SnapshotSpec:
     revision: str | None = None  # None = the repo's main branch, as the loaders use
     #: ``None`` downloads the whole repo (what ``mlx_whisper`` does).
     allow_patterns: tuple[str, ...] | None = None
-    #: What must be on disk for the snapshot to count as cached. Each entry is a
-    #: glob that must match a file (path relative to the snapshot root), or a
-    #: tuple of globs of which at least one must match: ``mlx_whisper`` reads
-    #: ``weights.safetensors``, else ``weights.npz``, so it requires
-    #: ``("weights.safetensors", "weights.npz")``. Alternatives are structural
-    #: (a tuple), never an in-band delimiter in a string. A
-    #: :class:`SafetensorsWeights` entry checks a possibly sharded checkpoint
-    #: against its index; a :class:`RequiredIfConfig` entry applies to one
-    #: ``config.json`` format only; :class:`ConfigObject` / :class:`ConfigEquals`
-    #: require a parseable ``config.json`` (of one architecture). A glob matches
-    #: only a usable file (:func:`file_state`). Checked explicitly because older
-    #: ``huggingface_hub`` releases return a partial snapshot folder from
-    #: ``local_files_only=True``.
+    #: What must be on disk for the snapshot to count as cached. Every entry is
+    #: checked against the snapshot's top-level entries only. A string is one
+    #: literal file name (no glob, no path) that must be a usable file
+    #: (:func:`file_state`); a hidden name matches only when named. The typed
+    #: entries: :class:`SafetensorsWeights` (a possibly sharded checkpoint,
+    #: matched as ``glob.glob`` matches its pattern), :class:`FirstExisting`
+    #: (the first of several names that exists), :class:`UsableIfPresent`
+    #: (opened only if present), :class:`RequiredIfConfig` (one ``config.json``
+    #: format only), :class:`NotPhonon`, and :class:`ConfigObject` /
+    #: :class:`ConfigIn` (a parseable ``config.json``, of given architectures).
+    #: Checked explicitly because older ``huggingface_hub`` releases return a
+    #: partial snapshot folder from ``local_files_only=True``.
     required: tuple[RequiredEntry, ...] = ()
     kind: str = "model"
     #: Set only for an explicit local model reference. It bypasses Hub calls but
@@ -196,6 +249,7 @@ class SnapshotSpec:
         # with only one would send the other down the Hugging Face path.
         if (self.check is None) != (self.fetch is None):
             raise ValueError(f"SnapshotSpec {self.repo_id!r}: set both check and fetch, or neither")
+        _check_required(self.required, source=f"SnapshotSpec {self.repo_id!r}")
 
 
 DOWNLOAD_PHASE_ATTR = "_stt_download_phase"
@@ -267,15 +321,40 @@ def check_plain_filenames(names: tuple[str, ...], *, source: str) -> tuple[str, 
 # --- completeness ----------------------------------------------------------------
 
 RequiredEntry = (
-    str | tuple[str, ...] | SafetensorsWeights | RequiredIfConfig | ConfigObject | ConfigEquals
+    str
+    | SafetensorsWeights
+    | FirstExisting
+    | UsableIfPresent
+    | RequiredIfConfig
+    | NotPhonon
+    | ConfigObject
+    | ConfigIn
 )
 
 CONFIG = "config.json"
 
+#: Entries that call a bad ``config.json`` met and leave it to a config entry.
+_NEEDS_CONFIG_ENTRY = (RequiredIfConfig, NotPhonon)
 
-def _alternatives(entry: str | tuple[str, ...]) -> tuple[str, ...]:
-    """A ``required`` entry as its globs: a string is one glob, taken literally."""
-    return (entry,) if isinstance(entry, str) else tuple(entry)
+
+def _check_required(required: tuple[RequiredEntry, ...], *, source: str) -> None:
+    """``ValueError`` unless every entry is a known type with literal plain file
+    names, and an entry that defers to the config entry has one."""
+    for entry in required:
+        if isinstance(entry, str):
+            check_plain_filenames((entry,), source=source)
+        elif isinstance(entry, (RequiredIfConfig, UsableIfPresent)):
+            check_plain_filenames(entry.files, source=source)
+        elif isinstance(entry, FirstExisting):
+            check_plain_filenames(entry.names, source=source)
+            if not entry.names:
+                raise ValueError(f"{source}: FirstExisting names no file")
+        elif not isinstance(entry, (SafetensorsWeights, NotPhonon, ConfigObject, ConfigIn)):
+            raise ValueError(f"{source}: unknown required entry {entry!r}")  # noqa: TRY004 - every refusal of a spec is a ValueError
+    if any(isinstance(e, _NEEDS_CONFIG_ENTRY) for e in required) and not any(
+        isinstance(e, (ConfigObject, ConfigIn)) for e in required
+    ):
+        raise ValueError(f"{source}: a config-dependent entry needs ConfigObject or ConfigIn")
 
 
 def describe_required(entry: RequiredEntry) -> str:
@@ -283,13 +362,19 @@ def describe_required(entry: RequiredEntry) -> str:
     if isinstance(entry, SafetensorsWeights):
         npz = ", or *.npz" if entry.npz_fallback else ""
         return f"{entry.pattern} weights (every shard of a sharded set, exactly the files {entry.index} names{npz})"
+    if isinstance(entry, FirstExisting):
+        return " (or, when it does not exist, ".join(entry.names) + ")" * (len(entry.names) - 1)
+    if isinstance(entry, UsableIfPresent):
+        return f"{' and '.join(entry.files)} (usable when present)"
     if isinstance(entry, RequiredIfConfig):
         return f"{' and '.join(entry.files)} (config.json {entry.key} is {entry.equals!r})"
+    if isinstance(entry, NotPhonon):
+        return f"a checkpoint mlx-audio does not load as Phonon (no {PACKED_MANIFEST})"
     if isinstance(entry, ConfigObject):
         return f"{CONFIG} (a JSON object)"
-    if isinstance(entry, ConfigEquals):
-        return f"{CONFIG} (a JSON object whose {entry.key} is {entry.equals!r})"
-    return " or ".join(_alternatives(entry))
+    if isinstance(entry, ConfigIn):
+        return f"{CONFIG} (a JSON object whose {entry.key} is one of {list(entry.values)!r})"
+    return entry
 
 
 _SHARD_RE = re.compile(r"(?P<stem>.+)-(?P<n>[0-9]{5})-of-(?P<total>[0-9]{5})(?P<ext>\.[^.]+)")
@@ -363,14 +448,31 @@ def _usable(path: Path) -> bool:
 
 
 def _read_json(path: Path) -> object:
-    """``path`` parsed as JSON; ``None`` when it is not usable
-    (:func:`file_state`) or does not parse."""
+    """``path`` parsed as UTF-8 JSON; ``None`` when it is not usable
+    (:func:`file_state`) or does not parse.
+
+    Opened once, non-blocking, and checked on the descriptor: a path swapped
+    for a FIFO after :func:`file_state` looked at it is never read."""
     if not _usable(path):
         return None
     try:
-        return json.loads(path.read_text())
-    except (OSError, ValueError, RecursionError):
-        return None  # vanished, not UTF-8, not JSON, or nested past the parser
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        chunks = []
+        while chunk := os.read(fd, 1 << 20):
+            chunks.append(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        return json.loads(b"".join(chunks).decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None  # not UTF-8, not JSON, or nested past the parser
 
 
 def read_json_object(path: str | Path) -> dict | None:
@@ -421,12 +523,26 @@ def _weights_present(root: Path, entries: list[Path], entry: SafetensorsWeights)
     )
 
 
-def _config_requires(root: Path, entry: RequiredIfConfig | ConfigEquals) -> bool:
-    """Whether ``root/config.json`` is an object whose ``entry.key`` equals
-    ``entry.equals`` (see :class:`RequiredIfConfig` for why anything else is
+def _config_value_in(root: Path, key: str, values: tuple[object, ...]) -> bool:
+    """Whether ``root/config.json`` is an object whose ``key`` is one of
+    ``values`` (see :class:`RequiredIfConfig` for why anything else is
     ``False``)."""
     doc = read_json_object(root / CONFIG)
-    return doc is not None and entry.key in doc and doc[entry.key] == entry.equals
+    return doc is not None and key in doc and any(doc[key] == v for v in values)
+
+
+def _first_existing_usable(root: Path, names: tuple[str, ...]) -> bool:
+    for name in names:
+        if os.path.exists(root / name):
+            return _usable(root / name)
+    return False
+
+
+def _not_phonon(root: Path) -> bool:
+    doc = read_json_object(root / CONFIG)
+    if doc is not None and doc.get("config_schema") == PHONON_CONFIG_SCHEMA:
+        return False
+    return file_state(root / PACKED_MANIFEST) is FileState.ABSENT
 
 
 def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> list[str]:
@@ -438,26 +554,30 @@ def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> l
         if not root.is_dir():
             raise NotADirectoryError(root)
         entries = list(root.iterdir())
-        names = [str(p.relative_to(root)) for p in root.rglob("*") if _usable(p)]
     except OSError:
         return [describe_required(e) for e in required]
-
-    def globs_met(entry: str | tuple[str, ...]) -> bool:
-        return any(fnmatch.fnmatch(n, alt) for n in names for alt in _alternatives(entry))
 
     missing = []
     for entry in required:
         try:
             if isinstance(entry, SafetensorsWeights):
                 met = _weights_present(root, entries, entry)
+            elif isinstance(entry, FirstExisting):
+                met = _first_existing_usable(root, entry.names)
+            elif isinstance(entry, UsableIfPresent):
+                met = all(file_state(root / f) is not FileState.UNUSABLE for f in entry.files)
             elif isinstance(entry, RequiredIfConfig):
-                met = not _config_requires(root, entry) or all(globs_met(f) for f in entry.files)
-            elif isinstance(entry, ConfigEquals):
-                met = _config_requires(root, entry)
+                met = not _config_value_in(root, entry.key, (entry.equals,)) or all(
+                    _usable(root / f) for f in entry.files
+                )
+            elif isinstance(entry, NotPhonon):
+                met = _not_phonon(root)
+            elif isinstance(entry, ConfigIn):
+                met = _config_value_in(root, entry.key, entry.values)
             elif isinstance(entry, ConfigObject):
                 met = read_json_object(root / CONFIG) is not None
             else:
-                met = globs_met(entry)
+                met = _usable(root / entry)
         except OSError:
             met = False
         if not met:
@@ -466,10 +586,8 @@ def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> l
 
 
 def snapshot_complete(path: str | Path, required: tuple[RequiredEntry, ...]) -> bool:
-    """Every ``required`` entry is met: a glob matches a usable file
-    (:func:`file_state`), a tuple entry needs any one of its globs, and a
-    :class:`SafetensorsWeights`, :class:`RequiredIfConfig`, :class:`ConfigObject`
-    or :class:`ConfigEquals` entry as that class defines it."""
+    """Every ``required`` entry is met: a name is a usable file
+    (:func:`file_state`), and a typed entry as its class defines it."""
     return not missing_required(path, required)
 
 
@@ -477,7 +595,9 @@ def snapshot_complete(path: str | Path, required: tuple[RequiredEntry, ...]) -> 
 
 
 def local_model_path(model: str) -> Path:
-    """The directory a local ``--model`` reference names, ``~`` expanded.
+    """The absolute directory a local ``--model`` reference names, ``~``
+    expanded and made absolute against the working directory once, here, so
+    no loader is ever handed a relative path it could take for a Hub id.
 
     ``~user/...`` for a user with no home directory makes ``expanduser`` raise
     ``RuntimeError``; that reference is kept as written, so it is reported as a
@@ -486,6 +606,6 @@ def local_model_path(model: str) -> Path:
     ``stt_server.backends.model_is_local``'s decision.
     """
     try:
-        return Path(model).expanduser()
+        return Path(model).expanduser().absolute()
     except RuntimeError:
-        return Path(model)
+        return Path(model).absolute()

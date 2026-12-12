@@ -48,6 +48,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from . import _hub
 from .errors import ConfigError, is_config_error
 
 # ``SnapshotSpec`` lives in the stdlib-only ``stt_server.snapshot`` (the backends
@@ -151,19 +152,6 @@ def local_specs_for(backend: str, model: str) -> list[SnapshotSpec]:
 # --- patchable seams -------------------------------------------------------------
 
 
-def _snapshot_download(spec: SnapshotSpec, *, local_files_only: bool) -> str:
-    from huggingface_hub import snapshot_download  # type: ignore
-
-    return str(
-        snapshot_download(
-            spec.repo_id,
-            revision=spec.revision,
-            allow_patterns=list(spec.allow_patterns) if spec.allow_patterns else None,
-            local_files_only=local_files_only,
-        )
-    )
-
-
 def _remote_files(spec: SnapshotSpec) -> list[tuple[str, int, str | None]]:
     """``(path, size, blob_id)`` of the files the snapshot will hold (for progress).
 
@@ -257,7 +245,7 @@ def check_spec(spec: SnapshotSpec) -> dict[str, Any]:
             return row
     else:
         try:
-            path = _snapshot_download(spec, local_files_only=True)
+            path = _hub.snapshot_download(spec, local_files_only=True)
         except ImportError:
             raise
         except Exception as exc:  # noqa: BLE001 - any miss (incl. incomplete snapshot) = not cached
@@ -331,7 +319,7 @@ def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[
         # names, then fetch exactly those.
         config_only = replace(spec, allow_patterns=("config.json",), required=(), resolve=None)
         with download_phase():
-            config_path = _snapshot_download(config_only, local_files_only=False)
+            config_path = _hub.snapshot_download(config_only, local_files_only=False)
         try:
             spec = _resolved(spec, config_path)
         except Exception as exc:
@@ -384,7 +372,7 @@ def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[
         reporter.start()
     try:
         with download_phase():
-            path = _snapshot_download(spec, local_files_only=False)
+            path = _hub.snapshot_download(spec, local_files_only=False)
     finally:
         done.set()
         if reporter is not None:

@@ -94,6 +94,9 @@ DRAIN_GRACE_S = 1.0
 # lines; a child writing more without a newline is broken, and an unbounded
 # buffer would grow (and be rescanned) until the timeout.
 MAX_LINE_BYTES = 1 << 20
+# The most a drain collects from a reaped child: a descendant holding the pipe
+# could otherwise fill memory with short lines for the whole grace period.
+MAX_DRAIN_BYTES = 8 << 20
 # Every S9 run announces its warm-up on stderr; S9 sends the stop only after this
 # line appears. A stop on a timer can land while the interpreter is still
 # starting, and a child killed then (rc -15, no events, no socket) looks like a
@@ -169,7 +172,8 @@ def s9_needs_delay(warmup_s):
 
 
 class LineTooLong(RuntimeError):
-    """A child wrote more than ``MAX_LINE_BYTES`` without a newline."""
+    """A child wrote a stdout line longer than ``MAX_LINE_BYTES``, or more than
+    ``MAX_DRAIN_BYTES`` while it was being drained."""
 
 
 class LineReader:
@@ -180,33 +184,37 @@ class LineReader:
     that wrote half a line and stalled cannot hold the reader (``file.readline``
     waits for a newline or EOF). ``drain`` takes what is already readable
     without waiting for EOF, which a descendant holding the pipe may never send.
-    A partial line longer than ``max_line`` raises :class:`LineTooLong` rather
-    than growing the buffer or being cut silently.
+    A line whose content (newline excluded) is longer than ``max_line`` raises
+    :class:`LineTooLong`, whether or not its newline has arrived, rather than
+    growing the buffer or being cut silently; so does a drain past ``max_drain``.
     """
 
-    def __init__(self, fd, max_line=None):
+    def __init__(self, fd, max_line=None, max_drain=None):
         self._fd = fd
         self._buf = bytearray()
         self._eof = False
         self._max_line = MAX_LINE_BYTES if max_line is None else max_line
+        self._max_drain = MAX_DRAIN_BYTES if max_drain is None else max_drain
         # Where the newline search resumes: the bytes before it hold none.
         self._scanned = 0
 
-    def _take_line(self):
+    def _take_raw(self):
         i = self._buf.find(b"\n", self._scanned)
+        if (len(self._buf) if i < 0 else i) > self._max_line:
+            raise LineTooLong(f"child wrote a stdout line over {self._max_line} bytes")
         if i < 0:
             self._scanned = len(self._buf)
-            if len(self._buf) > self._max_line:
-                raise LineTooLong(
-                    f"child wrote over {self._max_line} bytes of stdout without a newline"
-                )
-        if i < 0 and not (self._eof and self._buf):
-            return None
+            if not (self._eof and self._buf):
+                return None
         end = len(self._buf) if i < 0 else i + 1
         line = bytes(self._buf[:end])
         del self._buf[:end]
         self._scanned = 0
-        return line.decode(errors="replace")
+        return line
+
+    def _take_line(self):
+        line = self._take_raw()
+        return None if line is None else line.decode(errors="replace")
 
     def _fill(self, timeout):
         """Read once if the pipe becomes readable within ``timeout``; True when
@@ -242,15 +250,21 @@ class LineReader:
     def drain(self, grace=DRAIN_GRACE_S):
         """Every line readable now (a trailing partial line included), reading
         for at most ``grace`` seconds and never waiting for EOF. The reader is
-        finished afterwards."""
+        finished afterwards. Lines are taken after every read, so the buffer
+        holds at most one partial line."""
         deadline = time.monotonic() + grace
-        while not self._eof and time.monotonic() < deadline and self._fill(0):
-            pass
-        self._eof = True
         lines = []
-        while (line := self._take_line()) is not None:
-            lines.append(line)
-        return lines
+        total = 0
+        while True:
+            if self._eof or time.monotonic() >= deadline or not self._fill(0):
+                self._eof = True
+            while (line := self._take_raw()) is not None:
+                total += len(line)
+                if total > self._max_drain:
+                    raise LineTooLong(f"child wrote over {self._max_drain} bytes while drained")
+                lines.append(line.decode(errors="replace"))
+            if self._eof:
+                return lines
 
 
 def stdout_lines(p):

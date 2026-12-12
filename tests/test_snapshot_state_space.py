@@ -16,7 +16,13 @@ Loader facts modelled (mlx-audio 0.6.10):
 - Nemotron ``ModelConfig.from_dict``: for ``model_type == "nemotron_asr_streaming"``,
   ``_from_hf`` opens ``tokenizer.json`` and ``processor_config.json``.
 - ``mlx_audio.stt.load`` parses ``config.json`` (``load_config``), uses it as a
-  mapping, and picks the model class from its ``model_type``.
+  mapping, and picks the model class from its ``model_type`` (``load_checked``
+  passes that ``model_type``, so it must be one the backend serves). It loads
+  Phonon instead when ``packed_manifest.json`` is a readable file whose
+  ``format`` starts with ``sttg1a-``.
+- Optional files, opened only when present: Cohere's ``post_load_hook`` reads
+  ``processor_config.json`` when ``Path.exists``; ``prepare_modelopt_weights``
+  reads ``hf_quant_config.json`` when ``Path.is_file``.
 - A file is read only if it is a regular file (``Path.is_file`` follows a
   symlink, as ``open`` does) and readable; anything else at a weight, index or
   config path fails the load (or, for a FIFO, blocks it).
@@ -36,14 +42,24 @@ from pathlib import Path
 
 import pytest
 
-from stt_server.snapshot import RequiredIfConfig, SafetensorsWeights, missing_required
+from stt_server.snapshot import (
+    FirstExisting,
+    RequiredIfConfig,
+    SafetensorsWeights,
+    missing_required,
+    read_json_object,
+)
 
 INDEX = "model.safetensors.index.json"
 S1, S2 = "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors"
 N1, N2 = "model-00001-of-00002.npz", "model-00002-of-00002.npz"
 NEEDED = frozenset({"a", "b"})
-#: A config every real backend's loader takes (Cohere's architecture).
-COHERE_CONFIG = json.dumps({"model_type": "cohere_asr_v2"})
+#: Each real backend's own architecture, which its loader takes.
+BACKEND_CONFIGS = {
+    "cohere": json.dumps({"model_type": "cohere_asr_v2"}),
+    "nemotron": json.dumps({"model_type": "nemotron_asr"}),
+}
+COHERE_CONFIG = BACKEND_CONFIGS["cohere"]
 
 CUR_SINGLE = {"model.safetensors": ["a", "b"]}
 CUR_SHARDED = {S1: ["a"], S2: ["b"]}
@@ -90,10 +106,12 @@ INDEX_STATES = ("absent", "valid", "corrupt", "names non-weight", "names path")
 PATTERNS = ("model*.safetensors", "*.safetensors")
 
 
-def _write_cell(root: Path, index_state: str, weight_state: str, fp8: bool) -> None:
+def _write_cell(
+    root: Path, index_state: str, weight_state: str, fp8: bool, config: str = COHERE_CONFIG
+) -> None:
     files, record = WEIGHT_STATES[weight_state]
     root.mkdir(parents=True)
-    (root / "config.json").write_text(COHERE_CONFIG)
+    (root / "config.json").write_text(config)
     (root / "tokenizer.json").write_text("{}")
     for name, keys in files.items():
         if keys is None:
@@ -226,7 +244,7 @@ def test_prefetch_check_and_serve_agree_with_the_loader_in_every_cell(backend, t
     for n, cell in enumerate(c for c in CELLS if c[2] == pattern and c[4] is npz):
         index_state, weight_state, _p, fp8, _n = cell
         root = tmp_path / f"c{n}"
-        _write_cell(root, index_state, weight_state, fp8)
+        _write_cell(root, index_state, weight_state, fp8, BACKEND_CONFIGS[backend])
         expected = _loader_verdict(root, pattern, npz)
         (local,) = local_specs_for(backend, str(root))
         cached = check_spec(local)["cached"]
@@ -261,6 +279,33 @@ TARGETS = {
     "config.json": ("absent", "W matches index", "config.json"),
     "weight file": ("absent", "complete shard set", S2),
     "npz file": ("absent", "complete npz shard set", N2),
+    "processor_config.json": ("absent", "W matches index", "processor_config.json"),
+    "hf_quant_config.json": ("absent", "W matches index", "hf_quant_config.json"),
+    "packed_manifest.json": ("absent", "W matches index", "packed_manifest.json"),
+}
+#: Optional files the targets above create before their kind is varied: a
+#: Phonon manifest, so a readable one redirects the load.
+OPTIONAL_CONTENT = {
+    "processor_config.json": "{}",
+    "hf_quant_config.json": "{}",
+    "packed_manifest.json": json.dumps({"format": "sttg1a-byteplane-tar-zstd-v1"}),
+}
+#: Cells where the check refuses what the loader would load: one rule for every
+#: file the check reads (present but unusable is unmet), and any manifest is
+#: refused rather than modelling which ones redirect the load. Pinned so the
+#: set cannot grow silently.
+STRICTER = {
+    *(
+        (b, "hf_quant_config.json", k)
+        for b in ("cohere", "nemotron")
+        for k in ("dangling symlink", "directory", "fifo")
+    ),
+    ("cohere", "processor_config.json", "dangling symlink"),
+    *(
+        (b, "packed_manifest.json", k)
+        for b in ("cohere", "nemotron")
+        for k in ("dangling symlink", "directory", "fifo", "unreadable")
+    ),
 }
 _CELL_TIMEOUT_S = 10.0
 
@@ -319,9 +364,13 @@ def _bounded(root: Path, fn):
     return result[0]
 
 
+#: The ``model_type`` values each backend's decode path serves.
+SERVED_TYPES = {"cohere": {"cohere_asr_v2"}, "nemotron": {"nemotron_asr", "nemotron_asr_streaming"}}
+
+
 def _config_loads(root: Path, backend: str) -> bool:
     """Whether the backend's loader gets a usable config: a regular, readable
-    JSON object, and for Cohere one of its own architecture."""
+    JSON object of an architecture the backend serves."""
     path = root / "config.json"
     if not path.is_file():
         return False
@@ -331,7 +380,33 @@ def _config_loads(root: Path, backend: str) -> bool:
         return False
     if not isinstance(config, dict):
         return False
-    return backend != "cohere" or config.get("model_type") == "cohere_asr_v2"
+    return _served(config, backend)
+
+
+def _served(config: dict, backend: str) -> bool:
+    model_type = config.get("model_type")
+    return isinstance(model_type, str) and model_type in SERVED_TYPES[backend]
+
+
+def _readable_file(path: Path) -> bool:
+    return path.is_file() and os.access(path, os.R_OK)
+
+
+def _optional_files_load(root: Path, backend: str) -> bool:
+    """Whether the optional files the load opens let it through as this
+    backend's class (see the module docstring for when each is opened)."""
+    processor = root / "processor_config.json"
+    if backend == "cohere" and processor.exists() and not _readable_file(processor):
+        return False
+    quant = root / "hf_quant_config.json"
+    if quant.is_file() and not os.access(quant, os.R_OK):
+        return False
+    manifest = root / "packed_manifest.json"
+    if _readable_file(manifest):
+        fmt = json.loads(manifest.read_text()).get("format", "")
+        if str(fmt).startswith("sttg1a-"):
+            return False
+    return True
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
@@ -346,11 +421,25 @@ def test_every_file_kind_agrees_with_the_loader(backend, kind, target, tmp_path)
     pattern, npz = _REAL[backend]
     index_state, weight_state, name = TARGETS[target]
     root = tmp_path / "snap"
-    _write_cell(root, index_state, weight_state, fp8=False)
+    _write_cell(root, index_state, weight_state, False, BACKEND_CONFIGS[backend])
+    if name in OPTIONAL_CONTENT:
+        (root / name).write_text(OPTIONAL_CONTENT[name])
     _make_kind(root / name, kind)
     try:
-        expected = _loader_verdict(root, pattern, npz) and _config_loads(root, backend)
-        if kind in ("regular", "symlink to file") and not (target == "npz file" and not npz):
+        expected = (
+            _loader_verdict(root, pattern, npz)
+            and _config_loads(root, backend)
+            and _optional_files_load(root, backend)
+        )
+        if (backend, target, kind) in STRICTER:
+            assert expected, "a STRICTER cell must be one the loader takes"
+            expected = False
+        usable = kind in ("regular", "symlink to file")
+        if (
+            usable
+            and target not in ("packed_manifest.json",)
+            and not (target == "npz file" and not npz)
+        ):
             assert expected, "the cell must be loadable when the file is usable"
         (serve_spec,) = import_backend(backend).module.prefetch_specs(str(root))
 
@@ -424,13 +513,14 @@ EXTRA_FILES = ("tokenizer.json", "processor_config.json")
 def _config_reads(root: Path) -> tuple[str, ...] | None:
     """The extra files mlx-audio's ``ModelConfig.from_dict`` opens for this
     ``config.json``; ``None`` when loading fails at the config itself
-    (``load_config`` parses it and ``load_model`` calls ``config.get``)."""
+    (``load_config`` parses it, ``load_model`` calls ``config.get``, and the
+    backend serves only its own ``model_type`` values)."""
     try:
         config = json.loads((root / "config.json").read_text())
     except (OSError, ValueError):
         return None
-    if not isinstance(config, dict):
-        return None
+    if not isinstance(config, dict) or not _served(config, "nemotron"):
+        return None  # ``load_checked`` would load another architecture's class
     if config.get("model_type") == STREAMING:
         return EXTRA_FILES
     return ()
@@ -468,3 +558,168 @@ def test_streaming_files_are_fetched_by_the_allow_patterns():
     (spec,) = nemotron.prefetch_specs(None)
     for name in EXTRA_FILES:
         assert any(fnmatch.fnmatch(name, p) for p in spec.allow_patterns), name
+
+
+# --- whisper's weights: the first name that exists, then that one must load -------
+#
+# ``mlx_whisper.load_models.load_model`` (0.4.3): ``wf = weights.safetensors``;
+# ``if not wf.exists(): wf = weights.npz``; ``mx.load(wf)``. ``Path.exists``
+# follows a symlink, so a dangling one does not exist and the npz is used.
+
+WHISPER_KINDS = ("absent", *KINDS)
+WHISPER_SF, WHISPER_NPZ = "weights.safetensors", "weights.npz"
+
+
+def _whisper_loader_verdict(root: Path) -> bool:
+    """Independent model of the loader: ``os.path.exists`` picks the file, then
+    the load needs a regular, readable file (a FIFO would block, never opened)."""
+    wf = root / WHISPER_SF
+    if not os.path.exists(wf):
+        wf = root / WHISPER_NPZ
+    return os.path.isfile(wf) and os.access(wf, os.R_OK)
+
+
+def _place(path: Path, kind: str) -> None:
+    if kind == "absent":
+        return
+    path.write_bytes(b"weights")
+    _make_kind(path, kind)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+@pytest.mark.parametrize("npz", WHISPER_KINDS)
+@pytest.mark.parametrize("safetensors", WHISPER_KINDS)
+def test_whisper_weights_follow_the_loaders_precedence(safetensors, npz, tmp_path):
+    """{weights.safetensors} x {weights.npz} over every file kind, through the bare
+    predicate, ``prefetch --check`` and serve-time resolution: each equals the
+    loader model, so a snapshot whose loader would open an unusable
+    ``weights.safetensors`` is never called ready because of a usable npz."""
+    from stt_server.backends import mlx_whisper
+    from stt_server.backends._mlx_loader import resolve_checked
+    from stt_server.prefetch import check_spec, local_specs_for
+
+    root = tmp_path / "snap"
+    root.mkdir()
+    (root / "config.json").write_text("{}")
+    _place(root / WHISPER_SF, safetensors)
+    _place(root / WHISPER_NPZ, npz)
+    try:
+        expected = _whisper_loader_verdict(root)
+        (spec,) = mlx_whisper.prefetch_specs(str(root))
+        assert FirstExisting((WHISPER_SF, WHISPER_NPZ)) in spec.required
+
+        def verdicts():
+            bare = missing_required(root, spec.required) == []
+            (local,) = local_specs_for("mlx", str(root))
+            cached = check_spec(local)["cached"]
+            try:
+                resolve_checked(spec, backend="mlx")
+                served = True
+            except FileNotFoundError:
+                served = False
+            return bare, cached, served
+
+        assert _bounded(root, verdicts) == (expected, expected, expected)
+    finally:
+        _release_fifos(root)
+        for p in root.iterdir():
+            if not p.is_symlink():
+                p.chmod(0o700)
+
+
+def test_whisper_precedence_table_is_not_degenerate():
+    """The cells the finding named: a directory, FIFO or unreadable
+    ``weights.safetensors`` beside a usable npz is unmet; a dangling one falls
+    through to the npz (``exists`` is False)."""
+    import tempfile
+
+    for sf, ok in [
+        ("directory", False),
+        ("fifo", False),
+        ("unreadable", False),
+        ("dangling symlink", True),
+        ("absent", True),
+    ]:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            _place(root / WHISPER_SF, sf)
+            _place(root / WHISPER_NPZ, "regular")
+            entry = FirstExisting((WHISPER_SF, WHISPER_NPZ))
+            got = _bounded(root, lambda r=root, e=entry: missing_required(r, (e,)) == [])
+            assert got is ok is _whisper_loader_verdict(root), sf
+            _release_fifos(root)
+            for p in root.iterdir():
+                if not p.is_symlink():
+                    p.chmod(0o700)
+
+
+# --- reading a JSON file never opens a non-regular file by name -------------------
+
+
+@pytest.mark.parametrize("name", ["config.json", INDEX])
+def test_a_json_file_swapped_for_a_fifo_after_the_check_is_never_read(name, tmp_path, monkeypatch):
+    """``file_state`` says usable, then the file is replaced by a FIFO before it
+    is opened: the read returns "unusable" at once instead of blocking on the
+    FIFO (it is opened non-blocking and checked on the descriptor)."""
+    from stt_server import snapshot
+
+    root = tmp_path / "snap"
+    root.mkdir()
+    target = root / name
+    target.write_text(json.dumps({"weight_map": {"a": "model.safetensors"}}))
+    real = snapshot._usable
+
+    def usable_then_swap(path):
+        verdict = real(path)
+        if Path(path) == target and verdict:
+            target.unlink()
+            os.mkfifo(target)
+        return verdict
+
+    monkeypatch.setattr(snapshot, "_usable", usable_then_swap)
+    try:
+        if name == "config.json":
+            got = _bounded(root, lambda: read_json_object(target))
+            assert got is None
+        else:
+            (root / "model.safetensors").write_text("[]")
+            got = _bounded(root, lambda: missing_required(root, (SafetensorsWeights(),)))
+            assert got != []
+        assert target.is_fifo()
+    finally:
+        _release_fifos(root)
+
+
+# --- what a SnapshotSpec may say --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "required",
+    [
+        ("*.json",),
+        ("sub/config.json",),
+        (("weights.safetensors", "weights.npz"),),
+        (RequiredIfConfig("model_type", "x", ("tokenizer.json",)),),
+        (RequiredIfConfig("model_type", "x", ("*.json",)), "config.json"),
+        (FirstExisting(()),),
+    ],
+)
+def test_a_spec_refuses_entries_the_check_cannot_honour(required):
+    """A string entry is one literal top-level name (no glob, no path, no tuple
+    of alternatives), and an entry that calls a bad ``config.json`` met needs a
+    config entry beside it, which reports that fault."""
+    from stt_server.snapshot import SnapshotSpec
+
+    with pytest.raises(ValueError):
+        SnapshotSpec("org/x", required=required)
+
+
+def test_string_entries_match_one_top_level_name_only(tmp_path):
+    """One rule for every entry: top level only. A string matches exactly its
+    name (a hidden name only when named); a file of that name in a
+    subdirectory does not count."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "tokenizer.json").write_text("{}")
+    (tmp_path / ".hidden.json").write_text("{}")
+    assert missing_required(tmp_path, ("tokenizer.json",)) != []
+    assert missing_required(tmp_path, (".hidden.json",)) == []

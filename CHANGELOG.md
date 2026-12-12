@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The snapshot check requires a `config.json` that parses to a JSON object for
   MLX Whisper, Parakeet and Nemotron. For Cohere it must also have
   `model_type: cohere_asr_v2`, so another architecture is never served as Cohere.
+- Nemotron accepts only `model_type` `nemotron_asr` or `nemotron_asr_streaming`.
+  Nemotron and Cohere name that architecture to mlx-audio, load strictly, and
+  refuse a checkpoint mlx-audio would load as Phonon.
+- MLX Whisper's check follows its loader: `weights.npz` counts only when
+  `weights.safetensors` does not exist. Cohere's `processor_config.json`, when
+  present, must be a readable file.
 
 ### Fixed
 
@@ -41,7 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   memory. See [Testing](docs/testing.md).
 - The snapshot check no longer hangs on a FIFO and no longer treats a dangling
   symlink as an absent file. A lone `*.npz` shard now fails the check.
-- Cohere and Nemotron load a local checkpoint from a directory named `hub`.
+- Cohere and Nemotron failed with `IndexError` on a local checkpoint whose path
+  ends in a directory named `hub`; it now loads.
 - Kyutai `serve` rejects a local `--model` path with the same `ConfigError`
   as `prefetch`.
 

@@ -22,7 +22,7 @@ import numpy as np
 from stt_server.env import env_bool_first, env_float_first
 from stt_server.text_quality import dominant_unigram_ratio, is_degenerate
 
-from ..snapshot import ConfigObject, SnapshotSpec
+from ..snapshot import ConfigObject, FirstExisting, SnapshotSpec
 from . import DEFAULT_MLX_MODEL, pinned_revision
 from ._mlx_loader import resolve_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
@@ -262,13 +262,12 @@ def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
     """Snapshots ``python -m stt_server prefetch --backend mlx`` fetches:
     ``mlx_whisper`` loads with an unfiltered ``snapshot_download``, so the whole
     repo. Complete means the exact files its loader opens: ``config.json``, which
-    it parses as an object, and ``weights.safetensors``, else ``weights.npz``
-    (``load_models.load_model``); a ``weights.*`` glob would also accept a file
-    the loader never reads."""
+    it parses as an object, and ``weights.safetensors`` whenever that exists,
+    else ``weights.npz`` (``load_models.load_model``)."""
     return [
         SnapshotSpec(
             model or DEFAULT_MLX_MODEL,
             revision=pinned_revision(model or DEFAULT_MLX_MODEL),
-            required=(ConfigObject(), ("weights.safetensors", "weights.npz")),
+            required=(ConfigObject(), FirstExisting(("weights.safetensors", "weights.npz"))),
         )
     ]

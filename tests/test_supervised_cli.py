@@ -613,27 +613,27 @@ def test_backend_model_fetch_connection_error_is_download_error(monkeypatch, bac
     """Only the backend's fetch-and-load call is tagged as the download phase."""
     load = "_get_model"
     if backend_name == "mlx":
-        from stt_server.backends import _mlx_loader
+        from stt_server import _hub
         from stt_server.backends.mlx_whisper import MLXWhisperBackend as cls
 
         # ``mlx_whisper`` loads inside ``transcribe``; the snapshot fetch is the download.
-        monkeypatch.setattr(_mlx_loader, "_snapshot_download", _reset)
+        monkeypatch.setattr(_hub, "snapshot_download", _reset)
         load = "_model_path"
     elif backend_name == "parakeet":
-        from stt_server.backends import _mlx_loader
+        from stt_server import _hub
         from stt_server.backends.parakeet import ParakeetBackend as cls
 
         # The snapshot fetch is the download; ``from_pretrained`` never runs.
-        monkeypatch.setattr(_mlx_loader, "_snapshot_download", _reset)
+        monkeypatch.setattr(_hub, "snapshot_download", _reset)
         _fake_modules(monkeypatch, parakeet_mlx={"from_pretrained": _reset})
     elif backend_name in ("nemotron", "cohere"):
-        from stt_server.backends import _mlx_loader
+        from stt_server import _hub
         from stt_server.backends.cohere import CohereBackend
         from stt_server.backends.nemotron import NemotronBackend
 
         cls = NemotronBackend if backend_name == "nemotron" else CohereBackend
         # The snapshot fetch is the download; ``load`` never runs.
-        monkeypatch.setattr(_mlx_loader, "_snapshot_download", _reset)
+        monkeypatch.setattr(_hub, "snapshot_download", _reset)
         _fake_modules(monkeypatch, mlx_audio={}, **{"mlx_audio.stt": {"load": _reset}})
     else:
         from stt_server.backends.kyutai import KyutaiBackend as cls

@@ -30,6 +30,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _fake_mlx_loader import mlx_audio_class
 
 from stt_server import backends
 
@@ -68,6 +69,9 @@ class _FakeCohereModel:
         finally:
             with self._lock:
                 self.active -= 1
+
+
+mlx_audio_class(_FakeCohereModel, "cohere_asr_v2")
 
 
 class _FakeSTTModule(types.ModuleType):
@@ -398,11 +402,13 @@ def test_invalid_transcript_mode_rejected(mod, bad, monkeypatch):
 async def test_load_receives_pinned_revision(mod, fake, name):
     """The pinned snapshot is resolved here and ``load`` gets its directory as an
     absolute string (a relative one would let a same-named local directory win;
-    a ``Path`` makes mlx-audio split on a ``hub`` component)."""
+    a ``Path`` makes mlx-audio split on a ``hub`` component), the architecture
+    named outright with no name hints, and strict loading."""
     model_id = getattr(backends, name)
     await _drive(mod.CohereBackend(model=model_id))
     assert fake.snapshot.downloads == [(model_id, backends.PINNED_REVISIONS[model_id])]
-    assert fake.load_calls == [(str(fake.snapshot.root), {})]
+    kwargs = {"strict": True, "model_type": "cohere_asr_v2", "model_name_parts": []}
+    assert fake.load_calls == [(str(fake.snapshot.root), kwargs)]
     assert Path(fake.load_calls[0][0]).is_absolute()
 
 
@@ -842,7 +848,8 @@ def test_required_model_type_is_the_pinned_checkpoints_own(mod, model):
     if not (snap / "config.json").is_file():
         pytest.skip(f"{model} is not in the local Hugging Face cache")
     config = json.loads((snap / "config.json").read_text())
-    assert config[mod.COHERE_CONFIG.key] == mod.COHERE_CONFIG.equals
+    assert config[mod.COHERE_CONFIG.key] in mod.COHERE_CONFIG.values
+    assert set(mod.COHERE_CONFIG.values) == set(mod.COHERE_ARCHITECTURES)
 
 
 @pytest.mark.parametrize("config", sorted(c for c, (_t, ok) in _CONFIGS.items() if not ok))

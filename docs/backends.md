@@ -130,14 +130,22 @@ mlx-audio splits audio longer than 35 s into windows. The server's
   be detected. A snapshot that fails is reported as `ModelInvalidError` and
   nothing loads. Every file the check reads must be a regular file, or a
   symlink to one, that the server can read. A directory, a FIFO, a dangling
-  symlink or an unreadable file fails the check, and is never opened. Nemotron
+  symlink or an unreadable file fails the check, and is never opened. That
+  includes `processor_config.json` when it is present: the loader reads it
+  only if it exists, so it may be absent. Nemotron
   applies the same rule to any top-level `*.safetensors`, with a `config.json`
-  that parses to a JSON object. It accepts top-level `*.npz` weights when there
+  whose `model_type` is `nemotron_asr` or `nemotron_asr_streaming`, the two
+  formats its decode paths serve. Any other `model_type`, or none, fails the
+  check: mlx-audio would otherwise load whatever architecture the config names,
+  including ones that run code from the model repository, under the Nemotron
+  backend. It accepts top-level `*.npz` weights when there
   is no safetensors file, as mlx-audio's loader does, and their shard sets must
   be complete too. A Nemotron checkpoint whose
   `config.json` has `model_type: nemotron_asr_streaming` also needs
   `tokenizer.json` and `processor_config.json`, which mlx-audio reads for that
-  format only. A pinned default always loads its
+  format only. For both backends the server then tells mlx-audio which
+  architecture to load, rather than letting it guess from the directory name,
+  loads strictly, and refuses a loaded model of any other class. A pinned default always loads its
   pinned Hub snapshot, even if the working directory has a directory of that
   name; pass `./<dir>` for a local checkpoint.
 - **`transcript_mode`:** `clean` (the default) drops fillers such as "um", "uh"
@@ -312,10 +320,39 @@ For backends that support local models, a value beginning with `/`, `./`,
 except that a pinned default repository ID is always the Hub repository (MLX
 Whisper, Parakeet, Nemotron and Cohere apply the same rule, and the same
 completeness check, when serving). Local models are never
-downloaded. `--check` reports one as cached only when every backend-required
-file exists; fetch mode raises `ModelInvalidError` when it is incomplete.
-Kyutai accepts Hub repository IDs only and rejects local paths in `prefetch`
-and `serve`.
+downloaded. Kyutai accepts Hub repository IDs only and rejects local paths in
+`prefetch` and `serve`.
+
+`--check` reports a snapshot, local or cached from the Hub, as cached only when
+the backend's completeness rules pass. These are the same rules the server
+applies before it loads, so a model `--check` calls cached is one the server
+will start; fetch mode raises `ModelInvalidError` when they fail. Only the top
+level of the snapshot directory counts:
+
+- Every file the loader opens is a usable file: a regular file, or a link to
+  one, that this user can read. A directory, a FIFO, a broken link or an
+  unreadable file at that name fails the check, even for a file the loader
+  opens only when it is present (Cohere's `processor_config.json`, the
+  `hf_quant_config.json` sidecar).
+- Weights: when the loader merges several files, a set of Hugging Face shards
+  (`model-00001-of-00002.safetensors` and so on) must be complete, and a
+  weight index, when present, must name exactly the weight files on disk.
+  MLX Whisper opens `weights.safetensors` whenever it exists, and
+  `weights.npz` only when it does not, so a broken `weights.safetensors`
+  fails the check even beside a good `weights.npz`.
+- `config.json` parses to a JSON object. For Nemotron and Cohere its
+  `model_type` must be one the backend serves, and the snapshot must not
+  carry what makes mlx-audio load it as Phonon instead (a Phonon
+  `config_schema` or a `packed_manifest.json`).
+
+The check works at the level of file names and file types; it never opens a
+weight file to see which tensors it holds. That is left to loading. Nemotron
+and Cohere load in mlx-audio's strict mode, so a weight file that is present
+but lacks a parameter makes the load fail rather than leave that parameter at
+its random initial value (verified with both pinned checkpoints on mlx-audio
+0.6.10). MLX Whisper and Parakeet have no strict option, so for them a weight
+file with the right name but missing tensors is found only when the model
+loads or decodes.
 
 ```bash
 uv run --no-sync python -m stt_server prefetch --backend parakeet \

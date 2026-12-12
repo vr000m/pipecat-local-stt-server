@@ -30,7 +30,7 @@ import threading
 
 from ..env import env_first
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
-from ..snapshot import ConfigEquals, SafetensorsWeights, SnapshotSpec
+from ..snapshot import ConfigIn, NotPhonon, SafetensorsWeights, SnapshotSpec, UsableIfPresent
 from . import DEFAULT_COHERE_MODEL, normalize_cohere_transcript_mode, pinned_revision
 from ._mlx_audio import (
     ALLOW_PATTERNS,
@@ -47,15 +47,23 @@ logger = logging.getLogger("stt_server.backends.cohere")
 #: ``model*.safetensors``, which leaves out the calibration-only
 #: ``fp8_scales.safetensors`` both pinned checkpoints ship, and never ``*.npz``.
 COHERE_WEIGHTS = SafetensorsWeights(pattern="model*.safetensors")
+#: The ``config.json`` ``model_type`` this backend serves -> the mlx-audio
+#: package that implements it (``load_checked`` loads exactly that class).
+COHERE_ARCHITECTURES = {"cohere_asr_v2": "cohere_asr_v2"}
 #: ``mlx_audio.stt.load`` picks the architecture from ``config.json``, so a
 #: checkpoint of another one (Qwen3-ASR, say) with these file names would load
 #: and serve as "cohere" while ignoring ``transcript_mode``. Both pinned
 #: checkpoints carry this ``model_type``.
-COHERE_CONFIG = ConfigEquals("model_type", "cohere_asr_v2")
+COHERE_CONFIG = ConfigIn("model_type", tuple(COHERE_ARCHITECTURES))
+#: Opened during load only when present: ``post_load_hook`` reads
+#: ``processor_config.json`` (both pinned checkpoints ship it), and mlx-audio's
+#: ``prepare_modelopt_weights`` reads an ``hf_quant_config.json`` sidecar.
+COHERE_OPTIONAL = UsableIfPresent(("processor_config.json", "hf_quant_config.json"))
 # What must be on disk before the model loads (checked by both ``prefetch`` and
 # ``_get_model``): a Cohere config, the weights its loader reads
-# (``model*.safetensors``, every shard when sharded) and ``tokenizer.json``.
-COHERE_REQUIRED = (COHERE_CONFIG, COHERE_WEIGHTS, "tokenizer.json")
+# (``model*.safetensors``, every shard when sharded), ``tokenizer.json``, usable
+# optional files, and nothing that makes mlx-audio load it as Phonon instead.
+COHERE_REQUIRED = (COHERE_CONFIG, COHERE_WEIGHTS, "tokenizer.json", COHERE_OPTIONAL, NotPhonon())
 
 # The 14 languages Transcribe 2 was trained on (model card).
 SUPPORTED_LANGUAGES = frozenset(
@@ -156,7 +164,9 @@ class CohereBackend(DecodeGuardMixin):
         with self._model_lock:
             if self._model is None:
                 (spec,) = prefetch_specs(self._model_id)
-                self._model = load_checked(spec, backend=self.backend_name)
+                self._model = load_checked(
+                    spec, backend=self.backend_name, architectures=COHERE_ARCHITECTURES
+                )
             return self._model
 
     async def start(self) -> None:

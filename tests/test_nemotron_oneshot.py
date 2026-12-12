@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _fake_mlx_loader import CONFIGS, mlx_audio_class
 
 _RATE = 16_000
 _BYTES_PER_SECOND = _RATE * 2
@@ -387,6 +388,9 @@ class _GenerateModel(_StreamingEraModel):
         return SimpleNamespace(text="from generate")
 
 
+mlx_audio_class(_GenerateModel, "nemotron_asr")
+
+
 @pytest.fixture
 def backend_env(monkeypatch, tmp_path):
     """A NemotronBackend over a fake mlx_audio, with the one-shot helper recorded.
@@ -398,7 +402,7 @@ def backend_env(monkeypatch, tmp_path):
     """
     from _fake_mlx_loader import install
 
-    install(monkeypatch, tmp_path / "snapshot")
+    install(monkeypatch, tmp_path / "snapshot", config=CONFIGS["nemotron"])
     model = _GenerateModel()
     stt = types.ModuleType("mlx_audio.stt")
     stt.load = lambda model_path, *a, **kw: model  # type: ignore[attr-defined]
@@ -727,6 +731,9 @@ class _ModelWhoseCheckRaises(_GenerateModel):
     @property
     def buffered(self):
         raise RuntimeError("xx-secret-detail")
+
+
+mlx_audio_class(_ModelWhoseCheckRaises, "nemotron_asr")
 
 
 def test_a_check_that_raises_at_load_still_loads_and_uses_generate(backend_env, caplog):

@@ -41,6 +41,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _fake_mlx_loader import CONFIGS, mlx_audio_class
 
 # 16 kHz PCM16LE is the wire sample rate enforced by the protocol.
 _SAMPLE_RATE_HZ = 16_000
@@ -104,6 +105,8 @@ class _FakeNemotronModel:
         return _FakeAlignedResult(self.return_text)
 
 
+mlx_audio_class(_FakeNemotronModel, "nemotron_asr")
+
 # Imported lazily inside the stub to keep the module import cheap.
 import threading as _threading  # noqa: E402
 
@@ -140,7 +143,7 @@ def fake_nemotron(monkeypatch, tmp_path):
     from _fake_mlx_loader import install
 
     stt_mod = _FakeMLXAudioSTTModule()
-    stt_mod.snapshot = install(monkeypatch, tmp_path / "snapshot")
+    stt_mod.snapshot = install(monkeypatch, tmp_path / "snapshot", config=CONFIGS["nemotron"])
     pkg = types.ModuleType("mlx_audio")
     pkg.stt = stt_mod  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "mlx_audio", pkg)
