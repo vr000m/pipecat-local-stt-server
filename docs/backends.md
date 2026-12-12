@@ -66,7 +66,8 @@ utterance and decodes once at end of speech, like the other backends. The audio
 goes to mlx-audio as an in-memory array and never touches disk. mlx-audio splits
 audio longer than 35 s into windows itself, so no length cap applies; warm
 decodes of a 36 s, 120 s and 300 s clip took 0.5 s, 1.5 s and 3.8 s on the 2B
-model and 0.22 s, 0.66 s and 1.7 s on Nano (mlx-audio 0.6.10).
+model and 0.22 s, 0.66 s and 1.7 s on Nano (mlx-audio 0.6.10). The full table is
+in [Cohere decode timings](testing.md#cohere-decode-timings).
 
 - **Languages:** `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`,
   `pt`, `vi`, `zh`. A client `auto`, blank or missing `language` means detect,
@@ -80,6 +81,35 @@ model and 0.22 s, 0.66 s and 1.7 s on Nano (mlx-audio 0.6.10).
   checked on both models with synthetic speech only.
 - **Models:** the 2B and Nano repos are both pinned in `PINNED_REVISIONS`; any
   other `--model` follows the repo's `main`.
+
+#### Choosing the 2B or Nano model
+
+| | 2B (default) | Nano |
+|---|---|---|
+| Repo | `CohereLabs/cohere-transcribe-2.0` | `CohereLabs/cohere-transcribe-2.0-nano` |
+| Size | 2.15B parameters | 0.45B parameters |
+| Weights in memory | 4.04 GB | 0.87 GB |
+| Warm decode, 8.4 s clip | 0.13 s | 0.06 s |
+
+Both models take the same languages and settings, and their text differs by a
+few characters on 2 to 5 minute clips. Use the 2B by default and Nano where
+memory or latency matters more. Memory and timings by clip length are in
+[Cohere decode timings](testing.md#cohere-decode-timings).
+
+- **One model per agent.** The model is fixed when the agent starts, and a
+  session cannot choose it. To switch, reinstall with
+  `PIPECAT_STT_MODEL=CohereLabs/cohere-transcribe-2.0-nano`; that replaces the
+  agent on `pipecat.stt-server.cohere`, port 10065.
+- **Both at once** needs a second agent with its own `PIPECAT_STT_LABEL` and
+  `PIPECAT_STT_PORT`, since the canonical label and port belong to one model.
+- **Reading the running model:** `server.status` returns
+  `backend: {name, model}` (see [Operations](operations.md)), so a client can
+  show which model is loaded.
+- **Per session, a client sets only `language`.** `transcript_mode` is a server
+  setting, and there is no model or mode field in the session.
+- **No partial transcripts.** The backend decodes once at end of speech and sends
+  one `delta` followed by `completed`, so a client should not expect interim
+  text from it.
 
 ### Moonshine
 

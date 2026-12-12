@@ -8,6 +8,7 @@ quality and latency. For development setup, see [Contributing](contributing.md).
 - [Smoke tests](#smoke-tests-just-smoke)
 - [Supervised lifecycle checks](#supervised-smoke-test)
 - [Whisper vs Parakeet benchmark](#ab-benchmark-whisper-vs-parakeet)
+- [Cohere decode timings](#cohere-decode-timings)
 - [Nemotron decode timings](#nemotron-decode-timings)
 
 ## Automated checks
@@ -260,6 +261,34 @@ silently benchmarks a single ASR. The corpus is never baked into the script;
 financials, so the script refuses a `--corpus` under those roots unless
 `--allow-pii-corpus` is passed. Use a synthetic or consented-recording corpus
 and keep it outside the repo.
+
+## Cohere decode timings
+
+Warm decode time for one utterance through the Cohere backend, measured
+in-process with synthetic English clips (mlx 0.32.5, mlx-audio 0.6.10, Apple
+silicon). Each figure is one warm decode after a first decode in the same
+process, so treat it as a point-in-time check, not a regression gate. `auto` and
+`en` gave identical text on every clip. Memory is MLX's peak allocation
+(`mx.get_peak_memory()`) during the decode, not process RSS.
+
+| Clip | 2B decode | 2B peak | Nano decode | Nano peak |
+|---|---|---|---|---|
+| 2.2 s | 0.07 s | 4.05 GB | 0.03 s | 0.89 GB |
+| 8.4 s | 0.13 s | 4.09 GB | 0.06 s | 0.91 GB |
+| 36 s | 0.50 s | 4.19 GB | 0.22 s | 1.02 GB |
+| 120 s | 1.5 s | 4.23 GB | 0.66 s | 1.04 GB |
+| 300 s | 3.8 s | 4.24 GB | 1.7 s | 1.06 GB |
+
+The 2B is `CohereLabs/cohere-transcribe-2.0` and Nano is
+`CohereLabs/cohere-transcribe-2.0-nano`. The weights alone take 4.04 GB (2B) and
+0.87 GB (Nano), so a decode adds under 0.2 GB even at 300 s: memory is set by the
+model, not the utterance length.
+
+The first decode in a fresh process includes loading the weights: 42.6 s for the
+2B and 13.9 s for Nano on the 36 s clip. The 36 s clip crosses mlx-audio's 35 s
+window, and Nano's text differs from the 2B's
+by a few characters on the 120 s and 300 s clips. Re-measure after any mlx-audio
+bump; there is no committed script for this.
 
 ## Nemotron decode timings
 
