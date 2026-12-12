@@ -57,7 +57,8 @@ from ..protocol import (
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
-from ._thread_util import DecodeGuardMixin
+from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
+from ._thread_util import DecodeGuardMixin, decode_slot
 
 logger = logging.getLogger("stt_server.backends.nemotron")
 
@@ -123,6 +124,12 @@ class _NemotronStream:
     async def cancel(self) -> None:
         self._cancelled = True
         self._ended = True
+        # The decode thread references this stream until it exits, so the
+        # buffer is dropped here rather than when the stream is collected.
+        self._buf = bytearray()
+
+    def _is_cancelled(self) -> bool:
+        return self._cancelled
 
     def _decode_sync(self) -> str:
         # Decrement the backend-scope in-flight counter in a finally so the
@@ -135,24 +142,24 @@ class _NemotronStream:
             # ``events()``. The backend never invents a ``failed`` event kind —
             # the server's ``except`` arm synthesises the wire
             # ``transcript.failed`` + ``BACKEND_ERROR``.
-            pcm = bytes(self._buf)
-            if not pcm:
-                return ""
             # Effective language: forward the client value, falling back to the
             # named "auto" default when the client did not specify one.
             lang = self._language if self._language is not None else DEFAULT_NEMOTRON_LANGUAGE
-            # Hold the backend-scope threading lock for the entire decode so a
-            # second decode thread started after this stream's asyncio awaiter
-            # was cancelled still blocks until this one completes.
-            # ``_get_model()`` is acquired INSIDE the lock: a first-ever ``load``
-            # does Metal work, and loading under the lock keeps it from racing
-            # another thread's decode on the Metal device.
-            with self._thread_lock:
-                model = self._backend._get_model()  # lazy load; may raise
-                if self._cancelled:
-                    # Cancelled while waiting for the lock: nobody will read the
-                    # result, so start no decode (one-shot or generate()).
+            # The whole decode runs in the backend-scope slot, so a second
+            # decode thread started after this stream's asyncio awaiter was
+            # cancelled still blocks until this one completes, and a first-ever
+            # ``load`` (Metal work) cannot race another thread's decode. The
+            # audio is copied only inside the slot: a cancelled stream's thread
+            # leaves the queue without one (``decode_slot``).
+            with decode_slot(self._thread_lock, self._is_cancelled) as granted:
+                if not granted or not self._buf:
                     return ""
+                model = self._backend._get_model()  # lazy load; may raise
+                if self._is_cancelled():
+                    # Cancelled during the load: nobody will read the result, so
+                    # start no decode (one-shot or generate()).
+                    return ""
+                pcm = bytes(self._buf)
                 seconds = len(pcm) / _BYTES_PER_SECOND
                 # Timed after the load so a first-decode model load is excluded.
                 started = time.perf_counter()
@@ -378,23 +385,6 @@ class NemotronBackend(DecodeGuardMixin):
         # mlx-audio. Same bounded drain as ``ParakeetBackend.close()``.
         await self._drain_inflight("nemotron", logger)
         self.abort()
-
-
-# The file patterns ``mlx_audio``'s ``load()`` downloads (``mlx_audio.utils.
-# DEFAULT_ALLOW_PATTERNS``), so prefetch fetches exactly what a decode would.
-_MLX_AUDIO_ALLOW_PATTERNS = (
-    "*.json",
-    "*.safetensors",
-    "*.py",
-    "*.model",
-    "*.tiktoken",
-    "*.txt",
-    "*.jinja",
-    "*.jsonl",
-    "*.yaml",
-    "*.npz",
-    "*.pth",
-)
 
 
 def prefetch_specs(model: str | None) -> list[SnapshotSpec]:

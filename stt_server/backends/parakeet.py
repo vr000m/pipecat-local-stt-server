@@ -22,7 +22,7 @@ import shutil
 import tempfile
 import threading
 import wave
-from typing import AsyncGenerator
+from collections.abc import AsyncGenerator
 
 from ..backend import TranscriptEvent
 from ..protocol import (
@@ -32,7 +32,7 @@ from ..protocol import (
 )
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_PARAKEET_MODEL, pinned_revision
-from ._thread_util import DecodeGuardMixin
+from ._thread_util import DecodeGuardMixin, decode_slot
 
 logger = logging.getLogger("stt_server.backends.parakeet")
 
@@ -62,7 +62,7 @@ class _ParakeetStream:
         language: str | None,
         decode_lock: asyncio.Lock,
         thread_lock: threading.Lock,
-        backend: "ParakeetBackend",
+        backend: ParakeetBackend,
     ) -> None:
         # ``language`` is accepted to satisfy the structural protocol but is
         # NOT forwarded to the decoder: Parakeet TDT models are language-pinned
@@ -107,6 +107,12 @@ class _ParakeetStream:
     async def cancel(self) -> None:
         self._cancelled = True
         self._ended = True
+        # The decode thread references this stream until it exits, so the
+        # buffer is dropped here rather than when the stream is collected.
+        self._buf = bytearray()
+
+    def _is_cancelled(self) -> bool:
+        return self._cancelled
 
     def _decode_sync(self) -> str:
         # Decrement the backend-scope in-flight counter in a finally so the
@@ -119,35 +125,38 @@ class _ParakeetStream:
             # ``events()``. The backend never invents a ``failed`` event kind —
             # the server's ``except`` arm synthesises the wire
             # ``transcript.failed`` + ``BACKEND_ERROR``.
-            pcm = bytes(self._buf)
-            if not pcm:
-                return ""
-            # ``parakeet_mlx``'s ``transcribe()`` takes a file *path* (it runs
-            # ``load_audio`` internally) — unlike ``mlx_whisper.transcribe`` it
-            # does NOT accept a raw audio array. Materialise the buffered
-            # PCM16LE audio as a temp WAV and hand transcribe() the path. The
-            # wire protocol pins channels / sample width / rate upstream, so
-            # the WAV header is fully determined by the protocol constants.
-            # The WAV holds raw utterance audio (PII); it is written inside the
-            # backend's private 0o700 temp dir, never the world-listable system
-            # temp dir — see ``ParakeetBackend.__init__``.
-            fd, wav_path = tempfile.mkstemp(suffix=".wav", dir=self._backend._tmpdir)
-            os.close(fd)
-            try:
-                with wave.open(wav_path, "wb") as wav:
-                    wav.setnchannels(AUDIO_CHANNELS)
-                    wav.setsampwidth(AUDIO_SAMPLE_WIDTH_BYTES)
-                    wav.setframerate(AUDIO_SAMPLE_RATE_HZ)
-                    wav.writeframes(pcm)
-                # Hold the backend-scope threading lock for the entire decode
-                # so a second decode thread started after this stream's
-                # asyncio awaiter was cancelled still blocks until this one
-                # completes. ``_get_model()`` is acquired INSIDE the lock: a
-                # first-ever ``from_pretrained`` does Metal work, and loading
-                # under the lock keeps it from racing another thread's
-                # ``transcribe()`` on the Metal device.
-                with self._thread_lock:
-                    model = self._backend._get_model()  # lazy load; may raise
+            # The whole decode runs in the backend-scope slot, so a second
+            # decode thread started after this stream's asyncio awaiter was
+            # cancelled still blocks until this one completes, and a first-ever
+            # ``from_pretrained`` (Metal work) cannot race another thread's
+            # ``transcribe()``. The audio is copied and written only inside the
+            # slot: a cancelled stream's thread leaves the queue without
+            # touching it (``decode_slot``).
+            with decode_slot(self._thread_lock, self._is_cancelled) as granted:
+                if not granted or not self._buf:
+                    return ""
+                model = self._backend._get_model()  # lazy load; may raise
+                if self._is_cancelled():
+                    return ""
+                # ``parakeet_mlx``'s ``transcribe()`` takes a file *path* (it runs
+                # ``load_audio`` internally) — unlike ``mlx_whisper.transcribe`` it
+                # does NOT accept a raw audio array. Materialise the buffered
+                # PCM16LE audio as a temp WAV and hand transcribe() the path. The
+                # wire protocol pins channels / sample width / rate upstream, so
+                # the WAV header is fully determined by the protocol constants.
+                # The WAV holds raw utterance audio (PII); it is written inside the
+                # backend's private 0o700 temp dir, never the world-listable system
+                # temp dir — see ``ParakeetBackend.__init__``.
+                fd, wav_path = tempfile.mkstemp(suffix=".wav", dir=self._backend._tmpdir)
+                os.close(fd)
+                try:
+                    with wave.open(wav_path, "wb") as wav:
+                        wav.setnchannels(AUDIO_CHANNELS)
+                        wav.setsampwidth(AUDIO_SAMPLE_WIDTH_BYTES)
+                        wav.setframerate(AUDIO_SAMPLE_RATE_HZ)
+                        wav.writeframes(bytes(self._buf))
+                    if self._is_cancelled():
+                        return ""
                     # ``chunk_duration`` hands parakeet-mlx its
                     # chunk-and-concatenate path (cross-chunk token merge) so a
                     # 24-300 s utterance is chunked, never truncated.
@@ -156,9 +165,9 @@ class _ParakeetStream:
                         chunk_duration=_CHUNK_DURATION_S,
                         overlap_duration=_OVERLAP_DURATION_S,
                     )
-            finally:
-                with contextlib.suppress(OSError):
-                    os.unlink(wav_path)
+                finally:
+                    with contextlib.suppress(OSError):
+                        os.unlink(wav_path)
             text = getattr(result, "text", "") or ""
             return text.strip()
         finally:
@@ -220,7 +229,18 @@ class ParakeetBackend(DecodeGuardMixin):
                 # Fetch-and-load only (not the decode): a bare network error
                 # here is a model download failure.
                 with download_phase():
-                    self._model = from_pretrained(self._model_path())
+                    model = from_pretrained(self._model_path())
+                # Materialise the weights here, on the loading thread.
+                # ``from_pretrained`` leaves some arrays lazy, bound to the
+                # loading thread's MLX stream. Supervised startup loads the
+                # model in the warm-up decode, and every later decode runs on a
+                # new thread, which then fails with "There is no Stream(...) in
+                # current thread". Evaluating them here binds nothing to a
+                # thread-local stream.
+                import mlx.core as mx  # type: ignore
+
+                mx.eval(model.parameters())
+                self._model = model
             return self._model
 
     def _model_path(self) -> str:
@@ -258,7 +278,7 @@ class ParakeetBackend(DecodeGuardMixin):
                 f"({missing}) — run: uv sync --extra parakeet --inexact"
             ) from exc
 
-    async def open_stream(self, *, language: str | None = None) -> "_ParakeetStream":
+    async def open_stream(self, *, language: str | None = None) -> _ParakeetStream:
         return _ParakeetStream(language, self._decode_lock, self._thread_lock, self)
 
     def abort(self) -> None:

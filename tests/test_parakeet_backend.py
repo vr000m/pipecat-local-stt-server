@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import threading
 import types
 import wave
 from typing import Any
@@ -80,6 +81,9 @@ class _FakeParakeetModel:
         # used to exercise cancel-mid-decode and decode serialisation.
         self._gate: "threading_Event | None" = None
 
+    def parameters(self) -> dict:
+        return {"weights": "fake-parameters"}
+
     def transcribe(self, path: Any, *args: Any, **kwargs: Any) -> _FakeAlignedResult:
         # The real ``parakeet_mlx`` ``transcribe()`` takes a file *path*. The
         # backend writes the buffered PCM to a temp WAV and passes the path;
@@ -117,8 +121,12 @@ class _FakeParakeetMLXModule(types.ModuleType):
         self.model = _FakeParakeetModel()
         self.from_pretrained_calls: list[str] = []
         self.raise_on_from_pretrained: BaseException | None = None
+        # Ordered record of load-time calls: ("from_pretrained", thread id) and
+        # ("eval", thread id, arg), the latter from the fake ``mlx.core.eval``.
+        self.load_log: list[tuple] = []
 
     def from_pretrained(self, model_id: str, *args: Any, **kwargs: Any) -> _FakeParakeetModel:
+        self.load_log.append(("from_pretrained", threading.get_ident()))
         self.from_pretrained_calls.append(model_id)
         if self.raise_on_from_pretrained is not None:
             raise self.raise_on_from_pretrained
@@ -134,6 +142,14 @@ def fake_parakeet(monkeypatch):
     """
     fake = _FakeParakeetMLXModule()
     monkeypatch.setitem(sys.modules, "parakeet_mlx", fake)
+    # The backend evaluates the loaded weights with ``mlx.core.eval``; CI has no
+    # mlx, so stub it and record the call.
+    mlx_pkg = types.ModuleType("mlx")
+    mlx_core = types.ModuleType("mlx.core")
+    mlx_core.eval = lambda arg: fake.load_log.append(("eval", threading.get_ident(), arg))
+    mlx_pkg.core = mlx_core
+    monkeypatch.setitem(sys.modules, "mlx", mlx_pkg)
+    monkeypatch.setitem(sys.modules, "mlx.core", mlx_core)
     monkeypatch.delitem(sys.modules, "stt_server.backends.parakeet", raising=False)
     return fake
 
@@ -242,6 +258,30 @@ async def test_model_loads_on_first_decode(parakeet_mod, fake_parakeet):
     await backend.start()
     await _drive(backend)
     assert fake_parakeet.from_pretrained_calls == ["fake-parakeet"]
+
+
+async def test_weights_are_evaluated_on_the_loading_thread(parakeet_mod, fake_parakeet):
+    """Regression: parakeet-mlx leaves weights lazy, bound to the loading
+    thread's MLX stream. The model is loaded in the supervised warm-up decode and
+    every later decode runs on a new thread, which then failed with "There is no
+    Stream(...) in current thread". The backend must evaluate the parameters right
+    after ``from_pretrained``, on the same thread, and before any transcribe()."""
+    backend = parakeet_mod.ParakeetBackend(model="fake-parakeet")
+    await backend.start()
+    await _drive(backend)
+    kinds = [entry[0] for entry in fake_parakeet.load_log]
+    assert kinds == ["from_pretrained", "eval"]
+    (_, load_thread), (_, eval_thread, evaluated) = fake_parakeet.load_log
+    assert eval_thread == load_thread
+    assert evaluated == {"weights": "fake-parameters"}
+
+
+async def test_weights_are_evaluated_once_across_decodes(parakeet_mod, fake_parakeet):
+    backend = parakeet_mod.ParakeetBackend(model="fake-parakeet")
+    await backend.start()
+    await _drive(backend)
+    await _drive(backend)
+    assert [entry[0] for entry in fake_parakeet.load_log] == ["from_pretrained", "eval"]
 
 
 # ---------------------------------------------------------------------------

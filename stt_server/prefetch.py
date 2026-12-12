@@ -1,6 +1,6 @@
 """``python -m stt_server prefetch`` — fetch a backend's weights without serving.
 
-The ``mlx``, ``parakeet``, ``nemotron`` and ``moonshine`` backends download their checkpoint
+The ``mlx``, ``parakeet``, ``nemotron``, ``cohere`` and ``moonshine`` backends download their checkpoint
 on the first decode, so a fresh server answers its first request only after a
 silent multi-GB download. ``prefetch`` does that download up front, with
 optional JSON-lines progress for a supervising app, and ``--check`` answers
@@ -55,6 +55,7 @@ from .errors import ConfigError, is_config_error
 # import it from there); re-exported here for existing callers.
 from .snapshot import (
     PREFETCH_REPO_ATTR,
+    SafetensorsWeights,
     SnapshotSpec,
     check_plain_filenames,
     download_phase,
@@ -225,20 +226,43 @@ def _snapshot_size(path: str | Path) -> int:
     return total
 
 
+_RequiredEntry = str | tuple[str, ...] | SafetensorsWeights
+
+
 def _alternatives(entry: str | tuple[str, ...]) -> tuple[str, ...]:
     """A ``required`` entry as its globs: a string is one glob, taken literally."""
     return (entry,) if isinstance(entry, str) else tuple(entry)
 
 
-def _describe(entry: str | tuple[str, ...]) -> str:
+def _describe(entry: _RequiredEntry) -> str:
+    if isinstance(entry, SafetensorsWeights):
+        return f"{entry.name} (or every shard {entry.index} names)"
     return " or ".join(_alternatives(entry))
 
 
-def _complete(path: str | Path, required: tuple[str | tuple[str, ...], ...]) -> bool:
-    """Every ``required`` entry matches a file; a tuple entry needs any one of its globs."""
-    names = [str(p.relative_to(path)) for p in Path(path).rglob("*") if p.is_file()]
+def _shards_complete(root: Path, names: set[str], entry: SafetensorsWeights) -> bool:
+    if entry.index not in names:
+        return entry.name in names
+    try:
+        weight_map = json.loads((root / entry.index).read_text())["weight_map"]
+        shards = set(weight_map.values())
+        # The names come from a downloaded file and are compared as paths: a
+        # traversal or glob could match a file the loader never opens.
+        check_plain_filenames(tuple(shards), source=f"{entry.index}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False  # an unreadable index is an incomplete snapshot
+    return bool(shards) and shards <= names
+
+
+def _complete(path: str | Path, required: tuple[_RequiredEntry, ...]) -> bool:
+    """Every ``required`` entry is met: a glob matches a file, a tuple entry needs
+    any one of its globs, and a ``SafetensorsWeights`` entry needs all its shards."""
+    root = Path(path)
+    names = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
     return all(
-        any(fnmatch.fnmatch(n, alt) for n in names for alt in _alternatives(entry))
+        _shards_complete(root, set(names), entry)
+        if isinstance(entry, SafetensorsWeights)
+        else any(fnmatch.fnmatch(n, alt) for n in names for alt in _alternatives(entry))
         for entry in required
     )
 

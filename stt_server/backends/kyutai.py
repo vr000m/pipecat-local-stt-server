@@ -34,7 +34,7 @@ from pathlib import Path
 from ..backend import TranscriptEvent
 from ..snapshot import SnapshotSpec, check_plain_filenames, download_phase, mark_model_invalid
 from . import DEFAULT_KYUTAI_MODEL, pinned_revision
-from ._thread_util import DecodeGuardMixin
+from ._thread_util import DecodeGuardMixin, decode_slot
 
 logger = logging.getLogger("stt_server.backends.kyutai")
 
@@ -111,17 +111,18 @@ class _KyutaiStream:
         # Stops an in-flight decode at the next frame so it releases
         # ``_thread_lock`` for the next client instead of running to the end.
         self._cancel_event.set()
+        # The decode thread references this stream until it exits, so the
+        # buffer is dropped here rather than when the stream is collected.
+        self._buf = bytearray()
 
     def _decode_sync(self) -> str:
         try:
-            pcm = bytes(self._buf)
-            if not pcm:
-                return ""
-            with self._thread_lock:
-                # A stream cancelled while queued behind another decode never starts.
-                if self._cancel_event.is_set():
+            # A stream cancelled while queued behind another decode never starts,
+            # and its thread leaves the queue without copying the audio.
+            with decode_slot(self._thread_lock, self._cancel_event.is_set) as granted:
+                if not granted or not self._buf:
                     return ""
-                return self._backend._transcribe(pcm, cancel=self._cancel_event)
+                return self._backend._transcribe(bytes(self._buf), cancel=self._cancel_event)
         finally:
             self._backend._mark_inflight_end()
 

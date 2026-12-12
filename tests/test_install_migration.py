@@ -45,6 +45,7 @@ import pytest
 # expected value to the literal here would let a backend rename pass both the
 # script and this regression against a stale id. nemotron.py imports mlx_audio
 # only lazily, so this top-level import does not pull the optional package.
+from stt_server.backends import DEFAULT_COHERE_MODEL as COHERE_MODEL
 from stt_server.backends.nemotron import DEFAULT_NEMOTRON_MODEL as NEMOTRON_MODEL
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -467,6 +468,60 @@ def test_nemotron_backend_install_uses_nemotron_default_model(tmp_path: Path):
     )
 
 
+def test_cohere_backend_install_uses_cohere_default_model(tmp_path: Path):
+    """The installer's hardcoded cohere default must agree with DEFAULT_COHERE_MODEL."""
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    r = _run_install(tmp_path, stub_dir, env_overrides={"PIPECAT_STT_BACKEND": "cohere"})
+    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    args = _rendered(tmp_path / "home")["ProgramArguments"]
+    assert _flag(args, "--model") == COHERE_MODEL
+
+
+# The installer forwards PIPECAT_STT_COHERE_TRANSCRIPT_MODE into the plist for the
+# cohere backend only, because launchd gives the agent no other environment.
+# Invariant: plist EnvironmentVariables carries it iff backend=cohere and the value
+# is non-blank; an invalid value fails the install before any plist is written.
+# State space: backend {cohere, mlx} x value {unset, blank, verbatim, padded, invalid}.
+_MODE_VAR = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
+
+
+@pytest.mark.parametrize(
+    ("backend", "value", "expected"),
+    [
+        ("cohere", None, None),
+        ("cohere", "", None),
+        ("cohere", "verbatim", "verbatim"),
+        ("cohere", " Clean ", "clean"),
+        ("mlx", "verbatim", None),
+        ("mlx", "verbose", None),
+    ],
+)
+def test_installer_forwards_cohere_transcript_mode(
+    tmp_path: Path, backend: str, value: str | None, expected: str | None
+):
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    env = {"PIPECAT_STT_BACKEND": backend}
+    if value is not None:
+        env[_MODE_VAR] = value
+    r = _run_install(tmp_path, stub_dir, env_overrides=env)
+    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    got = _rendered(tmp_path / "home")["EnvironmentVariables"].get(_MODE_VAR)
+    assert got == expected
+
+
+def test_installer_refuses_invalid_cohere_transcript_mode(tmp_path: Path):
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    r = _run_install(
+        tmp_path,
+        stub_dir,
+        env_overrides={"PIPECAT_STT_BACKEND": "cohere", _MODE_VAR: "verbose"},
+    )
+    assert r.returncode != 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    assert _MODE_VAR in r.stderr
+    assert not (_agents(tmp_path / "home") / f"{NEW_LABEL}.plist").exists()
+    assert not any("bootstrap" in ln for ln in _argv_lines(argv_log))
+
+
 # ---------------------------------------------------------------------------
 # (7) Socket-path validation runs BEFORE any filesystem mutation. A custom
 #     PIPECAT_STT_SOCKET the server would reject (outside $HOME, or with a
@@ -556,6 +611,7 @@ CANONICAL_PORTS = {
     "mlx": 9565,
     "parakeet": 9765,
     "nemotron": 9865,
+    "cohere": 10065,
     "kyutai": 9665,
     "moonshine": 9965,
 }

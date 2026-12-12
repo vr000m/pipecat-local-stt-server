@@ -2049,6 +2049,121 @@ def test_smoke_supervised_server_stderr_never_blocks(monkeypatch, tmp_path, star
         assert "LAST-STDERR-LINE" in detail
 
 
+# S9 sends its stop only once the child has announced warm-up, on both the
+# delayed and the undelayed path, and passes only for a child that handled the
+# stop (rc 0) without becoming ready. Regression: the undelayed path stopped the
+# child 0.4 s after spawning it, so a child SIGTERM killed during interpreter
+# start-up (rc -15, no events, no socket) passed. State space: path {delayed,
+# undelayed} x what the child does -> PASS only for "handles the stop".
+_S9_CHILD = r"""
+import json, os, signal, sys, time
+mode, marker = sys.argv[1], sys.argv[2]
+time.sleep(1.5)  # interpreter start-up and imports: longer than the old fixed pause
+if mode == "dies before warm-up":
+    os.kill(os.getpid(), signal.SIGTERM)
+if mode not in ("no handler", "exits before the stop"):
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+print(marker, file=sys.stderr, flush=True)
+if mode == "exits before the stop":
+    sys.exit(3)
+if mode == "ready before the stop":
+    print(json.dumps({"event": "ready"}), flush=True)
+time.sleep(30)
+"""
+
+# The stop and the child's own exit race in "exits before the stop", so either
+# exit status (or the pre-stop check) is evidence there.
+_S9_OUTCOMES = {
+    "handles the stop": (True, ("rc=0",)),
+    "dies before warm-up": (False, ("never reached warm-up",)),
+    "exits before the stop": (False, ("rc=3", "rc=-15")),
+    "no handler": (False, ("rc=-15",)),
+    "ready before the stop": (False, ("warm-up finished before the stop landed",)),
+}
+
+
+def _load_supervised(monkeypatch, tmp_path):
+    import wave
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    wav = tmp_path / "s.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\0\0" * 160)
+    argv = ["smoke_supervised.py", "--backend", "echo", "--wav", str(wav)]
+    monkeypatch.setattr(sys, "argv", argv)
+    spec = importlib.util.spec_from_file_location(
+        "smoke_supervised_under_test", REPO_ROOT / "scripts" / "smoke_supervised.py"
+    )
+    sup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sup)
+    return sup
+
+
+@pytest.mark.parametrize("mode", list(_S9_OUTCOMES))
+@pytest.mark.parametrize("delayed", [True, False])
+def test_smoke_supervised_s9_stops_only_a_child_in_warm_up(monkeypatch, tmp_path, delayed, mode):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    script = tmp_path / "child.py"
+    script.write_text(_S9_CHILD)
+    argv = [sys.executable, str(script), mode, sup.WARMUP_MARKER]
+    monkeypatch.setattr(sup, "WARMUP_S", 0.1 if delayed else 5.0)
+    monkeypatch.setattr(sup, "slow_warmup_cmd", lambda _d: argv)
+    monkeypatch.setattr(sup, "spawn", lambda extra=(): sup.server_popen(argv))
+    sup.s_stop_during_warmup("sigterm")
+    name, ok, detail = sup.RESULTS[-1]
+    assert name.startswith("S9-sigterm") and ("(delayed warm-up)" in name) is delayed
+    passes, evidence = _S9_OUTCOMES[mode]
+    assert ok is passes, detail
+    assert any(e in detail for e in evidence), detail
+
+
+@pytest.mark.parametrize("delay", [0, 3.0])
+def test_smoke_supervised_every_s9_run_announces_warm_up(monkeypatch, tmp_path, delay):
+    """Both paths run the wrapper, which announces warm-up before the real one."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    argv = sup.slow_warmup_cmd(delay)
+    assert argv[1] == "-c" and sup.WARMUP_MARKER in argv[2] and argv[3] == str(delay)
+    assert argv[4:] == sup.cmd()[3:]
+
+
+def test_smoke_supervised_s9_fails_when_the_child_never_reaches_warmup(monkeypatch, tmp_path):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    monkeypatch.setattr(sup, "WARMUP_S", 0.1)
+    monkeypatch.setattr(sup, "WARMUP_MARKER_TIMEOUT_S", 1)
+    monkeypatch.setattr(
+        sup, "slow_warmup_cmd", lambda _d: [sys.executable, "-c", "import time; time.sleep(30)"]
+    )
+    sup.s_stop_during_warmup("sigterm")
+    _name, ok, detail = sup.RESULTS[-1]
+    assert not ok and "never reached warm-up" in detail
+
+
+# err_tail is polled while the child is still writing its stderr into the same
+# temp file (one open file description, one offset). Invariant: polling never
+# moves the child's write position, so every byte the child wrote survives.
+def test_smoke_supervised_err_tail_never_overwrites_the_childs_log(monkeypatch, tmp_path):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    lines = 20_000
+    writer = (
+        "import sys\n"
+        f"for i in range({lines}):\n"
+        "    sys.stderr.write(f'line{i:06d}\\n'); sys.stderr.flush()\n"
+    )
+    p = sup.server_popen([sys.executable, "-c", writer])
+    try:
+        while p.poll() is None:
+            sup.err_tail(p, 100_000)
+    finally:
+        p.wait()
+    expected = "".join(f"line{i:06d}\n" for i in range(lines))
+    assert sup.err_tail(p, len(expected) + 1) == expected
+
+
 # A step interrupted while its group could not be shown stopped: what the
 # KeyboardInterrupt carries -> the interrupted row names the GroupNotStopped
 # too, and the later steps are SKIPPED either way.

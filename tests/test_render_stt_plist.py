@@ -35,6 +35,7 @@ import pytest
 # re-hardcoding the literal: a model-id rename in the backend must fail this
 # renderer regression instead of passing against a stale copy. nemotron.py
 # imports mlx_audio only lazily, so this does not pull the optional package.
+from stt_server.backends import DEFAULT_COHERE_MODEL as _DEFAULT_COHERE_MODEL
 from stt_server.backends.nemotron import DEFAULT_NEMOTRON_MODEL as _DEFAULT_NEMOTRON_MODEL
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -268,7 +269,7 @@ def test_explicit_legacy_label_renders_legacy_label_and_log_paths(tmp_path: Path
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("backend", ["echo", "mlx", "parakeet", "nemotron", "moonshine"])
+@pytest.mark.parametrize("backend", ["echo", "mlx", "parakeet", "nemotron", "cohere", "moonshine"])
 def test_backend_allowlist_accepts_supported_backends(tmp_path: Path, backend: str):
     """``_BACKEND_RE`` must accept ``echo``, ``mlx``, ``parakeet``, and the new
     ``nemotron``."""
@@ -279,6 +280,8 @@ def test_backend_allowlist_accepts_supported_backends(tmp_path: Path, backend: s
         overrides["MODEL"] = _DEFAULT_PARAKEET_MODEL
     elif backend == "nemotron":
         overrides["MODEL"] = _DEFAULT_NEMOTRON_MODEL
+    elif backend == "cohere":
+        overrides["MODEL"] = _DEFAULT_COHERE_MODEL
     elif backend == "moonshine":
         overrides["MODEL"] = "medium-streaming@en"
     r = _run_render(overrides, dst)
@@ -307,6 +310,7 @@ def test_backend_allowlist_rejects_bogus_backend(tmp_path: Path):
         ("mlx", "mlx-community/whisper-large-v3-turbo"),
         ("parakeet", _DEFAULT_PARAKEET_MODEL),
         ("nemotron", _DEFAULT_NEMOTRON_MODEL),
+        ("cohere", _DEFAULT_COHERE_MODEL),
         ("moonshine", "medium-streaming@en"),
         ("moonshine", "medium-streaming@en,ja"),
     ],
@@ -655,3 +659,86 @@ def test_token_helpers_live_in_auth_not_env():
 
     assert callable(auth.read_token_file) and callable(auth.check_token_chars)
     assert not hasattr(env, "read_token_file") and not hasattr(env, "check_token_chars")
+
+
+# ---------------------------------------------------------------------------
+# Cohere transcript mode: installer env -> plist EnvironmentVariables -> server
+# ---------------------------------------------------------------------------
+
+_MODE_VAR = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
+
+# Invariant: the plist carries PIPECAT_STT_COHERE_TRANSCRIPT_MODE iff the backend
+# is cohere and the env value is non-blank; the value written is the one
+# CohereBackend resolves (stripped, lower-cased) and only "clean"/"verbatim" are
+# accepted, so an invalid value fails the render with no plist (fail closed).
+# State space: backend {cohere, other} x value {unset, blank, clean, verbatim,
+# mixed case/padded, invalid}.
+_VALID_MODES = [
+    ("clean", "clean"),
+    ("verbatim", "verbatim"),
+    (" Verbatim ", "verbatim"),
+    ("CLEAN", "clean"),
+]
+_BLANK_MODES = [None, "", "   "]
+_INVALID_MODES = ["verbose", "verbatim;x", "clean verbatim", "1"]
+
+
+@pytest.mark.parametrize(("raw", "written"), _VALID_MODES)
+def test_cohere_transcript_mode_reaches_the_plist(tmp_path: Path, raw: str, written: str):
+    dst = tmp_path / "cohere.plist"
+    r = _run_render({"BACKEND": "cohere", "MODEL": _DEFAULT_COHERE_MODEL, _MODE_VAR: raw}, dst)
+    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    env = plistlib.loads(dst.read_bytes())["EnvironmentVariables"]
+    assert env[_MODE_VAR] == written
+    assert set(env) == {"PATH", "HOME", _MODE_VAR}
+
+
+@pytest.mark.parametrize("raw", _BLANK_MODES)
+def test_cohere_blank_transcript_mode_is_not_written(tmp_path: Path, raw: str | None):
+    dst = tmp_path / "cohere.plist"
+    r = _run_render({"BACKEND": "cohere", "MODEL": _DEFAULT_COHERE_MODEL, _MODE_VAR: raw}, dst)
+    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    assert set(plistlib.loads(dst.read_bytes())["EnvironmentVariables"]) == {"PATH", "HOME"}
+
+
+@pytest.mark.parametrize("raw", _INVALID_MODES)
+def test_cohere_invalid_transcript_mode_fails_closed(tmp_path: Path, raw: str):
+    dst = tmp_path / "cohere.plist"
+    r = _run_render({"BACKEND": "cohere", "MODEL": _DEFAULT_COHERE_MODEL, _MODE_VAR: raw}, dst)
+    assert r.returncode == 2, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    assert _MODE_VAR in r.stderr
+    assert not dst.exists(), "a rejected mode must not write a plist"
+
+
+@pytest.mark.parametrize("raw", ["verbatim", "verbose", ""])
+@pytest.mark.parametrize("backend", ["mlx", "parakeet", "nemotron", "moonshine", "echo"])
+def test_cohere_transcript_mode_is_ignored_for_other_backends(
+    tmp_path: Path, backend: str, raw: str
+):
+    models = {
+        "parakeet": _DEFAULT_PARAKEET_MODEL,
+        "nemotron": _DEFAULT_NEMOTRON_MODEL,
+        "moonshine": "medium-streaming@en",
+    }
+    overrides = {"BACKEND": backend, _MODE_VAR: raw}
+    if backend in models:
+        overrides["MODEL"] = models[backend]
+    dst = tmp_path / f"{backend}.plist"
+    r = _run_render(overrides, dst)
+    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    assert set(plistlib.loads(dst.read_bytes())["EnvironmentVariables"]) == {"PATH", "HOME"}
+
+
+@pytest.mark.parametrize("raw", ["clean", "verbatim", " Verbatim "])
+def test_rendered_transcript_mode_is_what_the_backend_resolves(
+    tmp_path: Path, monkeypatch, raw: str
+):
+    """Round trip: the value launchd would hand the server is the mode the backend uses."""
+    from stt_server.backends.cohere import CohereBackend
+
+    dst = tmp_path / "cohere.plist"
+    r = _run_render({"BACKEND": "cohere", "MODEL": _DEFAULT_COHERE_MODEL, _MODE_VAR: raw}, dst)
+    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    env = plistlib.loads(dst.read_bytes())["EnvironmentVariables"]
+    monkeypatch.setenv(_MODE_VAR, env[_MODE_VAR])
+    assert CohereBackend()._transcript_mode == raw.strip().lower()

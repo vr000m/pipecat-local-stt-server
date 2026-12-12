@@ -9,7 +9,8 @@ the [README](../README.md). Choose a model in [Backends and models](backends.md)
 - [Choose an endpoint](#per-backend-port-convention)
 - [Check server health](#checking-server-health)
 - [Transport security](security.md)
-- [Testing and benchmarks](testing.md)
+- [Testing](testing.md)
+- [Benchmarks](benchmarks.md)
 
 ## Installing agents
 
@@ -30,7 +31,7 @@ see [Kyutai](#kyutai-agent-and-its-own-venv). Set
 A bare `uv sync` or `uv run` can remove extras, so use `uv run --no-sync`
 for commands in an existing environment.
 
-Replace `parakeet` with `whisper`, `nemotron`, `kyutai`, or `moonshine` to
+Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, or `moonshine` to
 install another backend. The [port table](#per-backend-port-convention) lists
 their endpoints. Each install starts that agent.
 
@@ -50,9 +51,13 @@ The `just` recipes carry the canonical labels for you.
 Configure the installer with `PIPECAT_STT_LABEL`, `PIPECAT_STT_BACKEND`,
 `PIPECAT_STT_HOST`, `PIPECAT_STT_PORT`, and `PIPECAT_STT_SOCKET`.
 Legacy `KODA_STT_*` aliases remain supported where they exist; `HOST`, `PORT`,
-and `AUTH_TOKEN_FILE` have no `KODA_` alias. Uninstall reads the socket path
-from the installed plist, not the environment, and waits for the old job to
-unload before cleanup. See [Socket agents](#socket-agents-opt-in).
+and `AUTH_TOKEN_FILE` have no `KODA_` alias. For the `cohere` backend the
+installer also forwards `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` (`clean` or
+`verbatim`) into the plist's environment; it is ignored for other backends, and
+`just stt-install cohere` also checks that the installed mlx-audio meets the
+backend's minimum version before it skips the dependency sync. Uninstall reads
+the socket path from the installed plist, not the environment, and waits for the
+old job to unload before cleanup. See [Socket agents](#socket-agents-opt-in).
 
 ## Everyday commands
 
@@ -86,6 +91,7 @@ by choosing its endpoint.
 | nemotron | `pipecat.stt-server.nemotron` | 9865 |
 | kyutai | `pipecat.stt-server.kyutai` | 9665 |
 | moonshine | `pipecat.stt-server.moonshine` | 9965 |
+| cohere | `pipecat.stt-server.cohere` | 10065 |
 
 Agents bind loopback TCP (`127.0.0.1:<port>`) by default. A Unix socket is
 opt-in: set `PIPECAT_STT_SOCKET` when running `just stt-install` (see
@@ -281,7 +287,7 @@ for ownership, cleanup, and mixed-version upgrade rules.
 
 ### A/B benchmark — Whisper vs Parakeet
 
-See [A/B benchmarks](testing.md#ab-benchmark-whisper-vs-parakeet).
+See the [Whisper–Parakeet benchmark](benchmarks.md#ab-benchmark-whisper-vs-parakeet).
 
 ## Smoke tests (`just smoke`)
 
@@ -326,6 +332,6 @@ the whole process and also turns on the `websockets` library's DEBUG output,
 which can include audio, transcripts and auth headers: use it only on a
 trusted local run and do not keep those logs.
 
-Peak RSS (`server.status`) for Nemotron is about 2.2 GB when decoding through
-`generate()` and grows with utterance length on the one-shot path, to about
-2.8 GB at 30 s and 3.0 GB at 60 s.
+Use peak RSS from `server.status` to track process memory. See the
+[Nemotron measurements](benchmarks.md#nemotron-decode-timings) for the
+observed difference between the two paths.

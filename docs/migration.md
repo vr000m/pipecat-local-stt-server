@@ -7,6 +7,7 @@ reusing their settings.
 - [0.1.x to 0.2.0: renamed paths and labels](#upgrading-from-01x-to-020)
 - [0.4.x to 0.5.0: loopback TCP agents](#upgrading-from-04x-to-050)
 - [0.6.0: optional Moonshine backend](#upgrading-to-060)
+- [0.7.0: optional Cohere backend and a Parakeet fix](#upgrading-to-070)
 
 ## Upgrading from 0.1.x to 0.2.0
 
@@ -143,3 +144,19 @@ peer-uid check; the socket keeps it.
 ## Upgrading to 0.6.0
 
 0.6.0 adds an optional `moonshine` backend on port 9965. Existing installs need no change.
+
+---
+
+## Upgrading to 0.7.0
+
+0.7.0 adds an optional `cohere` backend on port 10065 (LaunchAgent label
+`pipecat.stt-server.cohere`). Existing installs need no change. To try it, run
+`uv sync --extra cohere --inexact` and install the agent; the extra needs
+`mlx-audio` 0.6.10 or later and conflicts with `kyutai`, like the other
+mlx-audio extras. The model is chosen when the agent starts, so use
+`PIPECAT_STT_MODEL=CohereLabs/cohere-transcribe-2.0-nano` with the installer to
+run the smaller model.
+
+If you run Parakeet through `serve --supervised`, as a menu bar app does,
+upgrade: every decode failed there with `There is no Stream(cpu, 1) in current
+thread`. LaunchAgents started without `--supervised` were not affected.

@@ -260,7 +260,7 @@ def _preflight_listener(args: argparse.Namespace) -> None:
 
 async def _warm(backend) -> None:
     """Decode 1 s of silence so the first real commit doesn't pay for a lazy
-    model load (``mlx``/``parakeet``/``nemotron`` load on first decode)."""
+    model load (``mlx``/``parakeet``/``nemotron``/``cohere`` load on first decode)."""
     stream = await backend.open_stream(language=None)
     await stream.feed(b"\x00\x00" * 16000)
     await stream.end()

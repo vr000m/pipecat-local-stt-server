@@ -10,6 +10,9 @@ conflicts = [[
 ], [
     { package = "pipecat-local-stt-server", extra = "kyutai" },
     { package = "pipecat-local-stt-server", extra = "nemotron" },
+], [
+    { package = "pipecat-local-stt-server", extra = "cohere" },
+    { package = "pipecat-local-stt-server", extra = "kyutai" },
 ]]
 
 [[package]]
@@ -137,7 +140,7 @@ name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
+    { name = "pycparser", marker = "implementation_name != 'PyPy' or (extra == 'extra-24-pipecat-local-stt-server-cohere' and extra == 'extra-24-pipecat-local-stt-server-kyutai') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/9e/ef/008a1939e372c06329a3fce4279c02f328488f3526744906eeec3da7ad5f/cffi-2.1.1.tar.gz", hash = "sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be", size = 530807, upload-time = "2026-08-03T21:21:18.939Z" }
 wheels = [
@@ -1149,7 +1152,7 @@ dependencies = [
     { name = "sentencepiece", version = "0.2.3", source = { registry = "https://pypi.org/simple" } },
     { name = "sounddevice", version = "0.5.6", source = { registry = "https://pypi.org/simple" } },
     { name = "tqdm" },
-    { name = "transformers", extra = ["chat-template"], marker = "(extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra != 'extra-24-pipecat-local-stt-server-mlx' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra != 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra != 'extra-24-pipecat-local-stt-server-nemotron' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
+    { name = "transformers", extra = ["chat-template"], marker = "extra == 'extra-24-pipecat-local-stt-server-cohere' or extra == 'extra-24-pipecat-local-stt-server-nemotron' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
     { name = "urllib3" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/16/da/7032b0014509378c759f2c8f12822a209f96054d3891e1a84a10f06774c4/mlx_audio-0.6.10.tar.gz", hash = "sha256:49850392edab63a6feb28521d25845f472167c68cebdb38d62e3df93a24863e5", size = 2389828, upload-time = "2026-12-07T16:18:55.175Z" }
@@ -1205,11 +1208,11 @@ dependencies = [
     { name = "filelock" },
     { name = "google-crc32c" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-kyutai'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-mlx' or extra == 'extra-24-pipecat-local-stt-server-nemotron' or extra == 'extra-24-pipecat-local-stt-server-parakeet' or extra != 'extra-24-pipecat-local-stt-server-kyutai'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-cohere' or extra != 'extra-24-pipecat-local-stt-server-kyutai' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
     { name = "platformdirs" },
     { name = "requests" },
     { name = "sounddevice", version = "0.5.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-kyutai'" },
-    { name = "sounddevice", version = "0.5.6", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-mlx' or extra == 'extra-24-pipecat-local-stt-server-nemotron' or extra == 'extra-24-pipecat-local-stt-server-parakeet' or extra != 'extra-24-pipecat-local-stt-server-kyutai'" },
+    { name = "sounddevice", version = "0.5.6", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-cohere' or extra != 'extra-24-pipecat-local-stt-server-kyutai' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
     { name = "tqdm" },
 ]
 wheels = [
@@ -1747,7 +1750,7 @@ wheels = [
 
 [[package]]
 name = "pipecat-local-stt-server"
-version = "0.6.1"
+version = "0.7.0"
 source = { editable = "." }
 dependencies = [
     { name = "websockets" },
@@ -1755,6 +1758,11 @@ dependencies = [
 
 [package.optional-dependencies]
 client = [
+    { name = "websockets" },
+]
+cohere = [
+    { name = "mlx-audio" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" } },
     { name = "websockets" },
 ]
 kyutai = [
@@ -1770,7 +1778,7 @@ mlx = [
 moonshine = [
     { name = "moonshine-voice" },
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-kyutai'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-mlx' or extra == 'extra-24-pipecat-local-stt-server-nemotron' or extra == 'extra-24-pipecat-local-stt-server-parakeet' or extra != 'extra-24-pipecat-local-stt-server-kyutai'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-cohere' or extra != 'extra-24-pipecat-local-stt-server-kyutai' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
     { name = "websockets" },
 ]
 nemotron = [
@@ -1787,7 +1795,7 @@ parakeet = [
 [package.dev-dependencies]
 dev = [
     { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-kyutai'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-mlx' or extra == 'extra-24-pipecat-local-stt-server-nemotron' or extra == 'extra-24-pipecat-local-stt-server-parakeet' or extra != 'extra-24-pipecat-local-stt-server-kyutai'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-cohere' or extra != 'extra-24-pipecat-local-stt-server-kyutai' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "ruff" },
@@ -1795,10 +1803,12 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "mlx-audio", marker = "extra == 'cohere'", specifier = ">=0.6.10" },
     { name = "mlx-audio", marker = "extra == 'nemotron'", specifier = ">=0.4.4" },
     { name = "mlx-whisper", marker = "extra == 'mlx'", specifier = ">=0.4.0" },
     { name = "moonshine-voice", marker = "extra == 'moonshine'", specifier = "==0.1.6" },
     { name = "moshi-mlx", marker = "extra == 'kyutai'", specifier = "==0.3.0" },
+    { name = "numpy", marker = "extra == 'cohere'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'kyutai'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'mlx'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'moonshine'", specifier = ">=1.26" },
@@ -1807,13 +1817,14 @@ requires-dist = [
     { name = "parakeet-mlx", marker = "extra == 'parakeet'", specifier = ">=0.5.1" },
     { name = "websockets", specifier = ">=16,<17" },
     { name = "websockets", marker = "extra == 'client'", specifier = ">=16,<17" },
+    { name = "websockets", marker = "extra == 'cohere'", specifier = ">=16,<17" },
     { name = "websockets", marker = "extra == 'kyutai'", specifier = ">=16,<17" },
     { name = "websockets", marker = "extra == 'mlx'", specifier = ">=16,<17" },
     { name = "websockets", marker = "extra == 'moonshine'", specifier = ">=16,<17" },
     { name = "websockets", marker = "extra == 'nemotron'", specifier = ">=16,<17" },
     { name = "websockets", marker = "extra == 'parakeet'", specifier = ">=16,<17" },
 ]
-provides-extras = ["client", "mlx", "parakeet", "nemotron", "kyutai", "moonshine"]
+provides-extras = ["client", "mlx", "parakeet", "nemotron", "cohere", "kyutai", "moonshine"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -2099,7 +2110,7 @@ name = "pytest"
 version = "9.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-24-pipecat-local-stt-server-cohere' and extra == 'extra-24-pipecat-local-stt-server-kyutai') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
     { name = "iniconfig" },
     { name = "packaging" },
     { name = "pluggy" },
@@ -2116,7 +2127,7 @@ version = "1.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pytest" },
-    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
+    { name = "typing-extensions", marker = "python_full_version < '3.13' or (extra == 'extra-24-pipecat-local-stt-server-cohere' and extra == 'extra-24-pipecat-local-stt-server-kyutai') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/2c/de/80724f9b5b9eca1a654179cae6edc51aaa0a355a9834a736e2a188b91780/pytest_asyncio-1.5.0.tar.gz", hash = "sha256:92c8fa83ca419fd0d4bd6a34df6520dae435841d3733c319343249492adf37f7", size = 146227, upload-time = "2026-11-12T16:35:49.845Z" }
 wheels = [
@@ -2726,7 +2737,7 @@ version = "2.15.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cuda-bindings", marker = "python_full_version < '3.15' and sys_platform == 'linux'" },
-    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
+    { name = "cuda-toolkit", extra = ["cublas", "cudart", "cufft", "cufile", "cupti", "cusolver", "cusparse", "nvjitlink", "nvrtc", "nvtx"], marker = "(sys_platform == 'linux' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-cohere' and extra == 'extra-24-pipecat-local-stt-server-kyutai') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
     { name = "filelock" },
     { name = "fsspec" },
     { name = "jinja2" },
@@ -2772,7 +2783,7 @@ name = "tqdm"
 version = "4.70.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
+    { name = "colorama", marker = "sys_platform == 'win32' or (extra == 'extra-24-pipecat-local-stt-server-cohere' and extra == 'extra-24-pipecat-local-stt-server-kyutai') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-nemotron') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/0d/ea/b2a5bd54b28a324dae8211928b2d730b6547500342c7e6c6dea08bd0a485/tqdm-4.70.1.tar.gz", hash = "sha256:cefd0eca11b2a37a3aee776544d4f4ae913f02688135b5556b8788dfa474afc4", size = 171846, upload-time = "2026-09-11T07:25:16.601Z" }
 wheels = [

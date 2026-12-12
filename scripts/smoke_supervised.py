@@ -71,6 +71,22 @@ SOCK = str(DIR / f"{BACKEND}.sock")
 RESULTS = []
 
 
+# Seconds the happy-path scenario waited for ``ready`` (interpreter start-up
+# included); None until it has run.
+WARMUP_S = None
+# S9 stops the server as soon as its warm-up has begun. A backend whose time to
+# ready is under this has too little warm-up for the stop to land in, so S9 runs
+# it with its warm-up delayed by S9_DELAY_S.
+MIN_WARMUP_FOR_S9_S = 0.9
+S9_DELAY_S = 3.0
+# Every S9 run announces its warm-up on stderr; S9 sends the stop only after this
+# line appears. A stop on a timer can land while the interpreter is still
+# starting, and a child killed then (rc -15, no events, no socket) looks like a
+# clean stop.
+WARMUP_MARKER = "smoke: warm-up begun"
+WARMUP_MARKER_TIMEOUT_S = 60
+
+
 def rec(name, ok, detail=""):
     RESULTS.append((name, ok, detail))
     print(("PASS" if ok else "FAIL"), name, detail, flush=True)
@@ -93,6 +109,33 @@ def cmd(extra=()):
     return c + list(extra)
 
 
+# Runs the server with its warm-up announced on stderr and preceded by a sleep
+# (0 for a backend with a real warm-up to interrupt), so S9 can tell that warm-up
+# has begun. It patches ``stt_server.__main__._warm`` in the child only; no
+# server code changes. The sleep is awaited inside the same task the real
+# warm-up runs in.
+_SLOW_WARMUP = f"""
+import asyncio, sys
+import stt_server.__main__ as m
+_delay = float(sys.argv.pop(1))
+_orig = m._warm
+async def _slow(backend):
+    print({WARMUP_MARKER!r}, file=sys.stderr, flush=True)
+    await asyncio.sleep(_delay)
+    await _orig(backend)
+m._warm = _slow
+sys.argv[0] = "stt_server"
+m.main()
+"""
+
+
+def slow_warmup_cmd(delay_s):
+    c = cmd()
+    # cmd() is [PY, "-m", "stt_server", *serve args]: swap the module launch for
+    # the wrapper, which takes the delay as its first argument.
+    return [c[0], "-c", _SLOW_WARMUP, str(delay_s), *c[3:]]
+
+
 def server_popen(argv):
     """Start a server: stdin and stdout are pipes the scenarios drive and read.
     Its stderr goes to an anonymous temp file (``p.errlog``), never a pipe
@@ -112,12 +155,28 @@ def server_popen(argv):
 
 
 def err_tail(p, n=200):
-    """The last N characters of P's stderr (``server_popen``'s temp file)."""
+    """The last N characters of P's stderr (``server_popen``'s temp file).
+
+    ``os.pread`` leaves the file offset alone: the child writes through the same
+    open file description, so a ``seek`` here would move its write position and
+    its next line would overwrite the start of the log."""
     try:
-        p.errlog.seek(0)
-        return p.errlog.read().decode(errors="replace")[-n:]
+        fd = p.errlog.fileno()
+        return os.pread(fd, os.fstat(fd).st_size, 0).decode(errors="replace")[-n:]
     except (AttributeError, OSError, ValueError):
         return ""
+
+
+def wait_for_stderr(p, text, timeout):
+    """True once ``text`` is in P's stderr; False on timeout or when P exits first."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if text in err_tail(p, 100_000):
+            return True
+        if p.poll() is not None:
+            return text in err_tail(p, 100_000)
+        time.sleep(0.05)
+    return False
 
 
 def spawn(extra=()):
@@ -160,11 +219,11 @@ def pcm():
         return w.readframes(w.getnframes())
 
 
-async def transcribe(label="c"):
+async def transcribe(label="c", language=None):
     from stt_server.client import TranscriptionClient
 
     async with TranscriptionClient(socket_path=SOCK) as c:
-        await c.update_session(turn_detection=None)
+        await c.update_session(turn_detection=None, language=language)
         data = pcm()
         for i in range(0, len(data), 3200):
             await c.send_audio(data[i : i + 3200])
@@ -202,6 +261,8 @@ def s_happy_and_stdin_eof():
     t0 = time.time()
     evs, bad = read_events(p, lambda e: e.get("event") in ("ready", "error"), 180)
     ready = [e for e in evs if e.get("event") == "ready"]
+    global WARMUP_S
+    WARMUP_S = time.time() - t0
     rec(
         "S1 ready event, stdout is JSON-only",
         bool(ready) and not bad,
@@ -213,10 +274,27 @@ def s_happy_and_stdin_eof():
         print(f"  server stderr: {err_tail(p)!r}", flush=True)
         return None
     text, st = asyncio.run(transcribe())
+    # The default clip says "smoke test": require those words, not just any
+    # text, so a backend that returns garbage cannot pass. A caller-supplied
+    # --wav has unknown content, and echo returns "echo:<n>" whatever it hears,
+    # so those only need non-empty text.
+    words = text.lower()
+    heard = BACKEND == "echo" or _args.wav is not None or ("smoke" in words and "test" in words)
     rec(
         "S2 client transcribes real speech + server.status",
-        bool(text.strip()) and st,
+        bool(text.strip()) and heard and st,
         f"text={text!r}",
+    )
+    # "auto" is the one language value every backend must accept (blank and
+    # "auto" both mean detect). Backends differ on other codes, so only "auto"
+    # is checked here.
+    text_auto, _ = asyncio.run(transcribe(language="auto"))
+    words = text_auto.lower()
+    rec(
+        'S2b language "auto" transcribes the same clip',
+        bool(text_auto.strip())
+        and (BACKEND == "echo" or _args.wav is not None or ("smoke" in words and "test" in words)),
+        f"text={text_auto!r}",
     )
     rec(
         "S3 socket 0600 in 0700 dir",
@@ -270,9 +348,24 @@ async def _multi():
 
 
 def s_stop_during_warmup(kind):
+    delayed = WARMUP_S is not None and WARMUP_S < MIN_WARMUP_FOR_S9_S
+    name = f"S9-{kind} stop during warm-up: exits promptly, no ready event, no leftovers" + (
+        " (delayed warm-up)" if delayed else ""
+    )
     cleanup()
-    p = spawn()
-    time.sleep(0.4)
+    p = server_popen(slow_warmup_cmd(S9_DELAY_S if delayed else 0))
+    if not wait_for_stderr(p, WARMUP_MARKER, WARMUP_MARKER_TIMEOUT_S):
+        p.kill()
+        p.wait()
+        rec(
+            name,
+            False,
+            f"child never reached warm-up (rc={p.returncode}); stderr tail: {err_tail(p)!r}",
+        )
+        return
+    if p.poll() is not None:
+        rec(name, False, f"child exited before the stop (rc={p.returncode})")
+        return
     if kind == "eof":
         p.stdin.close()
     elif kind == "both":
@@ -283,12 +376,14 @@ def s_stop_during_warmup(kind):
     dt = wait_exit(p, 60)
     out = p.stdout.read() if p.stdout else ""
     evs = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
+    ready = any(e.get("event") == "ready" for e in evs)
+    # A stop during warm-up exits 0 (``serve``'s hard exit). A negative rc means
+    # the signal's default action killed the child: the server never handled it.
     rec(
-        f"S9-{kind} stop during warm-up: exits promptly, no ready event, no leftovers",
-        dt is not None
-        and not any(e.get("event") == "ready" for e in evs)
-        and not os.path.exists(SOCK),
-        f"dt={dt and round(dt, 1)} rc={p.returncode} events={[e.get('event') for e in evs]}",
+        name,
+        dt is not None and p.returncode == 0 and not ready and not os.path.exists(SOCK),
+        f"dt={dt and round(dt, 1)} rc={p.returncode} events={[e.get('event') for e in evs]}"
+        + (" (warm-up finished before the stop landed)" if ready else ""),
     )
 
 

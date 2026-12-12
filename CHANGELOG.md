@@ -7,8 +7,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+### Added
+
+- Cohere Transcribe 2 backend (`--backend cohere`, `uv sync --extra cohere --inexact`)
+  through mlx-audio 0.6.10 or later. The 2B model `CohereLabs/cohere-transcribe-2.0`
+  is the default and `--model CohereLabs/cohere-transcribe-2.0-nano` selects the
+  450M model; both are pinned. It supports 14 languages; a region tag is reduced
+  to its language (`en-US` is `en`, `zh-TW` is `zh`). `PIPECAT_STT_COHERE_TRANSCRIPT_MODE`
+  chooses `clean` (default, drops fillers) or `verbatim`. LaunchAgent label
+  `pipecat.stt-server.cohere`, canonical port 10065. The installer forwards
+  `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` into the LaunchAgent plist (only `clean` or
+  `verbatim`; other values fail the install), and `just stt-install cohere` treats
+  an mlx-audio older than 0.6.10 as missing and upgrades it. `prefetch --check`
+  counts a sharded checkpoint as cached only with every shard its index names. See
+  [docs/backends.md](docs/backends.md#cohere).
+
+### Fixed
+
+- A decode cancelled while queued behind another one no longer waits for it on
+  every backend. Its thread used to copy the utterance audio (about 38 MB for a
+  300 s Cohere request; Parakeet also wrote its temp WAV) and hold it until the
+  running decode finished, so repeated cancels piled copies up behind one decode.
+  It now leaves the queue within about 50 ms without touching the audio, and
+  `cancel()` frees the buffered audio. A cancel during the first model load also
+  skips the decode on Cohere, Nemotron, Parakeet and Moonshine.
+- Parakeet failed every decode under `serve --supervised` with `There is no
+  Stream(cpu, 1) in current thread`. Supervised startup loads the model in the
+  warm-up decode, and parakeet-mlx leaves some weights lazy on that thread's MLX
+  stream, so decodes on later threads failed. The backend now evaluates the
+  weights right after loading. Non-supervised LaunchAgents were not affected.
+- `scripts/smoke_supervised.py` stop-during-warm-up scenarios (S9) stopped the
+  server 0.4 s after spawning it. That failed for backends ready sooner, and could
+  pass for a server killed before its warm-up began. S9 now stops the server only
+  once it reports that warm-up has begun, delays the warm-up by 3 s for a backend
+  ready in under 0.9 s, and requires exit status 0. Reading the server's stderr
+  while it was still writing could overwrite the start of the log; it no longer
+  moves the server's write position. The transcription check requires the spoken
+  words, and a new S2b check sends `language=auto`.
+
 ### Changed
 
+- Reorganized the operator docs around [testing](docs/testing.md) and
+  [benchmarks](docs/benchmarks.md), with a separate
+  [smoke harness reference](docs/smoke-harness.md). The
+  [backend guide](docs/backends.md) now puts selection options and model
+  trade-offs up front.
 - Sped up the stubbed `scripts/smoke_launchd.py` tests. The stubbed `launchctl`
   never starts an agent, so five tests each waited out two 60 s agent-answer
   timeouts (about 122 s apiece). The test wrapper now shortens that timeout to

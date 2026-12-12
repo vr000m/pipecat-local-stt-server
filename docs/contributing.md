@@ -108,13 +108,8 @@ dev plan, and link to them. GitHub release notes repeat the changelog section.
 
 ## Verification
 
-Run formatting, linting, and the full suite before opening a pull request:
-
-```bash
-uv run --no-sync ruff format
-uv run --no-sync ruff check
-uv run --no-sync python -m pytest -q
-```
+Run [formatting, linting, and the full test suite](testing.md#automated-checks)
+before opening a pull request.
 
 For documentation changes, the suite checks relative links, heading anchors,
 README size, and the port table against the installer. Check the rendered prose
@@ -122,4 +117,4 @@ and examples too. Describe the change and validation in the pull request.
 
 For a production backend, run a live decode and `prefetch --check` against the
 exact revision before changing `PINNED_REVISIONS`. See
-[Testing and benchmarks](testing.md) for smoke-test commands and coverage limits.
+[Testing](testing.md) for smoke-test commands and coverage limits.
