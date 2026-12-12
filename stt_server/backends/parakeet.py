@@ -29,6 +29,7 @@ from ..protocol import (
 )
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_PARAKEET_MODEL, pinned_revision
+from ._mlx_loader import resolve_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin, materialize_parameters
 
 logger = logging.getLogger("stt_server.backends.parakeet")
@@ -140,10 +141,12 @@ class ParakeetBackend(DecodeGuardMixin):
             if self._model is None:
                 from parakeet_mlx import from_pretrained  # type: ignore
 
-                # Fetch-and-load only (not the decode): a bare network error
-                # here is a model download failure.
+                path = self._model_path()
+                # Load only (not the decode): given a directory it fetches
+                # nothing, but a bare network error here is still a model
+                # download failure, not a backend one.
                 with download_phase():
-                    model = from_pretrained(self._model_path())
+                    model = from_pretrained(path)
                 # ``from_pretrained`` leaves some arrays lazy, bound to this
                 # thread (see ``materialize_parameters``).
                 materialize_parameters(model)
@@ -151,16 +154,22 @@ class ParakeetBackend(DecodeGuardMixin):
             return self._model
 
     def _model_path(self) -> str:
-        """What ``from_pretrained`` loads. It has no revision argument and
-        fetches a bare repo id from ``main``, so a pinned default is resolved to
-        its snapshot directory (``from_pretrained`` reads a local directory when
-        the id is not a Hub repo). Any other model id passes through unchanged."""
-        revision = pinned_revision(self._model_id)
-        if revision is None:
-            return self._model_id
-        from huggingface_hub import snapshot_download  # type: ignore
-
-        return snapshot_download(self._model_id, revision=revision, allow_patterns=_WEIGHT_FILES)
+        """The directory ``from_pretrained`` loads, resolved with the rule
+        ``prefetch`` uses (``_mlx_loader.resolve_checked``): a local model as
+        itself, any other id as its Hub snapshot (the two files
+        ``from_pretrained`` reads; a pinned default at its pin, since
+        ``from_pretrained`` has no revision argument), checked against
+        ``prefetch_specs``' ``required``."""
+        (spec,) = prefetch_specs(self._model_id)
+        return str(
+            resolve_checked(
+                self._model_id,
+                backend=self.backend_name,
+                revision=spec.revision,
+                allow_patterns=spec.allow_patterns,
+                required=spec.required,
+            )
+        )
 
     async def start(self) -> None:
         # ``abort()`` (run by the server when an earlier ``start()`` failed)

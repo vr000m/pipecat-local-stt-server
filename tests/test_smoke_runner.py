@@ -2275,6 +2275,128 @@ def test_smoke_supervised_s9_fails_when_the_child_never_reaches_warmup(monkeypat
     assert not ok and "never reached warm-up" in detail
 
 
+# S9 never blocks on a child that outlives its exit wait: it kills and reaps the
+# child before reading its stdout (a live child holds the pipe open, so a read to
+# EOF would wait for it), records a FAIL and returns. State: stop {sigterm, eof,
+# both} x child ignores every stop -> FAIL, returns promptly, child reaped.
+_S9_STUCK_CHILD = r"""
+import signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print(sys.argv[1], file=sys.stderr, flush=True)
+sys.stdin.close()
+time.sleep(120)
+"""
+
+
+@pytest.mark.parametrize("kind", ["sigterm", "eof", "both"])
+def test_smoke_supervised_s9_fails_and_returns_when_the_child_never_exits(
+    monkeypatch, tmp_path, kind
+):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    monkeypatch.setattr(sup, "S9_EXIT_TIMEOUT_S", 1)
+    script = tmp_path / "child.py"
+    script.write_text(_S9_STUCK_CHILD)
+    started = []
+    real_popen = sup.server_popen
+
+    def popen(_argv):
+        p = real_popen([sys.executable, str(script), sup.WARMUP_MARKER])
+        started.append(p)
+        return p
+
+    monkeypatch.setattr(sup, "server_popen", popen)
+    runner = threading.Thread(target=sup.s_stop_during_warmup, args=(kind,), daemon=True)
+    try:
+        runner.start()
+        runner.join(30)
+        assert not runner.is_alive(), "S9 blocked on a child that never exited"
+    finally:
+        for p in started:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    name, ok, detail = sup.RESULTS[-1]
+    assert name.startswith(f"S9-{kind}") and not ok, detail
+    assert "dt=None" in detail, detail
+    (p,) = started
+    assert p.returncode is not None, "S9 left its child running"
+
+
+# The undelayed S9 path is chosen only when S1's warm-up is comfortably above the
+# minimum: S1 is the run's first (cold page cache) warm-up, and S9's warm ones can
+# take half as long. State: measured warm-up, including the cells around the
+# minimum and around the margin -> delayed?
+_S9_MARGIN_CELLS = {
+    "not measured": (None, True),
+    "instant": (0.0, True),
+    "below the minimum": (0.5, True),
+    "at the minimum": (0.9, True),
+    "cold, just above the minimum": (1.0, True),
+    "just below the margin": (1.79, True),
+    "at the margin": (1.8, False),
+    "well above the margin": (5.0, False),
+}
+
+
+@pytest.mark.parametrize("cell", list(_S9_MARGIN_CELLS))
+def test_smoke_supervised_s9_delays_unless_the_warm_up_clears_the_margin(
+    monkeypatch, tmp_path, cell
+):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    measured, delayed = _S9_MARGIN_CELLS[cell]
+    assert sup.MIN_WARMUP_FOR_S9_S == 0.9 and sup.S9_WARMUP_MARGIN == 2.0
+    assert sup.s9_needs_delay(measured) is delayed
+
+
+# The wrapper's marker must not open a window in which a stop can land before the
+# real warm-up has begun. The server handles a stop only when its event loop runs,
+# so the invariant is: with no delay, nothing yields to the loop between the marker
+# and the real warm-up's start. A callback scheduled when the marker is written
+# (the stop) must run after the real warm-up started. With a delay the stop is
+# meant to land in the delay, inside the same task. State: delay {0, >0} -> order.
+_WRAPPER_ORDER = {0: ["warm-up started", "stop"], 0.01: ["stop", "warm-up started"]}
+
+
+@pytest.mark.parametrize("delay", sorted(_WRAPPER_ORDER))
+def test_smoke_supervised_wrapper_leaves_no_window_before_the_real_warm_up(
+    monkeypatch, tmp_path, delay
+):
+    import asyncio
+    import io
+    import runpy
+    import types
+
+    sup = _load_supervised(monkeypatch, tmp_path)
+    order: list[str] = []
+    fake = types.ModuleType("stt_server.__main__")
+
+    async def real_warm(_backend):
+        order.append("warm-up started")
+        await asyncio.sleep(0.05)
+
+    class Stderr(io.StringIO):
+        def write(self, text):
+            if sup.WARMUP_MARKER in text:
+                asyncio.get_running_loop().call_soon(order.append, "stop")
+            return super().write(text)
+
+    def main():
+        asyncio.run(getattr(fake, sup.WARMUP_ATTR)(object()))
+
+    setattr(fake, sup.WARMUP_ATTR, real_warm)
+    fake.main = main
+    import stt_server
+
+    monkeypatch.setitem(sys.modules, "stt_server.__main__", fake)
+    monkeypatch.setattr(stt_server, "__main__", fake, raising=False)
+    monkeypatch.setattr(sys, "argv", ["-c", str(delay)])
+    monkeypatch.setattr(sys, "stderr", Stderr())
+    wrapper = tmp_path / "wrapper.py"
+    wrapper.write_text(sup._SLOW_WARMUP)
+    runpy.run_path(str(wrapper), run_name="__main__")
+    assert order == _WRAPPER_ORDER[delay]
+
+
 # err_tail is polled while the child is still writing its stderr into the same
 # temp file (one open file description, one offset). Invariant: polling never
 # moves the child's write position, so every byte the child wrote survives.

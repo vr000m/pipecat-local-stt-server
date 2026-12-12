@@ -32,9 +32,10 @@ ALLOW_PATTERNS = (
 COHERE_MIN_MLX_AUDIO = (0, 6, 10)
 
 
-# PEP 440 public version (normalised to lower case), plus an optional local label.
+# PEP 440 public version (normalised to lower case, optional epoch), plus an
+# optional local label.
 _VERSION_RE = re.compile(
-    r"v?(?P<release>[0-9]+(?:\.[0-9]+)*)"
+    r"v?(?:(?P<epoch>[0-9]+)!)?(?P<release>[0-9]+(?:\.[0-9]+)*)"
     r"(?:[-_.]?(?P<pre_l>alpha|beta|preview|pre|rc|a|b|c)[-_.]?(?P<pre_n>[0-9]*))?"
     r"(?:-(?P<post_implicit>[0-9]+)|[-_.]?(?P<post_l>post|rev|r)[-_.]?(?P<post_n>[0-9]*))?"
     r"(?:[-_.]?(?P<dev_l>dev)[-_.]?(?P<dev_n>[0-9]*))?"
@@ -50,7 +51,8 @@ def version_key(version: str) -> tuple | None:
     Stdlib-only (no ``packaging``), because the installer probe loads this file
     by path under any interpreter. The point is the pre-release ordering:
     ``0.6.10.dev1 < 0.6.10a1 < 0.6.10rc1 < 0.6.10 < 0.6.10.post1 < 0.6.11.dev1``,
-    so a build cut before a release never passes that release's floor.
+    so a build cut before a release never passes that release's floor. The
+    epoch (``1!0.6.10``) is the most significant component; none means 0.
     """
     m = _VERSION_RE.fullmatch(version.strip().lower())
     if m is None:
@@ -66,6 +68,7 @@ def version_key(version: str) -> tuple | None:
         # A bare ``.devN`` sorts before every pre-release of its release.
         pre = (-1, 0) if post is None and dev is not None else (3, 0)
     return (
+        int(m["epoch"] or 0),
         release,
         pre,
         -1 if post is None else post,

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from types import ModuleType
 
 from ..errors import ConfigError
+from ..snapshot import is_local_model
 
 # Default model per backend: single definitions, re-exported by each backend
 # module (``backends.parakeet.DEFAULT_PARAKEET_MODEL`` etc.).
@@ -121,6 +122,18 @@ BACKENDS: dict[str, BackendEntry] = {
         local_model_paths=False,
     ),
 }
+
+
+def model_is_local(model: str, backend: str | None = None) -> bool:
+    """``snapshot.is_local_model`` with this registry's facts for ``backend``
+    (``None``: a backend that takes local paths). The one local-or-Hub decision
+    for ``prefetch`` and every backend that resolves a Hub snapshot."""
+    entry = BACKENDS.get(backend) if backend is not None else None
+    return is_local_model(
+        model,
+        pinned=model in PINNED_REVISIONS,
+        local_paths=entry is None or entry.local_model_paths,
+    )
 
 
 @dataclass(frozen=True)

@@ -134,14 +134,21 @@ class _FakeParakeetMLXModule(types.ModuleType):
 
 
 @pytest.fixture
-def fake_parakeet(monkeypatch):
+def fake_parakeet(monkeypatch, tmp_path):
     """Install the fake ``parakeet_mlx`` module and (re)import the backend.
 
     The backend module is dropped from ``sys.modules`` so it re-imports
     against the fake — its lazy ``import parakeet_mlx`` then resolves here.
     """
+    from _fake_mlx_loader import install
+
     fake = _FakeParakeetMLXModule()
     monkeypatch.setitem(sys.modules, "parakeet_mlx", fake)
+    # Every model id resolves (``_mlx_loader.resolve_checked``) to this complete
+    # snapshot, with no network.
+    fake.snapshot = install(
+        monkeypatch, tmp_path / "hub-snapshot", files=("config.json", "model.safetensors")
+    )
     # The backend evaluates the loaded weights with ``mlx.core.eval``; CI has no
     # mlx, so stub it and record the call.
     mlx_pkg = types.ModuleType("mlx")
@@ -257,7 +264,7 @@ async def test_model_loads_on_first_decode(parakeet_mod, fake_parakeet):
     backend = parakeet_mod.ParakeetBackend(model="fake-parakeet")
     await backend.start()
     await _drive(backend)
-    assert fake_parakeet.from_pretrained_calls == ["fake-parakeet"]
+    assert fake_parakeet.from_pretrained_calls == [str(fake_parakeet.snapshot.root)]
 
 
 async def test_weights_are_evaluated_on_the_loading_thread(parakeet_mod, fake_parakeet):
@@ -503,30 +510,21 @@ async def test_overlapping_decodes_serialise(parakeet_mod, fake_parakeet):
     assert model.transcribe_calls == 2
 
 
-def test_default_model_loads_the_pinned_snapshot(parakeet_mod, fake_parakeet, monkeypatch):
+def test_default_model_loads_the_pinned_snapshot(parakeet_mod, fake_parakeet):
     from stt_server.backends import DEFAULT_PARAKEET_MODEL, PINNED_REVISIONS
 
-    downloads: list[tuple[str, str | None, tuple[str, ...] | None]] = []
-
-    def fake_snapshot_download(repo, revision=None, allow_patterns=None, **_kw):
-        downloads.append((repo, revision, allow_patterns))
-        return "/cache/snapshots/pinned"
-
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        types.SimpleNamespace(snapshot_download=fake_snapshot_download),
-    )
     parakeet_mod.ParakeetBackend()._get_model()
 
     pin = PINNED_REVISIONS[DEFAULT_PARAKEET_MODEL]
     # The same two files prefetch fetches, at the pinned commit; the model loads from there.
-    assert downloads == [(DEFAULT_PARAKEET_MODEL, pin, ("config.json", "model.safetensors"))]
-    assert fake_parakeet.from_pretrained_calls == ["/cache/snapshots/pinned"]
+    assert fake_parakeet.snapshot.downloads == [(DEFAULT_PARAKEET_MODEL, pin)]
+    assert fake_parakeet.snapshot.patterns == [("config.json", "model.safetensors")]
+    assert fake_parakeet.from_pretrained_calls == [str(fake_parakeet.snapshot.root)]
     assert parakeet_mod.prefetch_specs(None)[0].revision == pin
 
 
 def test_other_models_load_unpinned(parakeet_mod, fake_parakeet):
     parakeet_mod.ParakeetBackend(model="x/y")._get_model()
-    assert fake_parakeet.from_pretrained_calls == ["x/y"]
+    assert fake_parakeet.snapshot.downloads == [("x/y", None)]
+    assert fake_parakeet.from_pretrained_calls == [str(fake_parakeet.snapshot.root)]
     assert parakeet_mod.prefetch_specs("x/y")[0].revision is None

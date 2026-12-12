@@ -22,19 +22,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `verbatim`; other values fail the install), and `just stt-install cohere` treats
   an mlx-audio older than 0.6.10 as missing and upgrades it. Pre-releases count
   as older under PEP 440 ordering, so 0.6.10.dev1 and 0.6.10rc1 are refused and
-  0.6.10.post1 is accepted. An invalid transcript mode is reported as a
+  0.6.10.post1 is accepted; an epoch counts first (`1!0.1` is newer, `0!0.6.10`
+  equals 0.6.10). An unsupported `language` fails the decode with an error that
+  names the supported codes and never quotes the client's value beyond a short
+  plain language code, since the server logs it. The plist renderer takes its
+  backend names from the backend registry. An invalid transcript mode is reported as a
   configuration error (`ConfigError` under `--supervised`), not a backend failure.
   See [docs/backends.md](docs/backends.md#cohere).
-- Cohere and Nemotron check the model snapshot before loading it, with the same
-  rule `prefetch --check` uses. A snapshot missing a required file, or a shard its
-  `model.safetensors.index.json` names, fails with `ModelInvalidError` before any
-  weights load. mlx-audio loads non-strictly, so it used to start with random
-  weights in place of a missing shard. An index whose `weight_map` names anything
-  but top-level `*.safetensors` files, such as `config.json`, is incomplete. With
-  no index, any top-level `*.safetensors` file except Cohere's calibration-only
-  `fp8_scales.safetensors` counts as weights, so `weights.safetensors` is accepted
-  as the loader accepts it. Nemotron previously accepted any `*.safetensors`, one
-  shard of a sharded checkpoint included.
+- MLX Whisper, Parakeet, Cohere and Nemotron resolve the model snapshot with the
+  rule `prefetch` uses and check it with the rule `prefetch --check` uses before
+  loading it. A snapshot missing a required file fails with `ModelInvalidError`
+  before any weights load, and a `~/` model path now loads that directory on MLX
+  Whisper and Parakeet instead of being sent to the Hub as a repository ID. For
+  Cohere and Nemotron the weights are the files their loader reads, and every
+  shard must be present: mlx-audio loads non-strictly, so it used to start with
+  random weights in place of a missing shard. With
+  `model.safetensors.index.json`, every `weight_map` entry must name a top-level
+  weight file on disk; any other value (`config.json`, a path, a number, an array)
+  makes the snapshot incomplete. With no index, a shard set such as
+  `model-00001-of-00002.safetensors` must be complete, so a lone shard fails. Cohere
+  reads only `model*.safetensors`, never the calibration-only
+  `fp8_scales.safetensors`. Nemotron reads any top-level `*.safetensors`, or
+  `*.npz` when there is none, as mlx-audio's loader does; it previously accepted
+  one shard of a sharded checkpoint.
 
 ### Fixed
 
@@ -44,7 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   running decode finished, so repeated cancels piled copies up behind one decode.
   It now leaves the queue within about 50 ms without touching the audio, and
   `cancel()` frees the buffered audio. A cancel during the first model load also
-  skips the decode on every backend. All six backends now share one stream
+  skips the decode on Cohere, Nemotron, Parakeet, Moonshine and Kyutai, and on
+  MLX Whisper during the first model download (its weights load inside
+  `mlx_whisper.transcribe`). All six backends now share one stream
   implementation, so these rules cannot differ between them.
 - A directory in the working directory named like a pinned default
   (`CohereLabs/cohere-transcribe-2.0`, the Nemotron default) replaced the pinned
@@ -62,8 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `scripts/smoke_supervised.py` stop-during-warm-up scenarios (S9) stopped the
   server 0.4 s after spawning it. That failed for backends ready sooner, and could
   pass for a server killed before its warm-up began. S9 now stops the server only
-  once it reports that warm-up has begun, delays the warm-up by 3 s for a backend
-  whose warm-up took under 0.9 s in S1, and requires exit status 0. S1 times the
+  once it reports that warm-up has begun, with nothing run on the server's event
+  loop between that report and the real warm-up's start. It delays the warm-up by
+  3 s unless S1's warm-up took at least 1.8 s (S1's is the run's first, from a cold
+  page cache, so later warm-ups can take half as long), and requires exit status
+  0. A server still running 60 s after the stop is killed and S9 fails instead of
+  waiting on its output forever. S1 times the
   warm-up from the start-of-warm-up line to the ready event, so slow start-up or
   imports no longer hide a short warm-up. Every scenario stops its server in a
   `finally`, so a failed check no longer leaves a server running into the next

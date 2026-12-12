@@ -608,12 +608,23 @@ def _reset(*_a, **_k):
     raise ConnectionResetError("model host hung up")
 
 
-@pytest.mark.parametrize("backend_name", ["parakeet", "nemotron", "cohere", "kyutai"])
+@pytest.mark.parametrize("backend_name", ["mlx", "parakeet", "nemotron", "cohere", "kyutai"])
 def test_backend_model_fetch_connection_error_is_download_error(monkeypatch, backend_name):
     """Only the backend's fetch-and-load call is tagged as the download phase."""
-    if backend_name == "parakeet":
+    load = "_get_model"
+    if backend_name == "mlx":
+        from stt_server.backends import _mlx_loader
+        from stt_server.backends.mlx_whisper import MLXWhisperBackend as cls
+
+        # ``mlx_whisper`` loads inside ``transcribe``; the snapshot fetch is the download.
+        monkeypatch.setattr(_mlx_loader, "_snapshot_download", _reset)
+        load = "_model_path"
+    elif backend_name == "parakeet":
+        from stt_server.backends import _mlx_loader
         from stt_server.backends.parakeet import ParakeetBackend as cls
 
+        # The snapshot fetch is the download; ``from_pretrained`` never runs.
+        monkeypatch.setattr(_mlx_loader, "_snapshot_download", _reset)
         _fake_modules(monkeypatch, parakeet_mlx={"from_pretrained": _reset})
     elif backend_name in ("nemotron", "cohere"):
         from stt_server.backends import _mlx_loader
@@ -640,7 +651,7 @@ def test_backend_model_fetch_connection_error_is_download_error(monkeypatch, bac
     backend = cls(model="x/y")
     try:
         with pytest.raises(ConnectionResetError) as exc:
-            backend._get_model()
+            getattr(backend, load)()
     finally:
         getattr(backend, "abort", lambda: None)()
     assert supervise.classify_startup_error(exc.value)[0] == "ModelDownloadError"

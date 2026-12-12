@@ -60,8 +60,10 @@ and uses its own `.venv-kyutai`. On cancellation, Kyutai stops at the next 80 ms
 frame. The other backends finish a decode once the model call has started. Every
 backend skips a cancelled decode that is still queued behind another one: it
 leaves the queue within about 50 ms, copies none of its audio and frees its
-buffer. Cohere, Nemotron, Parakeet and Moonshine also skip the decode when the
-cancel lands during the first model load.
+buffer. Cohere, Nemotron, Parakeet, Moonshine and Kyutai also skip the decode
+when the cancel lands during the first model load (Kyutai checks before its first
+frame). MLX Whisper skips it only when the cancel lands during the first model
+download: `mlx_whisper.transcribe` loads the weights itself, inside the decode.
 
 ### Language handling by backend
 
@@ -114,14 +116,17 @@ mlx-audio splits audio longer than 35 s into windows. The server's
   region (`hi`, `hi-IN`), fails the decode with `BACKEND_ERROR`. Cohere recommends passing the language for clips
   under 4 s. On both models, `auto` decoded the 2.2 s English test clip correctly.
 - **Snapshot check:** before loading, the backend checks the snapshot with the
-  rule `prefetch --check` uses: `config.json`, `tokenizer.json` and the weights,
-  meaning every shard `model.safetensors.index.json` names, or with no index any
-  top-level `*.safetensors` other than the calibration-only
-  `fp8_scales.safetensors`. A snapshot that fails it is reported as
-  `ModelInvalidError` and nothing loads. Nemotron applies the same weights rule
-  with `config.json`. A pinned default always loads its pinned Hub snapshot, even
-  if the working directory has a directory of that name; pass `./<dir>` for a
-  local checkpoint.
+  rule `prefetch --check` uses: `config.json`, `tokenizer.json` and the weights
+  its loader reads, top-level `model*.safetensors` (so never the calibration-only
+  `fp8_scales.safetensors`). With `model.safetensors.index.json`, every name in
+  its `weight_map` must be such a file on disk. With no index, a sharded set
+  (`model-00001-of-00002.safetensors`) must be complete: a lone shard fails. A
+  snapshot that fails is reported as `ModelInvalidError` and nothing loads.
+  Nemotron applies the same rule with `config.json` to any top-level
+  `*.safetensors`, and accepts top-level `*.npz` weights when there is no
+  safetensors file, as mlx-audio's loader does. A pinned default always loads its
+  pinned Hub snapshot, even if the working directory has a directory of that
+  name; pass `./<dir>` for a local checkpoint.
 - **`transcript_mode`:** `clean` (the default) drops fillers such as "um", "uh"
   and "you know" and most stutters; `verbatim` keeps them. Set
   `PIPECAT_STT_COHERE_TRANSCRIPT_MODE=verbatim` to change it. For a LaunchAgent,
@@ -292,8 +297,9 @@ Hugging Face models are stored in the standard cache (`HF_HOME` /
 `HF_HUB_CACHE`). Moonshine uses its [own cache](#cache-and-pinning).
 For backends that support local models, a value beginning with `/`, `./`,
 `../`, or `~`, or an existing relative path, is treated as a model directory,
-except that a pinned default repository ID is always the Hub repository (Cohere
-and Nemotron apply the same rule when serving). Local models are never
+except that a pinned default repository ID is always the Hub repository (MLX
+Whisper, Parakeet, Nemotron and Cohere apply the same rule, and the same
+completeness check, when serving). Local models are never
 downloaded. `--check` reports one as cached only when every backend-required
 file exists; fetch mode raises `ModelInvalidError` when it is incomplete.
 Kyutai accepts Hub repository IDs only and rejects local paths in `prefetch`.

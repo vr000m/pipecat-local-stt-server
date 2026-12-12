@@ -62,7 +62,8 @@ logger = logging.getLogger("stt_server.backends.nemotron")
 
 # What must be on disk before the model loads (checked by both ``prefetch`` and
 # ``_get_model``). The pinned checkpoint ships one ``model.safetensors``; a
-# ``--model`` override may be sharded, and then every shard is required.
+# ``--model`` override may be sharded, and then every shard is required, or hold
+# ``*.npz`` weights, which mlx-audio's loader reads when no safetensors exist.
 NEMOTRON_REQUIRED = ("config.json", MLX_AUDIO_WEIGHTS)
 
 # Default model for ``--backend nemotron``: defined once in the backend

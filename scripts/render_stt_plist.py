@@ -40,7 +40,11 @@ from pathlib import Path
 # traceback.
 try:
     from stt_server.auth import LOOPBACK_HOSTS
-    from stt_server.backends import COHERE_TRANSCRIPT_MODES, normalize_cohere_transcript_mode
+    from stt_server.backends import (
+        BACKENDS,
+        COHERE_TRANSCRIPT_MODES,
+        normalize_cohere_transcript_mode,
+    )
     from stt_server.env import env_first
     from stt_server.errors import ConfigError
 except ImportError:
@@ -56,7 +60,9 @@ DEFAULT_LABEL = "pipecat.stt-server"
 _ABSPATH_RE = re.compile(r"^/[A-Za-z0-9._/+\- @]+$")
 # `@` and `,` carry the moonshine spec grammar `[<arch>][@<lang>[,<lang>...]]`.
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._/@,\-]+$")
-_BACKEND_RE = re.compile(r"^(echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine)$")
+# Every name the backend registry knows, and nothing else.
+_BACKEND_NAMES = "|".join(BACKENDS)
+_BACKEND_RE = re.compile(rf"^({'|'.join(map(re.escape, BACKENDS))})$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
 _PORT_RE = re.compile(r"^[0-9]{1,5}$")
 COHERE_MODE_ENV = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
@@ -175,7 +181,7 @@ def main() -> None:
         "BACKEND",
         os.environ.get("BACKEND"),
         _BACKEND_RE,
-        "echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine",
+        _BACKEND_NAMES,
     )
     model = _require(
         "MODEL",

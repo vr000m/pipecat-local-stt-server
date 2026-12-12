@@ -1851,16 +1851,43 @@ def test_token_path_the_renderer_would_refuse_is_refused_by_the_preflight(tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# Installer <-> renderer backend contract: the installer accepts exactly the
-# renderer's _BACKEND_RE names and rejects anything else before any mkdir.
+# Registry <-> renderer <-> installer backend contract: the renderer's
+# _BACKEND_RE accepts exactly the names in ``stt_server.backends.BACKENDS``, and
+# the installer accepts exactly those and rejects anything else before any mkdir.
 # ---------------------------------------------------------------------------
 
 
 def _renderer_backends() -> set[str]:
-    src = (REPO_ROOT / "scripts" / "render_stt_plist.py").read_text()
-    m = re.search(r'_BACKEND_RE = re\.compile\(r"\^\(([^)]*)\)\$"\)', src)
-    assert m, "could not parse _BACKEND_RE"
-    return set(m.group(1).split("|"))
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "render_stt_plist_under_test", REPO_ROOT / "scripts" / "render_stt_plist.py"
+    )
+    renderer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(renderer)
+    from stt_server.backends import BACKENDS
+
+    candidates = set(BACKENDS) | {"whisper", "bogus", "MLX", "echo\n", "", "mlx|echo", ".*"}
+    accepted = {name for name in candidates if renderer._BACKEND_RE.fullmatch(name)}
+    assert accepted == set(BACKENDS), accepted ^ set(BACKENDS)
+    return accepted
+
+
+def _installer_backends() -> set[str]:
+    """The names in the installer's own allowlist ``case`` and its error message."""
+    src = (REPO_ROOT / "scripts" / "install_stt_agent.sh").read_text()
+    case = re.search(r"^\s*(echo \| mlx[^)]*)\) : ;;", src, re.MULTILINE)
+    hint = re.search(r"unknown backend '\$BACKEND' \(valid: ([^)]*)\)", src)
+    assert case and hint, "could not parse the installer's backend allowlist"
+    names = {n.strip() for n in case.group(1).split("|")}
+    assert names == set(hint.group(1).split("|")), "installer allowlist and its message differ"
+    return names
+
+
+def test_registry_renderer_and_installer_name_the_same_backends():
+    from stt_server.backends import BACKENDS
+
+    assert _renderer_backends() == _installer_backends() == set(BACKENDS)
 
 
 @pytest.mark.parametrize("backend", sorted(_renderer_backends() | {"whisper", "bogus", "MLX"}))

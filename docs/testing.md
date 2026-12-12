@@ -104,15 +104,21 @@ with `language` set to `auto`) require the words "smoke" and "test" from the
 default clip; echo and a `--wav` clip only need non-empty text. The
 stop-during-warm-up scenarios (S9) run the server through a wrapper in the smoke
 script that reports on stderr when warm-up begins, and stop the server only after
-that line appears. S1 runs through the same wrapper with no delay and times the
-warm-up alone, from that line to the ready event (interpreter start-up and imports
-excluded). A backend whose warm-up took under 0.9 s has too little warm-up for the
-stop to land in, so S9 delays its warm-up by 3 s and marks the result `(delayed
-warm-up)`; any other backend's real warm-up is interrupted. Every scenario stops
-its server in a `finally` (stdin EOF, then a kill after 15 s), so a failed check
-never leaves a server holding the socket and lock for the next one. S9 fails if the server never reports warm-up, exits
-before the stop, becomes ready before the stop lands, or exits with anything but
-0 (a server killed by the signal itself has not handled it). The server code is
+that line appears. Without a delay, nothing runs on the server's event loop
+between that line and the start of the real warm-up, so the stop is handled only
+once the model load or decode has begun. S1 runs through the same wrapper with no
+delay and times the warm-up alone, from that line to the ready event (interpreter
+start-up and imports excluded). A short warm-up leaves too little time for the
+stop to land in, and S1's warm-up is the run's first, read from a cold page cache,
+so S9's later warm-ups can take half as long. S9 therefore interrupts the real
+warm-up only when S1's took at least 1.8 s (twice the 0.9 s minimum); otherwise it
+delays the warm-up by 3 s and marks the result `(delayed warm-up)`. Every scenario
+stops its server in a `finally` (stdin EOF, then a kill after 15 s), so a failed
+check never leaves a server holding the socket and lock for the next one. S9 fails
+if the server never reports warm-up, exits before the stop, becomes ready before
+the stop lands, or exits with anything but 0 (a server killed by the signal itself
+has not handled it). A server still running 60 s after the stop is killed and S9
+fails. The server code is
 unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
 first, using the same backend and repository ID.
 
@@ -164,7 +170,8 @@ mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
 | `kyutai` | 18 of 18 | real warm-up |
 
 The S9 column depends on warm-up time, so a cold cache can move a backend from
-delayed to real warm-up. Moonshine and Kyutai have one scenario fewer: S0c, a
+delayed to real warm-up. The table was measured with the 0.9 s threshold alone; a
+backend whose S1 warm-up is under 1.8 s now runs delayed. Moonshine and Kyutai have one scenario fewer: S0c, a
 prefetch check on a nonexistent local path, is skipped for backends that do not
 accept local model paths.
 

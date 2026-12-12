@@ -53,14 +53,14 @@ from .errors import ConfigError, is_config_error
 
 # ``SnapshotSpec`` lives in the stdlib-only ``stt_server.snapshot`` (the backends
 # import it from there); re-exported here for existing callers.
-# The completeness predicate and the local-or-Hub decision live there too, so a
-# backend's loader applies exactly the rule ``--check`` reports.
+# The completeness predicate lives there too, and the local-or-Hub decision is
+# ``backends.model_is_local``, so a backend's loader applies exactly the rule
+# ``--check`` reports.
 from .snapshot import (
     PREFETCH_REPO_ATTR,
     SnapshotSpec,
     check_plain_filenames,
     download_phase,
-    is_local_model,
     mark_model_invalid,
     missing_required,
     snapshot_complete,
@@ -115,6 +115,14 @@ def _validated(spec: SnapshotSpec, path: str | Path, *, what: str) -> SnapshotSp
         mark_model_invalid(exc)
         raise
     return spec
+
+
+def is_local_model(model: str, *, backend: str | None = None) -> bool:
+    """Whether ``prefetch --model model`` names a local directory for ``backend``
+    (``backends.model_is_local``: the rule the backends resolve snapshots with)."""
+    from .backends import model_is_local
+
+    return model_is_local(model, backend)
 
 
 def _module_specs(loaded, model: str | None) -> list[SnapshotSpec]:

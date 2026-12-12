@@ -86,9 +86,16 @@ class _FakeMLXWhisperModule(types.ModuleType):
 
 
 @pytest.fixture
-def fake_mlx(monkeypatch):
+def fake_mlx(monkeypatch, tmp_path):
+    from _fake_mlx_loader import install
+
     fake = _FakeMLXWhisperModule()
     monkeypatch.setitem(sys.modules, "mlx_whisper", fake)
+    # Every model id resolves (``_mlx_loader.resolve_checked``) to this complete
+    # snapshot, with no network.
+    fake.snapshot = install(
+        monkeypatch, tmp_path / "hub-snapshot", files=("config.json", "weights.safetensors")
+    )
     # Ensure no leftover env from another test perturbs defaults.
     for k in [
         "KODA_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
@@ -131,7 +138,8 @@ def test_transcribe_forwards_default_suppression_kwargs(fake_mlx, monkeypatch):
     assert kw["logprob_threshold"] == pytest.approx(-1.0)
     assert kw["no_speech_threshold"] == pytest.approx(0.6)
     # Existing kwargs preserved.
-    assert kw["path_or_hf_repo"] == "fake-model"
+    # The snapshot the id resolved to, never the bare id.
+    assert kw["path_or_hf_repo"] == str(fake_mlx.snapshot.root)
     assert kw["language"] == "en"
     assert kw["fp16"] is True
     assert kw["verbose"] is False
@@ -253,33 +261,25 @@ def test_backend_exposes_identity():
     assert backend.model == "fake-model"
 
 
-def test_pinned_default_loads_the_pinned_snapshot_once(fake_mlx, monkeypatch):
+def test_pinned_default_loads_the_pinned_snapshot_once(fake_mlx):
     from stt_server import backends
     from stt_server.backends import mlx_whisper
 
-    calls: list[tuple[str, str | None]] = []
-
-    def fake_snapshot_download(repo, revision=None, **_kw):
-        calls.append((repo, revision))
-        return "/cache/snapshots/pinned"
-
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        types.SimpleNamespace(snapshot_download=fake_snapshot_download),
-    )
     backend = MLXWhisperBackend(model=backends.DEFAULT_MLX_MODEL)
     asyncio.run(_run_decode(backend))
     asyncio.run(_run_decode(backend))
 
     pin = backends.PINNED_REVISIONS[backends.DEFAULT_MLX_MODEL]
-    assert calls == [(backends.DEFAULT_MLX_MODEL, pin)]  # resolved once, then cached
-    assert fake_mlx.last_kwargs["path_or_hf_repo"] == "/cache/snapshots/pinned"
+    # Resolved once, then cached; the whole repo, as mlx_whisper downloads it.
+    assert fake_mlx.snapshot.downloads == [(backends.DEFAULT_MLX_MODEL, pin)]
+    assert fake_mlx.snapshot.patterns == [None]
+    assert fake_mlx.last_kwargs["path_or_hf_repo"] == str(fake_mlx.snapshot.root)
     assert mlx_whisper.prefetch_specs(None)[0].revision == pin
 
 
 def test_other_models_are_not_pinned(fake_mlx):
-    assert MLXWhisperBackend(model="x/y")._model_path() == "x/y"
+    assert MLXWhisperBackend(model="x/y")._model_path() == str(fake_mlx.snapshot.root)
+    assert fake_mlx.snapshot.downloads == [("x/y", None)]
     from stt_server.backends import mlx_whisper
 
     assert mlx_whisper.prefetch_specs("x/y")[0].revision is None

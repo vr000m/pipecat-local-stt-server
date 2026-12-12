@@ -295,6 +295,41 @@ def test_non_string_language_fails_loudly(mod, bad):
         mod._normalize_language(bad)
 
 
+# The rejected value is client-controlled and the server logs the error: the
+# message may quote only a short, plain primary subtag, never the raw string.
+_HOSTILE_LANGUAGES = {
+    "short code": ("hi", "'hi'"),
+    "plain word": ("english", "'english'"),
+    "long word": ("x" * 9, None),
+    "huge": ("y" * 100_000, None),
+    "newline": ("hi\nFORGED log line", None),
+    "control chars": ("h\x1b[31mi", None),
+    "nul": ("hi\x00", None),
+    "carriage return in region": ("xx-\rforged", "'xx'"),
+    "quote": ("x'y", None),
+    "non-ascii": ("\u0127i", None),
+    "digits": ("x1", None),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_HOSTILE_LANGUAGES))
+def test_unsupported_language_message_never_quotes_the_raw_value(mod, case):
+    raw, shown = _HOSTILE_LANGUAGES[case]
+    with pytest.raises(ValueError, match="unsupported language") as exc:
+        mod._normalize_language(raw)
+    message = str(exc.value)
+    assert all(c.isprintable() for c in message), message
+    assert len(message) < 200
+    for language in sorted(mod.SUPPORTED_LANGUAGES):
+        assert repr(language) in message  # the supported list stays
+    if shown is None:
+        assert "unsupported language (" in message, message
+    else:
+        assert f"unsupported language {shown} (" in message, message
+    if raw not in ("hi", "english"):
+        assert raw not in message
+
+
 @pytest.mark.parametrize("bad", ["hi", "xx", "english"])
 async def test_unsupported_language_fails_the_decode(mod, fake, bad):
     b = mod.CohereBackend(model="fake-cohere")
@@ -418,6 +453,14 @@ _FLOOR_CELLS = {
     "0.6.11": True,
     "0.7.0": True,
     "1.0": True,
+    # The epoch is the most significant component; none means 0.
+    "1!0.6.9": True,
+    "1!0.1": True,
+    "0!0.6.10": True,
+    "0!0.6.9": False,
+    "v1!0.6.9": True,
+    "!0.6.10": False,
+    "1!": False,
     "not-a-version": False,
 }
 
@@ -464,6 +507,31 @@ def test_version_key_orders_as_pep440():
     keys = [version_key(v) for v in ordered]
     assert keys == sorted(keys) and len(set(map(repr, keys))) == len(keys)
     assert version_key("1.0") == version_key("1") and version_key("junk") is None
+    assert version_key("0!0.6.10") == version_key("0.6.10")
+    assert version_key("1!0.0.1") > version_key("99.0")
+
+
+# Every ordering cell, checked against ``packaging`` where it is installed: the
+# stdlib key must order exactly as PEP 440 does, epochs included.
+_PEP440_SAMPLES = (
+    *("0.6.9", "0.6.10.dev1", "0.6.10a1", "0.6.10b2", "0.6.10rc1", "0.6.10"),
+    *("0.6.10.post1", "0.6.10.post1.dev2", "0.6.10-1", "0.6.11.dev1", "0.6.11", "0.7.0"),
+    *("1", "1.0.post0", "99.0", "0!0.6.10", "1!0.0.1", "1!0.6.10rc1", "1!0.6.10"),
+    *("2!0.1", "V1.2", "1.2+local"),
+)
+
+
+def test_version_key_agrees_with_packaging_on_every_pair():
+    version = pytest.importorskip("packaging.version")
+    from stt_server.backends._mlx_audio import version_key
+
+    for a in _PEP440_SAMPLES:
+        for b in _PEP440_SAMPLES:
+            va, vb = version.Version(a), version.Version(b)
+            if va.local or vb.local:
+                continue  # the floor check ignores local labels
+            ka, kb = version_key(a), version_key(b)
+            assert (ka < kb, ka == kb) == (va < vb, va == vb), (a, b)
 
 
 def _mlx_audio_floor(extra: str) -> tuple[int, ...]:

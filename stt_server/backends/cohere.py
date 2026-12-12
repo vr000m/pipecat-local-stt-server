@@ -25,6 +25,7 @@ Live-verified on mlx-audio 0.6.10 with both the 2B and Nano checkpoints.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 
 from ..env import env_first
@@ -37,21 +38,23 @@ from ._mlx_audio import (
     cohere_floor_met,
     installed_version,
 )
-from ._mlx_loader import MLX_AUDIO_WEIGHTS, load_checked
+from ._mlx_loader import COHERE_WEIGHTS, load_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.cohere")
 
 # What must be on disk before the model loads (checked by both ``prefetch`` and
-# ``_get_model``): the config, the weights (every shard, when sharded; never
-# the calibration-only ``fp8_scales.safetensors`` both pinned checkpoints ship)
-# and ``tokenizer.json``.
-COHERE_REQUIRED = ("config.json", MLX_AUDIO_WEIGHTS, "tokenizer.json")
+# ``_get_model``): the config, the weights its loader reads (``model*.safetensors``,
+# every shard when sharded) and ``tokenizer.json``.
+COHERE_REQUIRED = ("config.json", COHERE_WEIGHTS, "tokenizer.json")
 
 # The 14 languages Transcribe 2 was trained on (model card).
 SUPPORTED_LANGUAGES = frozenset(
     {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"}
 )
+
+# A primary subtag short and plain enough to quote in a logged error message.
+_SAFE_SUBTAG = re.compile(r"[a-z-]{1,8}")
 
 
 def _normalize_language(language: str | None) -> str:
@@ -73,8 +76,12 @@ def _normalize_language(language: str | None) -> str:
     # as mlx-audio itself does ("Unsupported language: hi"), so the failure is
     # loud and names the supported set instead of silently mis-transcribing.
     if primary not in SUPPORTED_LANGUAGES:
+        # The server logs this message, and ``language`` is whatever the client
+        # sent (up to the message size limit, control characters included): quote
+        # only a short, plain primary subtag, never the raw value.
+        shown = f" {primary!r}" if _SAFE_SUBTAG.fullmatch(primary) else ""
         raise ValueError(
-            f"cohere: unsupported language {language!r} (supported: {sorted(SUPPORTED_LANGUAGES)})"
+            f"cohere: unsupported language{shown} (supported: {sorted(SUPPORTED_LANGUAGES)})"
         )
     return primary
 

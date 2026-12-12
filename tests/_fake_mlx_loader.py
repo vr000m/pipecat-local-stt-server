@@ -1,6 +1,6 @@
 """Test double for the snapshot side of ``stt_server.backends._mlx_loader``.
 
-``load_checked`` resolves a Hub snapshot through ``_mlx_loader._snapshot_download``
+``resolve_checked`` resolves a Hub snapshot through ``_mlx_loader._snapshot_download``
 and materialises parameters with ``mlx.core.eval``. ``install`` replaces the first
 with a recorder returning a complete local snapshot and stubs ``mlx.core`` (CI
 may have no MLX), so backend tests exercise the real completeness check and the
@@ -23,6 +23,8 @@ class SnapshotRecorder:
         self.root = root
         #: ``(model_id, revision)`` per Hub resolution.
         self.downloads: list[tuple[str, str | None]] = []
+        #: The ``allow_patterns`` of each Hub resolution, in order.
+        self.patterns: list[tuple[str, ...] | None] = []
         #: What ``mlx.core.eval`` was given, in order.
         self.evals: list[object] = []
         self.raise_on_download: BaseException | None = None
@@ -36,8 +38,9 @@ def install(monkeypatch, root: Path, files=COMPLETE_FILES) -> SnapshotRecorder:
         (root / name).write_text("{}")
     rec = SnapshotRecorder(root)
 
-    def snapshot_download(model_id: str, revision: str | None) -> str:
+    def snapshot_download(model_id: str, revision: str | None, allow_patterns) -> str:
         rec.downloads.append((model_id, revision))
+        rec.patterns.append(allow_patterns)
         if rec.raise_on_download is not None:
             raise rec.raise_on_download
         return str(rec.root)

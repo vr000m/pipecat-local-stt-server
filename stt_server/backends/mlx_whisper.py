@@ -15,14 +15,16 @@ ignores / mlx_whisper recasts-then-forwards / nemotron forwards-with-default).
 from __future__ import annotations
 
 import logging
+import threading
 
 import numpy as np
 
 from stt_server.env import env_bool_first, env_float_first
 from stt_server.text_quality import dominant_unigram_ratio, is_degenerate
 
-from ..snapshot import SnapshotSpec, download_phase
+from ..snapshot import SnapshotSpec
 from . import DEFAULT_MLX_MODEL, pinned_revision
+from ._mlx_loader import resolve_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.mlx")
@@ -66,10 +68,15 @@ def _normalize_language(language: str | None) -> str | None:
 class _MLXStream(BufferedDecodeStream):
     thread_name = "mlx-decode"
 
-    # No ``_load`` hook: ``mlx_whisper.transcribe`` loads (and caches) the model
-    # itself, and its loader (``load_models.load_model``) already evaluates the
-    # parameters, so nothing stays bound to the loading thread.
-    def _decode(self, _loaded: None, pcm: bytes) -> str:
+    # ``_load`` resolves the snapshot (the first decode may download it), so a
+    # cancel during that download skips the decode. ``mlx_whisper.transcribe``
+    # then loads (and caches) the model itself, and its loader
+    # (``load_models.load_model``) already evaluates the parameters, so nothing
+    # stays bound to the loading thread.
+    def _load(self) -> str:
+        return self._backend._model_path()
+
+    def _decode(self, model_path: str, pcm: bytes) -> str:
         import mlx_whisper  # type: ignore
 
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
@@ -104,7 +111,7 @@ class _MLXStream(BufferedDecodeStream):
         )
         result = mlx_whisper.transcribe(
             audio,
-            path_or_hf_repo=self._backend._model_path(),
+            path_or_hf_repo=model_path,
             # "auto"/blank -> None so Whisper auto-detects instead of raising on
             # an unknown language token (see _normalize_language).
             language=_normalize_language(self._language),
@@ -193,6 +200,7 @@ class MLXWhisperBackend(DecodeGuardMixin):
         # Public identity for the server.hello / server.status `backend` field.
         self.model = model
         self._resolved_path: str | None = None
+        self._resolve_lock = threading.Lock()
         # Decode-lock pair + in-flight counter (see ``DecodeGuardMixin``).
         # The counter is incremented BEFORE the decode thread is spawned (in
         # the coroutine's event-loop context) and decremented by the stream in
@@ -202,19 +210,25 @@ class MLXWhisperBackend(DecodeGuardMixin):
         self._init_decode_guards()
 
     def _model_path(self) -> str:
-        """What ``mlx_whisper`` is told to load. ``mlx_whisper`` downloads a bare
-        repo id from the repo's ``main``, so a pinned default is resolved here to
-        its snapshot directory (a local path, which it opens as-is). Any other
-        model id is passed through unchanged. Called on the decode thread."""
-        revision = pinned_revision(self._model)
-        if revision is None:
-            return self._model
-        if self._resolved_path is None:
-            from huggingface_hub import snapshot_download  # type: ignore
-
-            with download_phase():
-                self._resolved_path = snapshot_download(self._model, revision=revision)
-        return self._resolved_path
+        """The directory ``mlx_whisper`` is told to load, resolved once with the
+        rule ``prefetch`` uses (``_mlx_loader.resolve_checked``): a local model
+        as itself, any other id as its Hub snapshot (the whole repo, as
+        ``mlx_whisper`` itself downloads; a pinned default at its pin), and
+        checked against ``prefetch_specs``' ``required``. Called on the decode
+        thread."""
+        with self._resolve_lock:
+            if self._resolved_path is None:
+                (spec,) = prefetch_specs(self._model)
+                self._resolved_path = str(
+                    resolve_checked(
+                        self._model,
+                        backend=self.backend_name,
+                        revision=spec.revision,
+                        allow_patterns=spec.allow_patterns,
+                        required=spec.required,
+                    )
+                )
+            return self._resolved_path
 
     async def start(self) -> None:
         # Eager import; fail fast if the extra isn't installed. Re-raise a

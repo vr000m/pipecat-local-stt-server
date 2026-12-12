@@ -78,7 +78,13 @@ WARMUP_S = None
 # is shorter than this leaves too little time for the stop to land in, so S9 runs
 # it with its warm-up delayed by S9_DELAY_S.
 MIN_WARMUP_FOR_S9_S = 0.9
+# S1 is the run's first server, so its warm-up includes cold page-cache reads of
+# the weights; S9's later warm-ups run warm and can take half as long. S9 runs
+# undelayed only when S1's warm-up is at least this multiple of the minimum.
+S9_WARMUP_MARGIN = 2.0
 S9_DELAY_S = 3.0
+# How long S9 waits for its stopped server to exit before killing it.
+S9_EXIT_TIMEOUT_S = 60
 # How long a scenario's server gets to exit on stdin EOF before it is killed.
 STOP_TIMEOUT_S = 15
 # Every S9 run announces its warm-up on stderr; S9 sends the stop only after this
@@ -112,10 +118,13 @@ def cmd(extra=()):
 # exists and is the one the supervised path calls.
 WARMUP_ATTR = "_warm"
 # Runs the server with its warm-up announced on stderr and preceded by a sleep
-# (0 for a backend with a real warm-up to interrupt), so S1 can time the warm-up
-# and S9 can tell that it has begun. It patches ``stt_server.__main__`` in the
-# child only; no server code changes. The sleep is awaited inside the same task
-# the real warm-up runs in.
+# (none for a backend with a real warm-up to interrupt), so S1 can time the
+# warm-up and S9 can tell that it has begun. It patches ``stt_server.__main__``
+# in the child only; no server code changes. The sleep is awaited inside the
+# same task the real warm-up runs in. Without a delay nothing yields between the
+# marker and the real warm-up's start: the server handles a stop only when the
+# event loop runs, so a stop sent on the marker lands after the real load or
+# decode has begun.
 _SLOW_WARMUP = f"""
 import asyncio, sys
 import stt_server.__main__ as m
@@ -123,7 +132,8 @@ _delay = float(sys.argv.pop(1))
 _orig = getattr(m, {WARMUP_ATTR!r})
 async def _slow(backend):
     print({WARMUP_MARKER!r}, file=sys.stderr, flush=True)
-    await asyncio.sleep(_delay)
+    if _delay > 0:
+        await asyncio.sleep(_delay)
     await _orig(backend)
 setattr(m, {WARMUP_ATTR!r}, _slow)
 sys.argv[0] = "stt_server"
@@ -144,10 +154,11 @@ def warmup_length(marker_t, ready_t):
 
 
 def s9_needs_delay(warmup_s):
-    """Whether S9 must delay the warm-up for its stop to land inside it: when the
-    measured warm-up is shorter than MIN_WARMUP_FOR_S9_S, or was not measured.
-    Start-up and import time are not warm-up and play no part."""
-    return warmup_s is None or warmup_s < MIN_WARMUP_FOR_S9_S
+    """Whether S9 must delay the warm-up for its stop to land inside it: unless
+    S1's measured warm-up is at least S9_WARMUP_MARGIN x MIN_WARMUP_FOR_S9_S (a
+    cold first warm-up can be twice as long as S9's warm ones), or when it was
+    not measured. Start-up and import time are not warm-up and play no part."""
+    return warmup_s is None or warmup_s < S9_WARMUP_MARGIN * MIN_WARMUP_FOR_S9_S
 
 
 def server_popen(argv):
@@ -460,7 +471,12 @@ def _stop_during_warmup_checks(p, kind, name):
         p.stdin.close()
     else:
         p.send_signal(signal.SIGTERM)
-    dt = wait_exit(p, 60)
+    dt = wait_exit(p, S9_EXIT_TIMEOUT_S)
+    if dt is None:
+        # A live child holds its stdout open: reading to EOF would block until it
+        # exits, so it is killed and reaped first.
+        p.kill()
+        p.wait()
     out = p.stdout.read() if p.stdout else ""
     evs = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
     ready = any(e.get("event") == "ready" for e in evs)
