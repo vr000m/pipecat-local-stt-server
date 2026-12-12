@@ -106,7 +106,9 @@ stop-during-warm-up scenarios (S9) stop the server 0.4 s after spawning it. A
 backend ready in under 0.9 s (Nemotron, Cohere Nano and Moonshine on a cached
 model) has no warm-up left to interrupt, so S9 relaunches it with its warm-up
 delayed by 3 s and marks the result `(delayed warm-up)`. The delay is a wrapper
-in the smoke script; the server code is unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
+in the smoke script that reports on stderr when warm-up begins; S9 stops the
+server only after that line appears, and fails if it never does. The server code
+is unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
 first, using the same backend and repository ID.
 
 ### Run it on every backend
@@ -119,15 +121,27 @@ non-supervised agents were fine.
 
 ```bash
 PY=.venv/bin/python   # an environment with the mlx, parakeet, nemotron, cohere and moonshine extras
-for spec in "echo" "mlx" "parakeet" "nemotron" "cohere" \
-            "cohere --model CohereLabs/cohere-transcribe-2.0-nano" "moonshine"; do
-  $PY scripts/smoke_supervised.py --backend ${=spec} | grep -E '^(FAIL|SUMMARY)'
+failed=0
+smoke() {  # prints failures, the summary and "smoke:" lines (a skipped, uncached model); keeps the exit status
+  local out rc
+  out=$("$@"); rc=$?
+  printf '%s\n' "$out" | grep -E '^(FAIL|SUMMARY|smoke:)'
+  if [ "$rc" -ne 0 ]; then echo "exit $rc: $*"; failed=1; fi
+}
+for backend in echo mlx parakeet nemotron cohere moonshine; do
+  smoke "$PY" scripts/smoke_supervised.py --backend "$backend"
 done
-.venv-kyutai/bin/python scripts/smoke_supervised.py --backend kyutai | grep -E '^(FAIL|SUMMARY)'
+smoke "$PY" scripts/smoke_supervised.py --backend cohere --model CohereLabs/cohere-transcribe-2.0-nano
+smoke .venv-kyutai/bin/python scripts/smoke_supervised.py --backend kyutai
+[ "$failed" -eq 0 ]   # the block's own status is the result of the whole run
 ```
 
-Kyutai runs from its own `.venv-kyutai`; a backend whose model is not cached exits
-2 and runs nothing. Result with every default model cached (mlx 0.32.5,
+The block runs in bash and zsh. A backend whose model is not cached prints a
+`smoke:` line saying nothing was run, followed by `exit 2` and the command, so a
+skipped backend is never mistaken for a pass. The block's own status is nonzero
+if any run failed or was skipped.
+
+Kyutai runs from its own `.venv-kyutai`. Result with every default model cached (mlx 0.32.5,
 mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
 
 | Backend | Scenarios passed | S9 |

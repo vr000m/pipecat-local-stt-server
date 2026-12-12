@@ -413,7 +413,11 @@ _ensure-extra backend python='' plist='':
       whisper)  extra="mlx";      probe="import mlx_whisper" ;;
       parakeet) extra="parakeet"; probe="import parakeet_mlx" ;;
       nemotron) extra="nemotron"; probe="from mlx_audio.stt import load" ;;
-      cohere)   extra="cohere";   probe="from mlx_audio.stt import load" ;;
+      # cohere also needs mlx-audio at its floor (backend.start() refuses an older
+      # wheel: it imports fine but lacks cohere_asr_v2). The floor is read from
+      # the one shared module, loaded by path because the probed interpreter may
+      # not be able to import stt_server.
+      cohere)   extra="cohere";   probe="from mlx_audio.stt import load; import importlib.util as u; s = u.spec_from_file_location('m', 'stt_server/backends/_mlx_audio.py'); m = u.module_from_spec(s); s.loader.exec_module(m); raise SystemExit(not m.cohere_floor_met())" ;;
       kyutai)   extra="kyutai";   probe="import moshi_mlx" ;;
       # moonshine also needs the exact pin (backend.start() refuses any other
       # version: an older wheel imports but lacks the API and the model URLs).

@@ -109,8 +109,13 @@ mlx-audio splits audio longer than 35 s into windows. The server's
   under 4 s. On both models, `auto` decoded the 2.2 s English test clip correctly.
 - **`transcript_mode`:** `clean` (the default) drops fillers such as "um", "uh"
   and "you know" and most stutters; `verbatim` keeps them. Set
-  `PIPECAT_STT_COHERE_TRANSCRIPT_MODE=verbatim` to change it. The two modes were
-  checked on both models with synthetic speech only.
+  `PIPECAT_STT_COHERE_TRANSCRIPT_MODE=verbatim` to change it. For a LaunchAgent,
+  export it before `just stt-install cohere` (or `scripts/install_stt_agent.sh
+  install`): the installer writes it into the plist, because launchd gives the
+  agent no other environment. Only `clean` and `verbatim` are accepted (case and
+  surrounding spaces are ignored); anything else fails the install. Export it on
+  every reinstall, since an install without it renders the default. The two modes
+  were checked on both models with synthetic speech only.
 
 #### Choosing the 2B or Nano model
 

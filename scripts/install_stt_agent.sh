@@ -47,6 +47,9 @@
 #                       CohereLabs/cohere-transcribe-2.0 for cohere,
 #                       kyutai/stt-1b-en_fr-mlx for kyutai, medium-streaming@en for
 #                       moonshine; spec grammar [<arch>][@<lang>[,<lang>...]])
+#   PIPECAT_STT_COHERE_TRANSCRIPT_MODE  cohere backend only: clean|verbatim, written into the
+#                       plist so the agent sees it (launchd passes no other environment).
+#                       Anything else fails the install; ignored for other backends.
 #
 # Two-agent install recipe (run Whisper and Parakeet ASR side by side). The
 # default transport is loopback TCP on the backend's canonical port:
@@ -699,7 +702,15 @@ render_plist() {
     else
         transport_env=(SOCKET_PATH= HOST="$HOST" PORT="$PORT" AUTH_TOKEN_FILE="$AUTH_TOKEN_FILE")
     fi
+    # The cohere transcript mode is forwarded for the cohere backend only (the
+    # renderer validates it and writes it into EnvironmentVariables); for any other
+    # backend it is cleared so an ambient value never reaches the plist.
+    local cohere_mode=""
+    if [[ "$BACKEND" == "cohere" ]]; then
+        cohere_mode="${PIPECAT_STT_COHERE_TRANSCRIPT_MODE:-}"
+    fi
     env "${transport_env[@]}" \
+        PIPECAT_STT_COHERE_TRANSCRIPT_MODE="$cohere_mode" \
         PYTHON="$PYTHON" REPO_ROOT="$REPO_ROOT" \
         BACKEND="$BACKEND" MODEL="$MODEL" HOME="$HOME" LOG_DIR="$LOG_DIR" \
         PLIST_DST="$PLIST_DST" PIPECAT_STT_LABEL="$LABEL" \

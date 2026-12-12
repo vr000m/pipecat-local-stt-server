@@ -18,6 +18,10 @@ accepts the canonical ``PIPECAT_STT_LABEL`` name or the deprecated
 token is never read from the environment: ``PIPECAT_STT_AUTH_TOKEN`` /
 ``KODA_STT_AUTH_TOKEN`` are REFUSED (a secret in the plist would be readable);
 ``AUTH_TOKEN_FILE`` (a path to a token file) is the supported way.
+
+For the cohere backend only, ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE`` (``clean`` or
+``verbatim``) is written into the plist's ``EnvironmentVariables``; any other value
+is refused.
 """
 
 from __future__ import annotations
@@ -53,6 +57,9 @@ _MODEL_RE = re.compile(r"^[A-Za-z0-9._/@,\-]+$")
 _BACKEND_RE = re.compile(r"^(echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine)$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
 _PORT_RE = re.compile(r"^[0-9]{1,5}$")
+# The values ``CohereBackend`` accepts for its transcript mode.
+_COHERE_MODE_RE = re.compile(r"^(clean|verbatim)$")
+COHERE_MODE_ENV = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
 
 
 def log_basename(label: str) -> str:
@@ -176,6 +183,16 @@ def main() -> None:
         _MODEL_RE,
         "alphanumerics / . _ / @ , -",
     )
+    # launchd gives the agent only the plist's environment, so a cohere transcript
+    # mode set for the installer reaches the server only if it is written here.
+    # Normalised like ``CohereBackend`` reads it (strip, lower-case); blank is unset.
+    cohere_mode: str | None = None
+    if backend == "cohere":
+        raw_mode = env_first(COHERE_MODE_ENV)
+        if raw_mode is not None:
+            cohere_mode = _require(
+                COHERE_MODE_ENV, raw_mode.strip().lower(), _COHERE_MODE_RE, "clean|verbatim"
+            )
     home = _require("HOME", os.environ.get("HOME"), _ABSPATH_RE, "absolute path")
     log_dir = _require("LOG_DIR", os.environ.get("LOG_DIR"), _ABSPATH_RE, "absolute path")
     plist_dst = _require("PLIST_DST", os.environ.get("PLIST_DST"), _ABSPATH_RE, "absolute path")
@@ -207,6 +224,9 @@ def main() -> None:
         "StandardOutPath": str(Path(log_dir) / f"{basename}.log"),
         "StandardErrorPath": str(Path(log_dir) / f"{basename}.err"),
     }
+
+    if cohere_mode is not None:
+        plist["EnvironmentVariables"][COHERE_MODE_ENV] = cohere_mode
 
     if auth_token_file:
         plist["ProgramArguments"] += ["--auth-token-file", auth_token_file]

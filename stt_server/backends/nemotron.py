@@ -57,6 +57,7 @@ from ..protocol import (
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
+from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
 from ._thread_util import DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.nemotron")
@@ -378,23 +379,6 @@ class NemotronBackend(DecodeGuardMixin):
         # mlx-audio. Same bounded drain as ``ParakeetBackend.close()``.
         await self._drain_inflight("nemotron", logger)
         self.abort()
-
-
-# The file patterns ``mlx_audio``'s ``load()`` downloads (``mlx_audio.utils.
-# DEFAULT_ALLOW_PATTERNS``), so prefetch fetches exactly what a decode would.
-_MLX_AUDIO_ALLOW_PATTERNS = (
-    "*.json",
-    "*.safetensors",
-    "*.py",
-    "*.model",
-    "*.tiktoken",
-    "*.txt",
-    "*.jinja",
-    "*.jsonl",
-    "*.yaml",
-    "*.npz",
-    "*.pth",
-)
 
 
 def prefetch_specs(model: str | None) -> list[SnapshotSpec]:

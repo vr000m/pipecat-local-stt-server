@@ -2049,6 +2049,75 @@ def test_smoke_supervised_server_stderr_never_blocks(monkeypatch, tmp_path, star
         assert "LAST-STDERR-LINE" in detail
 
 
+# S9's delayed path stops the child only once it has reached warm-up. Regression:
+# a fixed pause could land while the interpreter was still starting, so a child
+# killed by SIGTERM early (rc -15, no events, no socket) still passed. Which
+# moment the stop lands x what the child does with it: a child that needs 1.5 s
+# to reach warm-up must still get the stop after it announces warm-up (its
+# handler exits 7); the real wrapper must announce it.
+_LATE_WARMUP_SERVER = r"""
+import signal, sys, time
+time.sleep(1.5)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(7))
+print(sys.argv[1], file=sys.stderr, flush=True)
+time.sleep(30)
+"""
+
+
+def _load_supervised(monkeypatch, tmp_path):
+    import wave
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    wav = tmp_path / "s.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\0\0" * 160)
+    argv = ["smoke_supervised.py", "--backend", "echo", "--wav", str(wav)]
+    monkeypatch.setattr(sys, "argv", argv)
+    spec = importlib.util.spec_from_file_location(
+        "smoke_supervised_under_test", REPO_ROOT / "scripts" / "smoke_supervised.py"
+    )
+    sup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sup)
+    return sup
+
+
+def test_smoke_supervised_s9_waits_for_the_delayed_warmup_marker(monkeypatch, tmp_path):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    script = tmp_path / "late.py"
+    script.write_text(_LATE_WARMUP_SERVER)
+    monkeypatch.setattr(sup, "WARMUP_S", 0.1)  # ready too fast for the fixed pause
+    monkeypatch.setattr(
+        sup, "slow_warmup_cmd", lambda _d: [sys.executable, str(script), sup.WARMUP_MARKER]
+    )
+    sup.s_stop_during_warmup("sigterm")
+    name, ok, detail = sup.RESULTS[-1]
+    assert name.startswith("S9-sigterm") and "(delayed warm-up)" in name
+    assert ok, detail
+    assert "rc=7" in detail, f"the stop landed before the child reached warm-up: {detail}"
+
+
+def test_smoke_supervised_s9_fails_when_the_child_never_reaches_warmup(monkeypatch, tmp_path):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    monkeypatch.setattr(sup, "WARMUP_S", 0.1)
+    monkeypatch.setattr(sup, "WARMUP_MARKER_TIMEOUT_S", 1)
+    monkeypatch.setattr(
+        sup, "slow_warmup_cmd", lambda _d: [sys.executable, "-c", "import time; time.sleep(30)"]
+    )
+    sup.s_stop_during_warmup("sigterm")
+    _name, ok, detail = sup.RESULTS[-1]
+    assert not ok and "never reached warm-up" in detail
+
+
+def test_smoke_supervised_delayed_warmup_wrapper_announces_itself(monkeypatch, tmp_path):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    assert sup.WARMUP_MARKER in sup._SLOW_WARMUP
+
+
 # A step interrupted while its group could not be shown stopped: what the
 # KeyboardInterrupt carries -> the interrupted row names the GroupNotStopped
 # too, and the later steps are SKIPPED either way.

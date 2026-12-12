@@ -77,6 +77,10 @@ WARMUP_S = None
 # than that has no real warm-up to interrupt, so S9 runs it with a delayed one.
 MIN_WARMUP_FOR_S9_S = 0.9
 S9_DELAY_S = 3.0
+# The delayed warm-up announces itself on stderr; S9 stops the child only after it
+# appears, since a fixed pause can land before the interpreter reaches warm-up.
+WARMUP_MARKER = "smoke: delayed warm-up begun"
+WARMUP_MARKER_TIMEOUT_S = 60
 
 
 def rec(name, ok, detail=""):
@@ -105,12 +109,13 @@ def cmd(extra=()):
 # warm-up is still pending for a backend that is ready in well under a second.
 # It patches ``stt_server.__main__._warm`` in the child only; no server code
 # changes. The sleep is awaited inside the same task the real warm-up runs in.
-_SLOW_WARMUP = """
+_SLOW_WARMUP = f"""
 import asyncio, sys
 import stt_server.__main__ as m
 _delay = float(sys.argv.pop(1))
 _orig = m._warm
 async def _slow(backend):
+    print({WARMUP_MARKER!r}, file=sys.stderr, flush=True)
     await asyncio.sleep(_delay)
     await _orig(backend)
 m._warm = _slow
@@ -151,6 +156,18 @@ def err_tail(p, n=200):
         return p.errlog.read().decode(errors="replace")[-n:]
     except (AttributeError, OSError, ValueError):
         return ""
+
+
+def wait_for_stderr(p, text, timeout):
+    """True once ``text`` is in P's stderr; False on timeout or when P exits first."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if text in err_tail(p, 100_000):
+            return True
+        if p.poll() is not None:
+            return text in err_tail(p, 100_000)
+        time.sleep(0.05)
+    return False
 
 
 def spawn(extra=()):
@@ -328,7 +345,14 @@ def s_stop_during_warmup(kind):
     )
     cleanup()
     p = server_popen(slow_warmup_cmd(S9_DELAY_S)) if delayed else spawn()
-    time.sleep(0.4)
+    if delayed:
+        if not wait_for_stderr(p, WARMUP_MARKER, WARMUP_MARKER_TIMEOUT_S):
+            p.kill()
+            p.wait()
+            rec(name, False, f"child never reached warm-up; stderr tail: {err_tail(p)!r}")
+            return
+    else:
+        time.sleep(0.4)
     if kind == "eof":
         p.stdin.close()
     elif kind == "both":

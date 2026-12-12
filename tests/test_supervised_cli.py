@@ -608,7 +608,7 @@ def _reset(*_a, **_k):
     raise ConnectionResetError("model host hung up")
 
 
-@pytest.mark.parametrize("backend_name", ["parakeet", "nemotron", "kyutai"])
+@pytest.mark.parametrize("backend_name", ["parakeet", "nemotron", "cohere", "kyutai"])
 def test_backend_model_fetch_connection_error_is_download_error(monkeypatch, backend_name):
     """Only the backend's fetch-and-load call is tagged as the download phase."""
     if backend_name == "parakeet":
@@ -617,6 +617,10 @@ def test_backend_model_fetch_connection_error_is_download_error(monkeypatch, bac
         _fake_modules(monkeypatch, parakeet_mlx={"from_pretrained": _reset})
     elif backend_name == "nemotron":
         from stt_server.backends.nemotron import NemotronBackend as cls
+
+        _fake_modules(monkeypatch, mlx_audio={}, **{"mlx_audio.stt": {"load": _reset}})
+    elif backend_name == "cohere":
+        from stt_server.backends.cohere import CohereBackend as cls
 
         _fake_modules(monkeypatch, mlx_audio={}, **{"mlx_audio.stt": {"load": _reset}})
     else:

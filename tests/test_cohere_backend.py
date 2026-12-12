@@ -361,8 +361,10 @@ async def test_start_without_extra_is_actionable(mod, monkeypatch):
     ("raw", "expected"),
     [("0.6.10", (0, 6, 10)), ("0.6.10.dev1", (0, 6, 10)), ("0.6.10rc1", (0, 6, 10)), ("1", (1,))],
 )
-def test_version_tuple(mod, raw, expected):
-    assert mod._version_tuple(raw) == expected
+def test_version_tuple(raw, expected):
+    from stt_server.backends._mlx_audio import version_tuple
+
+    assert version_tuple(raw) == expected
 
 
 # --- concurrency ------------------------------------------------------------
@@ -385,7 +387,104 @@ async def test_overlapping_decodes_serialise(mod, fake):
     assert len(fake.model.calls) == 2
 
 
-async def test_close_drains_inflight(mod, fake):
+async def test_cancelled_while_queued_on_thread_lock_is_not_decoded(mod, fake):
+    """A stream cancelled after its decode thread queued on the thread lock decodes nothing."""
+    fake.model.gate = threading.Event()
     b = mod.CohereBackend(model="fake-cohere")
-    await _drive(b)
-    await b.close()
+
+    first = await b.open_stream(language="en")
+    await first.feed(_pcm())
+    first_end = asyncio.create_task(first.end())
+    await asyncio.sleep(0.2)  # first decode holds the thread lock on the gate
+    first_end.cancel()  # frees the asyncio lock; its thread still holds the thread lock
+    await asyncio.sleep(0)
+
+    second = await b.open_stream(language="en")
+    await second.feed(_pcm())
+    second_end = asyncio.create_task(second.end())
+    await asyncio.sleep(0.2)  # second decode thread now blocks on the thread lock
+    await second.cancel()
+
+    fake.model.gate.set()
+    await asyncio.wait_for(second_end, timeout=3.0)
+    assert len(fake.model.calls) == 1  # only the first decode reached generate()
+    assert [ev async for ev in second.events()] == []
+    assert b._wait_inflight_drained(1.0) is True  # in-flight count back to zero
+
+
+async def test_close_waits_for_inflight_decode(mod, fake):
+    fake.model.gate = threading.Event()
+    b = mod.CohereBackend(model="fake-cohere")
+    stream = await b.open_stream(language="en")
+    await stream.feed(_pcm())
+    end_task = asyncio.create_task(stream.end())
+    await asyncio.sleep(0.2)  # decode is blocked on the gate, in flight
+    assert b._wait_inflight_drained(0.01) is False
+
+    asyncio.get_running_loop().call_later(0.3, fake.model.gate.set)
+    await asyncio.wait_for(b.close(), timeout=3.5)
+
+    assert fake.model.gate.is_set()  # close() did not return before the decode could finish
+    await asyncio.wait_for(end_task, timeout=3.0)
+    assert b._wait_inflight_drained(0) is True
+
+
+async def test_close_warns_when_decode_outlives_the_drain(mod, fake, caplog):
+    fake.model.gate = threading.Event()
+    b = mod.CohereBackend(model="fake-cohere")
+    stream = await b.open_stream(language="en")
+    await stream.feed(_pcm())
+    end_task = asyncio.create_task(stream.end())
+    await asyncio.sleep(0.2)
+    try:
+        with caplog.at_level("WARNING", logger="stt_server.backends.cohere"):
+            await b._drain_inflight("cohere", mod.logger, timeout_s=0.1)
+        assert "in-flight decode did not finish" in caplog.text
+    finally:
+        fake.model.gate.set()
+        await asyncio.wait_for(end_task, timeout=3.0)
+
+
+# --- prefetch completeness --------------------------------------------------
+
+_LOADER_FILES = frozenset({"config.json", "model.safetensors", "tokenizer.json"})
+_EXTRAS = frozenset(
+    {"fp8_scales.safetensors", "tokenizer_config.json", "alignment_tokenizer/x.json"}
+)
+
+
+@pytest.mark.parametrize("repo_name", ["default", "nano"])
+@pytest.mark.parametrize("drop", sorted(_LOADER_FILES | {None}, key=str))
+def test_prefetch_required_tracks_what_the_loader_opens(mod, tmp_path, repo_name, drop):
+    """Complete iff ``config.json``, a ``model*.safetensors`` and ``tokenizer.json`` exist.
+
+    ``fp8_scales.safetensors`` ships in both pinned snapshots; it is calibration
+    metadata the loader ignores, so it must never stand in for the weights.
+    """
+    from stt_server.prefetch import _complete
+
+    model = backends.DEFAULT_COHERE_MODEL if repo_name == "default" else backends.COHERE_NANO_MODEL
+    (spec,) = mod.prefetch_specs(model)
+    for name in (_LOADER_FILES - {drop}) | _EXTRAS:
+        f = tmp_path / name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+    assert _complete(tmp_path, spec.required) is (drop is None)
+
+
+def test_prefetch_required_accepts_sharded_weights(mod, tmp_path):
+    from stt_server.prefetch import _complete
+
+    (spec,) = mod.prefetch_specs(None)
+    for name in ("config.json", "tokenizer.json", "model-00001-of-00002.safetensors"):
+        (tmp_path / name).write_text("x")
+    assert _complete(tmp_path, spec.required) is True
+
+
+def test_prefetch_required_rejects_calibration_file_only(mod, tmp_path):
+    from stt_server.prefetch import _complete
+
+    (spec,) = mod.prefetch_specs(None)
+    for name in ("config.json", "fp8_scales.safetensors"):
+        (tmp_path / name).write_text("x")
+    assert _complete(tmp_path, spec.required) is False

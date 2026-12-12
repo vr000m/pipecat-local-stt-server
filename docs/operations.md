@@ -51,9 +51,13 @@ The `just` recipes carry the canonical labels for you.
 Configure the installer with `PIPECAT_STT_LABEL`, `PIPECAT_STT_BACKEND`,
 `PIPECAT_STT_HOST`, `PIPECAT_STT_PORT`, and `PIPECAT_STT_SOCKET`.
 Legacy `KODA_STT_*` aliases remain supported where they exist; `HOST`, `PORT`,
-and `AUTH_TOKEN_FILE` have no `KODA_` alias. Uninstall reads the socket path
-from the installed plist, not the environment, and waits for the old job to
-unload before cleanup. See [Socket agents](#socket-agents-opt-in).
+and `AUTH_TOKEN_FILE` have no `KODA_` alias. For the `cohere` backend the
+installer also forwards `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` (`clean` or
+`verbatim`) into the plist's environment; it is ignored for other backends, and
+`just stt-install cohere` also checks that the installed mlx-audio meets the
+backend's minimum version before it skips the dependency sync. Uninstall reads
+the socket path from the installed plist, not the environment, and waits for the
+old job to unload before cleanup. See [Socket agents](#socket-agents-opt-in).
 
 ## Everyday commands
 

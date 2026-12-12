@@ -2183,6 +2183,7 @@ def test_ensure_extra_kyutai_present_does_not_sync(tmp_path):
         ("whisper", "mlx", "import mlx_whisper"),
         ("parakeet", "parakeet", "import parakeet_mlx"),
         ("nemotron", "nemotron", "from mlx_audio.stt import load"),
+        ("cohere", "cohere", "from mlx_audio.stt import load"),
         ("moonshine", "moonshine", "import moonshine_voice"),
     ],
 )
@@ -2210,7 +2211,60 @@ def test_ensure_extra_shared_venv_arms_never_touch_kyutai_venv(tmp_path, backend
     assert probe in _read(logs["main"])
 
 
-@pytest.mark.parametrize("backend", ["whisper", "parakeet", "nemotron", "moonshine"])
+# The cohere probe must reject an mlx-audio older than the floor that
+# CohereBackend.start() enforces, or `stt-install cohere` skips the sync on a shared
+# venv holding an older wheel and the agent crash-loops. Runs the real probe under
+# a real interpreter against a fake mlx_audio of each version. State space: installed
+# version (below / at / above the floor) x probe outcome (ready / needs sync).
+@pytest.mark.parametrize(
+    "version,ready",
+    [
+        ("0.4.4", False),
+        ("0.6.9", False),
+        ("0.6.10", True),
+        ("0.6.10.dev1", True),
+        ("0.6.11", True),
+        ("0.7.0", True),
+        ("1.0", True),
+    ],
+)
+def test_ensure_extra_cohere_probe_enforces_the_backend_floor(tmp_path, version, ready):
+    site = tmp_path / "fakesite"
+    (site / "mlx_audio" / "stt").mkdir(parents=True)
+    (site / "mlx_audio" / "__init__.py").write_text("")
+    (site / "mlx_audio" / "stt" / "__init__.py").write_text("def load(*a, **k):\n    return None\n")
+    dist = site / f"mlx_audio-{version}.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(f"Metadata-Version: 2.1\nName: mlx-audio\nVersion: {version}\n")
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    home = _home_with_agents(tmp_path, [])
+    res = _run_just(
+        ["_ensure-extra", "cohere", sys.executable],
+        home=home,
+        stub_dir=stub_dir,
+        extra_env={"PIPECAT_STT_SKIP_DEP_SYNC": "", "PYTHONPATH": str(site)},
+    )
+    assert not any(ln.startswith("uv sync") for ln in _argv_lines(argv_log))
+    if ready:
+        assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+        assert "already present" in res.stdout
+    else:
+        # An interpreter that is not the default venv cannot be fixed by a sync.
+        assert res.returncode != 0, f"stdout={res.stdout!r}"
+        assert "cannot run" in res.stderr
+
+
+def test_cohere_probe_and_backend_share_one_floor():
+    """The justfile probe takes the floor from the module `start()` uses, not a copy."""
+    from stt_server.backends import _mlx_audio, cohere
+
+    text = (REPO_ROOT / "justfile").read_text()
+    assert "stt_server/backends/_mlx_audio.py" in text and "cohere_floor_met" in text
+    assert cohere.COHERE_MIN_MLX_AUDIO is _mlx_audio.COHERE_MIN_MLX_AUDIO
+    assert not re.search(r"0\.6\.10|\(0, 6, 10\)", text)
+
+
+@pytest.mark.parametrize("backend", ["whisper", "parakeet", "nemotron", "cohere", "moonshine"])
 def test_ensure_extra_shared_arms_ignore_ambient_uv_project_environment(tmp_path, backend):
     """Regression: an exported ``UV_PROJECT_ENVIRONMENT`` (e.g. left over from a
     kyutai session) must NOT be inherited by the shared-venv sync, or the extra

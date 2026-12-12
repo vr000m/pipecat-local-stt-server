@@ -33,6 +33,12 @@ from ..env import env_first
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_COHERE_MODEL, pinned_revision
+from ._mlx_audio import (
+    ALLOW_PATTERNS,
+    COHERE_MIN_MLX_AUDIO,
+    cohere_floor_met,
+    installed_version,
+)
 from ._thread_util import DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.cohere")
@@ -41,42 +47,6 @@ logger = logging.getLogger("stt_server.backends.cohere")
 SUPPORTED_LANGUAGES = frozenset(
     {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"}
 )
-
-# What ``mlx_audio``'s ``load()`` downloads (``mlx_audio.utils.DEFAULT_ALLOW_PATTERNS``),
-# so prefetch fetches exactly what a decode would. Same list as ``nemotron.py``.
-_MLX_AUDIO_ALLOW_PATTERNS = (
-    "*.json",
-    "*.safetensors",
-    "*.py",
-    "*.model",
-    "*.tiktoken",
-    "*.txt",
-    "*.jinja",
-    "*.jsonl",
-    "*.yaml",
-    "*.npz",
-    "*.pth",
-)
-
-
-MIN_MLX_AUDIO = (0, 6, 10)  # first release carrying ``cohere_asr_v2``
-
-
-def _version_tuple(version: str) -> tuple[int, ...]:
-    """Leading numeric release components of ``version`` ("0.6.10.dev1" -> (0, 6, 10))."""
-    parts: list[int] = []
-    for piece in version.split("."):
-        digits = ""
-        for ch in piece:
-            if not ch.isdigit():
-                break
-            digits += ch
-        if not digits:
-            break
-        parts.append(int(digits))
-        if digits != piece:
-            break
-    return tuple(parts)
 
 
 def _normalize_language(language: str | None) -> str:
@@ -155,6 +125,11 @@ class _CohereStream:
             # load inside it, so a decode whose awaiter was cancelled still blocks
             # the next one and a first-ever ``load`` cannot race a ``generate``.
             with self._thread_lock:
+                if self._cancelled:
+                    # Cancelled while queued for the lock: nobody will read the
+                    # result, so skip the load and decode instead of delaying the
+                    # active clients behind them.
+                    return ""
                 model = self._backend._get_model()  # lazy load; may raise
                 # Array input + ``sample_rate``, ``language`` and ``transcript_mode``,
                 # verified live on 0.6.10. Long audio is split into 35 s windows by
@@ -235,17 +210,12 @@ class CohereBackend(DecodeGuardMixin):
                 f"({missing}) -- run: uv sync --extra cohere --inexact"
             ) from exc
         # An older mlx-audio imports fine but has no ``cohere_asr_v2``, so ``load()``
-        # would only fail on the first decode; fail here instead.
-        import importlib.metadata as md
-
-        try:
-            version = md.version("mlx-audio")
-        except md.PackageNotFoundError:  # pragma: no cover - import above succeeded
-            return
-        if _version_tuple(version) < MIN_MLX_AUDIO:
+        # would only fail on the first decode; fail here instead. The installer's
+        # probe makes the same call (``cohere_floor_met``).
+        if not cohere_floor_met():
             raise ModuleNotFoundError(
-                f"cohere needs mlx-audio>={'.'.join(map(str, MIN_MLX_AUDIO))} "
-                f"(found {version}) -- run: uv sync --extra cohere --inexact"
+                f"cohere needs mlx-audio>={'.'.join(map(str, COHERE_MIN_MLX_AUDIO))} "
+                f"(found {installed_version()}) -- run: uv sync --extra cohere --inexact"
             )
 
     async def open_stream(self, *, language: str | None = None) -> _CohereStream:
@@ -264,7 +234,10 @@ def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
         SnapshotSpec(
             repo,
             revision=pinned_revision(repo),
-            allow_patterns=_MLX_AUDIO_ALLOW_PATTERNS,
-            required=("config.json", "*.safetensors"),
+            allow_patterns=ALLOW_PATTERNS,
+            # What the loader opens: ``model*.safetensors`` (it globs exactly that, and
+            # ``fp8_scales.safetensors`` is calibration metadata that a bare
+            # ``*.safetensors`` would accept) and ``tokenizer.json``.
+            required=("config.json", "model*.safetensors", "tokenizer.json"),
         )
     ]

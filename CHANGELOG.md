@@ -16,7 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is the default and `--model CohereLabs/cohere-transcribe-2.0-nano` selects the
   450M model; both are pinned. It supports 14 languages, and `PIPECAT_STT_COHERE_TRANSCRIPT_MODE`
   chooses `clean` (default, drops fillers) or `verbatim`. LaunchAgent label
-  `pipecat.stt-server.cohere`, canonical port 10065. See
+  `pipecat.stt-server.cohere`, canonical port 10065. The installer forwards
+  `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` into the LaunchAgent plist (only `clean` or
+  `verbatim`; other values fail the install), and `just stt-install cohere` treats
+  an mlx-audio older than 0.6.10 as missing and upgrades it. See
   [docs/backends.md](docs/backends.md#cohere).
 
 ### Fixed
