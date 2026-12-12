@@ -59,3 +59,11 @@ install models or modify LaunchAgents to validate prose changes.
   (23m 40s). The sandboxed attempt was stopped after socket creation failed
   with `EPERM`; the rerun completed without failures.
 - No runtime, script, test, manifest, or lockfile changes.
+
+## Ownership update (2026-12-11)
+
+The [testing and backend documentation follow-up](20261211-docs-testing-backends.md)
+keeps verification workflows in [Testing](../testing.md) and moves the
+benchmark material and runner internals to [Benchmarks](../benchmarks.md) and
+the [smoke harness reference](../smoke-harness.md). Links to moved sections
+land on forwarding links.

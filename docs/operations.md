@@ -9,7 +9,8 @@ the [README](../README.md). Choose a model in [Backends and models](backends.md)
 - [Choose an endpoint](#per-backend-port-convention)
 - [Check server health](#checking-server-health)
 - [Transport security](security.md)
-- [Testing and benchmarks](testing.md)
+- [Testing](testing.md)
+- [Benchmarks](benchmarks.md)
 
 ## Installing agents
 
@@ -282,7 +283,7 @@ for ownership, cleanup, and mixed-version upgrade rules.
 
 ### A/B benchmark — Whisper vs Parakeet
 
-See [A/B benchmarks](testing.md#ab-benchmark-whisper-vs-parakeet).
+See the [Whisper–Parakeet benchmark](benchmarks.md#ab-benchmark-whisper-vs-parakeet).
 
 ## Smoke tests (`just smoke`)
 
@@ -327,6 +328,6 @@ the whole process and also turns on the `websockets` library's DEBUG output,
 which can include audio, transcripts and auth headers: use it only on a
 trusted local run and do not keep those logs.
 
-Peak RSS (`server.status`) for Nemotron is about 2.2 GB when decoding through
-`generate()` and grows with utterance length on the one-shot path, to about
-2.8 GB at 30 s and 3.0 GB at 60 s.
+Use peak RSS from `server.status` to track process memory. See the
+[Nemotron measurements](benchmarks.md#nemotron-decode-timings) for the
+observed difference between the two paths.

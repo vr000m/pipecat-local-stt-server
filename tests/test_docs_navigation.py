@@ -15,6 +15,7 @@ MARKDOWN = [README, *DOCS]
 
 _LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\((<[^>]+>|[^\s)]+)")
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_EXPLICIT_ANCHOR_RE = re.compile(r'<a id="([^"]+)"></a>')
 
 
 def _text(path: Path) -> str:
@@ -22,7 +23,7 @@ def _text(path: Path) -> str:
 
 
 def _anchors(path: Path) -> set[str]:
-    """Return GitHub-style heading slugs, excluding fenced code blocks."""
+    """Return heading slugs and explicit anchors outside fenced code blocks."""
     anchors: set[str] = set()
     counts: Counter[str] = Counter()
     fenced = False
@@ -30,7 +31,10 @@ def _anchors(path: Path) -> set[str]:
         if line.startswith("```"):
             fenced = not fenced
             continue
-        if fenced or (match := _HEADING_RE.match(line)) is None:
+        if fenced:
+            continue
+        anchors.update(_EXPLICIT_ANCHOR_RE.findall(line))
+        if (match := _HEADING_RE.match(line)) is None:
             continue
         heading = re.sub(r"<[^>]+>", "", match.group(2)).replace("`", "")
         slug = re.sub(r"[^\w\- ]", "", heading.lower(), flags=re.UNICODE)
@@ -91,6 +95,21 @@ def test_readme_is_a_compact_safe_landing_page() -> None:
         "adding-a-backend",
     ):
         assert f'<a id="{anchor}"></a>' in text
+
+
+def test_moved_testing_topics_keep_their_previous_anchors() -> None:
+    testing_anchors = _anchors(REPO_ROOT / "docs" / "testing.md")
+    assert {
+        "testing-and-benchmarks",
+        "timeouts-and-interruption",
+        "launchd-harness-isolation",
+        "checking-real-agents-remain-unchanged",
+        "teardown-and-spare-resources",
+        "ab-benchmark-whisper-vs-parakeet",
+        "cohere-decode-timings",
+        "nemotron-decode-timings",
+    } <= testing_anchors
+    assert "latency-benchmark" in _anchors(REPO_ROOT / "docs" / "backends.md")
 
 
 def test_detailed_guides_do_not_depend_on_readme_anchors() -> None:

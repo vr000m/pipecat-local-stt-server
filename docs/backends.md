@@ -5,7 +5,7 @@
 > deployment, see [Operations](operations.md#multi-backend-operation).
 
 - [Choose and install a backend](#choosing-a-backend)
-- [Configure Moonshine](#moonshine)
+- Configure [Nemotron](#nemotron), [Cohere](#cohere), or [Moonshine](#moonshine)
 - [Select a model or revision](#models-and-revisions)
 - [Prefetch and check the cache](#prefetching-and-cache-checks)
 - [Tune Whisper](#whisper-hallucination-suppression)
@@ -16,15 +16,15 @@ The server loads exactly one ASR backend at launch. Clients select an endpoint,
 not a backend: to compare Whisper and Parakeet, run two servers on different
 endpoints and point the client at the one you want.
 
-| `--backend` | Install | Default model | Notes |
+| `--backend` | Install | Default model | Selection notes |
 |---|---|---|---|
 | `echo` | base package | none | Test and smoke-check backend; returns deterministic output. |
 | `mlx` | `uv sync --extra mlx --inexact` | `mlx-community/whisper-large-v3-turbo` | MLX Whisper on Apple silicon. |
 | `parakeet` | `uv sync --extra parakeet --inexact` | `mlx-community/parakeet-tdt-0.6b-v3` | Writes raw utterance audio (PII) to a private per-process `0700` temporary directory and removes it on close. |
-| `nemotron` | `uv sync --extra nemotron --inexact` | `mlx-community/nemotron-3.5-asr-streaming-0.6b` | Requires `mlx-audio>=0.4.4`. Where mlx-audio's `generate()` encodes in streaming chunks (measured slower on 0.6.x), it decodes utterances up to 60 s in one encoder pass. A check when the model loads turns the one-shot pass off for the process if it does not apply (a non-streaming `generate()`, a checkpoint whose attention window would differ from `generate()`'s, a front end not at 16 kHz) or does not work with the installed mlx-audio; utterances shorter than 50 ms or longer than 60 s, and an utterance whose one-shot decode fails, use `generate()`; raw utterance audio (PII) goes to a private temporary WAV only on that `generate()` path, with the same boundary as Parakeet. The one-shot pass peaks at about 2.8 GB (30 s) to 3.0 GB (60 s), against a flat 2.2 GB for `generate()`, which is why it is capped at 60 s. `--log-level DEBUG` logs each decode's audio length, time and path without the transcript. |
-| `cohere` | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` | Cohere Transcribe 2 (2.15B, Apache-2.0) via mlx-audio; needs `mlx-audio>=0.6.10`. `--model CohereLabs/cohere-transcribe-2.0-nano` selects the 450M model, about 2x faster. Both are pinned to the revisions tested. Commit-oriented, 14 languages; see [Cohere](#cohere). |
-| `kyutai` | `uv sync --extra kyutai` | `kyutai/stt-1b-en_fr-mlx` | English and French; CC-BY-4.0; Python 3.12; runs from its own `.venv-kyutai` because its MLX pins conflict with the other extras. |
-| `moonshine` | `uv sync --extra moonshine --inexact` | `medium-streaming@en` | Moonshine Voice on CPU (ONNX Runtime, no MLX); commit-oriented. `--model` is a spec, not a repo id; see [Moonshine](#moonshine). |
+| `nemotron` | `uv sync --extra nemotron --inexact` | `mlx-community/nemotron-3.5-asr-streaming-0.6b` | [One-shot decode](#nemotron) for eligible utterances up to 60 s. |
+| `cohere` | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` | [2B and Nano models](#choosing-the-2b-or-nano-model), 14 languages, clean or verbatim output. |
+| `kyutai` | [Separate Python 3.12 environment](operations.md#kyutai-agent-and-its-own-venv) | `kyutai/stt-1b-en_fr-mlx` | Streaming English and French (CC-BY-4.0). |
+| `moonshine` | `uv sync --extra moonshine --inexact` | `medium-streaming@en` | [CPU decoding](#moonshine) via ONNX Runtime, with an explicit set of languages. |
 
 Missing extras fail with an actionable `uv sync --extra <name> --inexact`
 message. `just stt-install kyutai` creates the separate Python 3.12 environment
@@ -56,31 +56,42 @@ uv run --no-sync python -m stt_server serve --backend cohere \
 ```
 
 Kyutai decodes in memory through `moshi_mlx`. Its extra pins an older MLX stack
-and must not be installed alongside the other MLX extras. Run it through its
-dedicated environment or use `just stt-install kyutai`.
+and uses its own `.venv-kyutai`. On cancellation, Kyutai stops at the next 80 ms
+frame and skips a queued decode. The other backends finish a decode after it
+starts.
+
+### Nemotron
+
+Nemotron requires `mlx-audio>=0.4.4`. When mlx-audio's `generate()` encodes in
+streaming chunks, the backend can decode a 50 ms to 60 s utterance in a single
+encoder pass. A load-time check disables that path for the process if
+`generate()` already decodes in one pass, the attention window would differ,
+the audio front end uses a sample rate other than 16 kHz, or the installed
+mlx-audio is incompatible. Utterances outside that duration range and failed
+one-shot decodes fall back to `generate()`.
+
+The `generate()` path writes raw utterance audio (PII) to a private temporary
+WAV with the same storage and cleanup boundary as Parakeet. The one-shot path
+uses more memory as clip length grows, which is why it has a 60 s limit. See the
+[measured timings and memory](benchmarks.md#nemotron-decode-timings) and
+[decode diagnostics](operations.md#nemotron-decode-path-and-memory).
 
 ### Cohere
 
-Cohere Transcribe 2 has no native streaming, so the backend buffers the
-utterance and decodes once at end of speech, like the other backends. The audio
-goes to mlx-audio as an in-memory array and never touches disk. mlx-audio splits
-audio longer than 35 s into windows itself, so no length cap applies; warm
-decodes of a 36 s, 120 s and 300 s clip took 0.5 s, 1.5 s and 3.8 s on the 2B
-model and 0.22 s, 0.66 s and 1.7 s on Nano (mlx-audio 0.6.10). The full table is
-in [Cohere decode timings](testing.md#cohere-decode-timings).
+Cohere Transcribe 2 (Apache-2.0) requires `mlx-audio>=0.6.10`. The backend
+decodes once per commit and keeps the utterance in memory throughout.
+mlx-audio splits audio longer than 35 s into windows. The server's
+[default uncommitted audio limit](protocol.md#audio-buffer-limit) is 300 s.
 
 - **Languages:** `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`,
-  `pt`, `vi`, `zh`. A client `auto`, blank or missing `language` means detect,
-  as for the other backends. mlx-audio returns no detected-language label. Any
-  other code fails that session's decode with `BACKEND_ERROR` instead of
-  guessing. Cohere recommends passing the language for clips under 4 s; the 2.2 s
-  English test clip decoded correctly with `auto` on both models.
+  `pt`, `vi`, `zh`. A client `auto`, blank or missing `language` means detect.
+  mlx-audio returns no detected-language label. An unsupported code fails the
+  decode with `BACKEND_ERROR`. Cohere recommends passing the language for clips
+  under 4 s. On both models, `auto` decoded the 2.2 s English test clip correctly.
 - **`transcript_mode`:** `clean` (the default) drops fillers such as "um", "uh"
   and "you know" and most stutters; `verbatim` keeps them. Set
   `PIPECAT_STT_COHERE_TRANSCRIPT_MODE=verbatim` to change it. The two modes were
   checked on both models with synthetic speech only.
-- **Models:** the 2B and Nano repos are both pinned in `PINNED_REVISIONS`; any
-  other `--model` follows the repo's `main`.
 
 #### Choosing the 2B or Nano model
 
@@ -88,28 +99,22 @@ in [Cohere decode timings](testing.md#cohere-decode-timings).
 |---|---|---|
 | Repo | `CohereLabs/cohere-transcribe-2.0` | `CohereLabs/cohere-transcribe-2.0-nano` |
 | Size | 2.15B parameters | 0.45B parameters |
-| Weights in memory | 4.04 GB | 0.87 GB |
-| Warm decode, 8.4 s clip | 0.13 s | 0.06 s |
 
-Both models take the same languages and settings, and their text differs by a
-few characters on 2 to 5 minute clips. Use the 2B by default and Nano where
-memory or latency matters more. Memory and timings by clip length are in
-[Cohere decode timings](testing.md#cohere-decode-timings).
+Both models take the same languages and settings. Use 2B by default and Nano
+when memory or latency matters more. See the
+[Cohere decode timings and memory measurements](benchmarks.md#cohere-decode-timings).
 
-- **One model per agent.** The model is fixed when the agent starts, and a
-  session cannot choose it. To switch, reinstall with
-  `PIPECAT_STT_MODEL=CohereLabs/cohere-transcribe-2.0-nano`; that replaces the
-  agent on `pipecat.stt-server.cohere`, port 10065.
-- **Both at once** needs a second agent with its own `PIPECAT_STT_LABEL` and
-  `PIPECAT_STT_PORT`, since the canonical label and port belong to one model.
-- **Reading the running model:** `server.status` returns
-  `backend: {name, model}` (see [Operations](operations.md)), so a client can
-  show which model is loaded.
-- **Per session, a client sets only `language`.** `transcript_mode` is a server
-  setting, and there is no model or mode field in the session.
-- **No partial transcripts.** The backend decodes once at end of speech and sends
-  one `delta` followed by `completed`, so a client should not expect interim
-  text from it.
+- **Switch the canonical agent to Nano.** Run
+  `PIPECAT_STT_MODEL=CohereLabs/cohere-transcribe-2.0-nano just stt-install cohere`.
+  This replaces `pipecat.stt-server.cohere` on port 10065.
+- **Run both models.** Use the [installer directly](operations.md#per-backend-port-convention)
+  for a second agent with its own label and endpoint. Set `PIPECAT_STT_BACKEND=cohere`
+  and `PIPECAT_STT_MODEL` to that agent's model.
+- **Check the running model.** [`server.status`](operations.md#checking-server-health)
+  returns `backend: {name, model}`.
+- **Configure a session.** Set `language` on the session. The agent fixes the
+  model and `transcript_mode`. A nonempty result emits one final-sized `delta`
+  followed by `completed`. An empty result emits `completed` alone.
 
 ### Moonshine
 
@@ -185,16 +190,8 @@ removing models is the operator's or the supervising tool's job.
 
 #### Latency benchmark
 
-`scripts/benchmark_moonshine_latency.py` measures, against a running
-moonshine server, the p50 from `commit` to `transcription.completed` for 3, 5,
-and 10 s utterances fed in real time (JSON key `one_shot_p50_s` with
-`--json-out`), plus the library `stop()` flush after a streamed feed. Run it
-with `uv run --inexact python scripts/benchmark_moonshine_latency.py --uri
-ws://127.0.0.1:9965/` (or `--socket <path>`; token from `--auth-token-file` or
-`STT_WS_TOKEN`). The run refuses a server whose `server.hello` does not report
-the `moonshine` backend, before it sends any audio. It fails on a server
-`error` event, and after 60 s (`TERMINAL_TIMEOUT_S`) if no terminal event
-arrives. `--lengths` accepts only positive integers.
+See the [Moonshine latency benchmark](benchmarks.md#moonshine-latency) for the
+command and measured intervals.
 
 ## Models and revisions
 
@@ -208,19 +205,17 @@ uv run --no-sync python -m stt_server serve --backend mlx \
   --socket-path ~/Library/Caches/pipecat-stt/stt.sock
 ```
 
-The four Hugging Face defaults (not Moonshine) are pinned to commits in
-`stt_server.backends.PINNED_REVISIONS`. Both `serve` and `prefetch` use those
-pins, so a model repository changing its `main` branch cannot silently change a
-default deployment. A non-default repository ID follows that repository's
-`main`. MLX Whisper, Parakeet, and Nemotron local paths follow the files on
-disk. Kyutai accepts Hub repository IDs only: `prefetch` rejects a local path,
-while `serve` passes an explicit value to the Hub as a repository ID and fails
-during model load if it is a path.
+For Hugging Face models, `serve` and `prefetch` look up the exact repository ID
+in [`PINNED_REVISIONS`](../stt_server/backends/__init__.py). The registry pins the
+Hugging Face defaults and Cohere Nano to commits. Other Hub repository IDs
+follow their `main` branch. Supported local model paths follow the files on
+disk. Kyutai accepts Hub repository IDs only. Its `prefetch` rejects a local
+path, and `serve` passes an explicit value to the Hub as a repository ID and
+fails to load it if it is a path. Moonshine uses its
+[package version and model manifest](#cache-and-pinning).
 
-To move a default pin, update `PINNED_REVISIONS`, run live decode tests against
-the new revision, and prefetch it before restarting agents. On cancellation,
-Kyutai stops at the next 80 ms frame and skips a queued decode; the other
-backends finish a decode after it starts.
+To move a pin, update `PINNED_REVISIONS`, run live decode tests against the new
+revision, and prefetch it before restarting agents.
 
 Common Whisper choices:
 

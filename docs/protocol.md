@@ -11,6 +11,12 @@
 - `session.close`
 - `session.cancel`
 
+### Audio buffer limit
+
+By default, a session can buffer up to 300 s of uncommitted 16 kHz mono PCM16
+audio. The server rejects an append that would exceed that limit with
+`buffer_overflow`. The limit applies to binary frames and base64 append events.
+
 ## Server-to-client events
 
 - `server.hello`

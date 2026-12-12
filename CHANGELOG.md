@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reorganized the operator docs around [testing](docs/testing.md) and
+  [benchmarks](docs/benchmarks.md), with a separate
+  [smoke harness reference](docs/smoke-harness.md). The
+  [backend guide](docs/backends.md) now puts selection options and model
+  trade-offs up front.
 - Sped up the stubbed `scripts/smoke_launchd.py` tests. The stubbed `launchctl`
   never starts an agent, so five tests each waited out two 60 s agent-answer
   timeouts (about 122 s apiece). The test wrapper now shortens that timeout to
