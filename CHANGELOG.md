@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or stale weight shard, fails with `ModelInvalidError`. See
   [Cohere](docs/backends.md#cohere) and
   [prefetching](docs/backends.md#prefetching-and-cache-checks).
+- The snapshot check requires a `config.json` that parses to a JSON object for
+  MLX Whisper, Parakeet and Nemotron. For Cohere it must also have
+  `model_type: cohere_asr_v2`, so another architecture is never served as Cohere.
 
 ### Fixed
 
@@ -34,7 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the loading thread. Non-supervised LaunchAgents were not affected.
 - `scripts/smoke_supervised.py` S9 now stops the server only after it reports
   warm-up, and no smoke scenario can block on a server's output past its
-  deadline. See [Testing](docs/testing.md).
+  deadline. A stdout line over 1 MiB fails the scenario instead of growing
+  memory. See [Testing](docs/testing.md).
+- The snapshot check no longer hangs on a FIFO and no longer treats a dangling
+  symlink as an absent file. A lone `*.npz` shard now fails the check.
+- Cohere and Nemotron load a local checkpoint from a directory named `hub`.
+- Kyutai `serve` rejects a local `--model` path with the same `ConfigError`
+  as `prefetch`.
 
 ### Changed
 
@@ -910,6 +919,7 @@ import name `stt_server`.
 - Wire protocol is unchanged: `PROTOCOL_VERSION == "0.1"`; the `server.hello`
   and `server.status` shapes are stable.
 
+[0.7.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.0
 [0.6.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.1
 [0.6.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.0
 [0.5.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.5.1

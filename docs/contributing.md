@@ -89,7 +89,14 @@ Add module-level `prefetch_specs(model) -> list[SnapshotSpec]`.
 Each `SnapshotSpec.required` value is a glob relative to the snapshot root;
 a tuple means any one of its alternatives is sufficient. Use
 `SafetensorsWeights` for weights a loader globs, and `RequiredIfConfig` for
-files only one `config.json` format reads.
+files only one `config.json` format reads. If the loader parses `config.json`,
+require `ConfigObject()`; if it picks the model class from the config, require
+`ConfigEquals("model_type", ...)` so another architecture is refused.
+
+Every path the check reads goes through `snapshot.file_state`. A regular file,
+or a symlink to one, is usable. Anything else that exists counts as present but
+unusable, so it fails the check and is never opened. Do not add a check
+that reads a snapshot file another way.
 
 For weights outside the Hugging Face Hub, as in Moonshine, set both `check`
 and `fetch` callables. Setting only one raises `ValueError`. Prefetch invokes

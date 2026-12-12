@@ -18,6 +18,10 @@ importing ``huggingface_hub``.
   predicate: ``prefetch`` (cached or not) and the backends' snapshot resolution
   (``backends._mlx_loader``: refuse to load) both call it, so what counts as a usable snapshot cannot differ between
   the cache check and serving.
+- :func:`file_state` is the one classification of every file the predicate
+  reads (and of ``config.json`` wherever it is parsed): a path that exists in
+  any form but is not a readable regular file, or a symlink resolving to one,
+  is present but unusable, never absent, and is never opened.
 - :func:`local_model_path` is the one conversion of a local ``--model``
   reference to a directory. Whether a reference is local is decided by
   ``stt_server.backends.model_is_local`` (it needs the registry), so this module
@@ -27,9 +31,12 @@ importing ``huggingface_hub``.
 from __future__ import annotations
 
 import contextlib
+import enum
 import fnmatch
 import json
+import os
 import re
+import stat
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,17 +49,19 @@ class SafetensorsWeights:
     The entry checks exactly the files the loader reads. ``W`` is the set of
     top-level entries matching ``pattern`` the way the loaders' globs match them
     (a leading-dot name only when ``pattern`` starts with a dot; never ``index``
-    itself). The entry is met when every member of ``W`` is a regular file (the
-    loader would crash on a directory or a dangling link) and:
+    itself). The entry is met when every member of ``W`` is usable
+    (:func:`file_state`: the loader would crash on a directory, a dangling link
+    or an unreadable file) and:
 
-    - with ``index`` present, it parses to an object whose ``weight_map`` is a
+    - with ``index`` present in any form, it is usable and parses to an object
+      whose ``weight_map`` is a
       non-empty mapping of string values, the set of those values equals ``W``
       exactly (a listed file missing from disk fails, and so does an unlisted
       weight file on disk, which the loader would merge too), and the shard sets
       of ``W`` are complete (below). Anything unreadable is unmet;
     - with no ``index``, ``W`` is non-empty and its shard sets are complete;
     - with ``W`` empty and no ``index``, when ``npz_fallback`` is set and a
-      top-level ``*.npz`` exists, every one a regular file.
+      top-level ``*.npz`` exists, every one usable and their shard sets complete.
 
     Shard sets: a name of the Hugging Face shard form ``<stem>-NNNNN-of-MMMMM<ext>``
     belongs to the set ``(<stem>, MMMMM)``. Every such set must hold all of
@@ -87,15 +96,40 @@ class RequiredIfConfig:
     entry). Example: mlx-audio's Nemotron loader reads ``tokenizer.json`` and
     ``processor_config.json`` only for ``model_type: nemotron_asr_streaming``.
 
-    Not triggered (met) when ``config.json`` is absent, unreadable, not JSON or
+    Not triggered (met) when ``config.json`` is absent, unusable, not JSON or
     not an object, or when the value differs. That is deliberate: ``config.json``
-    has its own ``required`` entry and its own load error, so reporting these
-    files as well would name a second, guessed cause for one fault.
+    has its own ``required`` entry (:class:`ConfigObject` or
+    :class:`ConfigEquals`) and its own load error, so reporting these files as
+    well would name a second, guessed cause for one fault.
     """
 
     key: str
     equals: object
     files: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ConfigObject:
+    """A ``required`` entry for a ``config.json`` the loader parses as a mapping:
+    met only when it is usable (:func:`file_state`) and parses to a JSON object.
+    Absent, unusable, not UTF-8, not JSON, or valid JSON that is not an object
+    are all unmet, so ``prefetch --check`` never calls ready a snapshot whose
+    loader would fail on its config."""
+
+
+@dataclass(frozen=True)
+class ConfigEquals:
+    """A ``required`` entry naming the checkpoint's architecture: met only when
+    ``config.json`` meets :class:`ConfigObject` and its ``key`` equals
+    ``equals``. A missing key or any other value is unmet.
+
+    Why: ``mlx_audio.stt.load`` picks the model class from ``config.json``
+    (``model_type``), not from the backend that asked, so a checkpoint of
+    another architecture with the right file names would load and serve under
+    the wrong backend, silently ignoring that backend's options."""
+
+    key: str
+    equals: object
 
 
 @dataclass(frozen=True)
@@ -115,7 +149,9 @@ class SnapshotSpec:
     #: (a tuple), never an in-band delimiter in a string. A
     #: :class:`SafetensorsWeights` entry checks a possibly sharded checkpoint
     #: against its index; a :class:`RequiredIfConfig` entry applies to one
-    #: ``config.json`` format only. Checked explicitly because older
+    #: ``config.json`` format only; :class:`ConfigObject` / :class:`ConfigEquals`
+    #: require a parseable ``config.json`` (of one architecture). A glob matches
+    #: only a usable file (:func:`file_state`). Checked explicitly because older
     #: ``huggingface_hub`` releases return a partial snapshot folder from
     #: ``local_files_only=True``.
     required: tuple[RequiredEntry, ...] = ()
@@ -230,7 +266,11 @@ def check_plain_filenames(names: tuple[str, ...], *, source: str) -> tuple[str, 
 
 # --- completeness ----------------------------------------------------------------
 
-RequiredEntry = str | tuple[str, ...] | SafetensorsWeights | RequiredIfConfig
+RequiredEntry = (
+    str | tuple[str, ...] | SafetensorsWeights | RequiredIfConfig | ConfigObject | ConfigEquals
+)
+
+CONFIG = "config.json"
 
 
 def _alternatives(entry: str | tuple[str, ...]) -> tuple[str, ...]:
@@ -245,6 +285,10 @@ def describe_required(entry: RequiredEntry) -> str:
         return f"{entry.pattern} weights (every shard of a sharded set, exactly the files {entry.index} names{npz})"
     if isinstance(entry, RequiredIfConfig):
         return f"{' and '.join(entry.files)} (config.json {entry.key} is {entry.equals!r})"
+    if isinstance(entry, ConfigObject):
+        return f"{CONFIG} (a JSON object)"
+    if isinstance(entry, ConfigEquals):
+        return f"{CONFIG} (a JSON object whose {entry.key} is {entry.equals!r})"
     return " or ".join(_alternatives(entry))
 
 
@@ -277,12 +321,65 @@ def _glob_matches(name: str, pattern: str) -> bool:
     return fnmatch.fnmatchcase(name, pattern)
 
 
+class FileState(enum.Enum):
+    """What :func:`file_state` found at a path."""
+
+    ABSENT = "absent"
+    USABLE = "usable"
+    UNUSABLE = "unusable"
+
+
+def file_state(path: str | Path) -> FileState:
+    """Classify ``path`` without opening it. The one rule for every file the
+    completeness predicate reads or requires:
+
+    - ``ABSENT``: no directory entry at all (``lstat`` finds nothing).
+    - ``USABLE``: a regular file, or a symlink that resolves to one (a Hugging
+      Face cache snapshot is a directory of symlinks into ``blobs/``), that
+      this process may read.
+    - ``UNUSABLE``: anything else that exists: a dangling or looping symlink, a
+      directory, a FIFO, a socket, a device, an unreadable regular file. Present
+      but unusable is never treated as absent, and such a path is never opened,
+      so a FIFO cannot block the check.
+    """
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return FileState.ABSENT
+    except OSError:
+        return FileState.UNUSABLE
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            st = os.stat(path)
+        except OSError:
+            return FileState.UNUSABLE
+    if not stat.S_ISREG(st.st_mode) or not os.access(path, os.R_OK):
+        return FileState.UNUSABLE
+    return FileState.USABLE
+
+
+def _usable(path: Path) -> bool:
+    return file_state(path) is FileState.USABLE
+
+
 def _read_json(path: Path) -> object:
-    """``path`` parsed as JSON; ``None`` when it is absent or unreadable."""
+    """``path`` parsed as JSON; ``None`` when it is not usable
+    (:func:`file_state`) or does not parse."""
+    if not _usable(path):
+        return None
     try:
         return json.loads(path.read_text())
     except (OSError, ValueError, RecursionError):
-        return None  # absent, unreadable, not UTF-8, not JSON, or nested past the parser
+        return None  # vanished, not UTF-8, not JSON, or nested past the parser
+
+
+def read_json_object(path: str | Path) -> dict | None:
+    """``path`` parsed as a JSON object; ``None`` when it is absent, unusable
+    (:func:`file_state`), does not parse, or is not an object. The one
+    ``config.json`` read for the predicate, ``prefetch``'s ``resolve`` step and
+    the Kyutai loader, so they cannot disagree about one file."""
+    doc = _read_json(Path(path))
+    return doc if isinstance(doc, dict) else None
 
 
 def _index_names(index: Path) -> set[str] | None:
@@ -302,26 +399,34 @@ def _weights_present(root: Path, entries: list[Path], entry: SafetensorsWeights)
     """Whether ``root`` (whose top-level ``entries`` are given) meets ``entry``.
     Total: never raises for any directory or index content."""
     matched = [p for p in entries if p.name != entry.index and _glob_matches(p.name, entry.pattern)]
-    if not all(p.is_file() for p in matched):
+    if not all(_usable(p) for p in matched):
         return False
     weights = {p.name for p in matched}
     index = root / entry.index
-    if index.is_file():
+    index_state = file_state(index)
+    if index_state is FileState.UNUSABLE:
+        return False
+    if index_state is FileState.USABLE:
         # Compared as a set of names against what is on disk: a path, a glob or
         # a non-weight file in the index can never equal a top-level weight file.
         return _index_names(index) == weights and _shard_sets_complete(weights)
     if weights:
         return _shard_sets_complete(weights)
     npz = [p for p in entries if _glob_matches(p.name, "*.npz")]
-    return entry.npz_fallback and bool(npz) and all(p.is_file() for p in npz)
+    return (
+        entry.npz_fallback
+        and bool(npz)
+        and all(_usable(p) for p in npz)
+        and _shard_sets_complete(p.name for p in npz)
+    )
 
 
-def _config_requires(root: Path, entry: RequiredIfConfig) -> bool:
+def _config_requires(root: Path, entry: RequiredIfConfig | ConfigEquals) -> bool:
     """Whether ``root/config.json`` is an object whose ``entry.key`` equals
     ``entry.equals`` (see :class:`RequiredIfConfig` for why anything else is
     ``False``)."""
-    doc = _read_json(root / "config.json")
-    return isinstance(doc, dict) and entry.key in doc and doc[entry.key] == entry.equals
+    doc = read_json_object(root / CONFIG)
+    return doc is not None and entry.key in doc and doc[entry.key] == entry.equals
 
 
 def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> list[str]:
@@ -333,7 +438,7 @@ def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> l
         if not root.is_dir():
             raise NotADirectoryError(root)
         entries = list(root.iterdir())
-        names = [str(p.relative_to(root)) for p in root.rglob("*") if p.is_file()]
+        names = [str(p.relative_to(root)) for p in root.rglob("*") if _usable(p)]
     except OSError:
         return [describe_required(e) for e in required]
 
@@ -347,6 +452,10 @@ def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> l
                 met = _weights_present(root, entries, entry)
             elif isinstance(entry, RequiredIfConfig):
                 met = not _config_requires(root, entry) or all(globs_met(f) for f in entry.files)
+            elif isinstance(entry, ConfigEquals):
+                met = _config_requires(root, entry)
+            elif isinstance(entry, ConfigObject):
+                met = read_json_object(root / CONFIG) is not None
             else:
                 met = globs_met(entry)
         except OSError:
@@ -357,9 +466,10 @@ def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> l
 
 
 def snapshot_complete(path: str | Path, required: tuple[RequiredEntry, ...]) -> bool:
-    """Every ``required`` entry is met: a glob matches a file, a tuple entry needs
-    any one of its globs, and a :class:`SafetensorsWeights` or
-    :class:`RequiredIfConfig` entry as that class defines it."""
+    """Every ``required`` entry is met: a glob matches a usable file
+    (:func:`file_state`), a tuple entry needs any one of its globs, and a
+    :class:`SafetensorsWeights`, :class:`RequiredIfConfig`, :class:`ConfigObject`
+    or :class:`ConfigEquals` entry as that class defines it."""
     return not missing_required(path, required)
 
 

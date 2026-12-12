@@ -16,6 +16,9 @@ from pathlib import Path
 #: A complete snapshot for both ``mlx-audio`` backends (``COHERE_REQUIRED`` is
 #: the superset).
 COMPLETE_FILES = ("config.json", "model.safetensors", "tokenizer.json")
+#: A ``config.json`` every Hub backend accepts: a JSON object (``ConfigObject``)
+#: of Cohere's architecture (``COHERE_CONFIG``), which no other backend checks.
+CONFIG_TEXT = '{"model_type": "cohere_asr_v2"}'
 
 
 class SnapshotRecorder:
@@ -35,7 +38,7 @@ def install(monkeypatch, root: Path, files=COMPLETE_FILES) -> SnapshotRecorder:
 
     root.mkdir(parents=True, exist_ok=True)
     for name in files:
-        (root / name).write_text("{}")
+        (root / name).write_text(CONFIG_TEXT if name == "config.json" else "{}")
     rec = SnapshotRecorder(root)
 
     def snapshot_download(model_id: str, revision: str | None, allow_patterns) -> str:

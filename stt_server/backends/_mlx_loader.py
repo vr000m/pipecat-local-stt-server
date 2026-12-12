@@ -55,7 +55,14 @@ def resolve_snapshot(spec: SnapshotSpec, *, backend: str) -> Path:
     """The directory ``spec.repo_id`` loads from: the path itself for a local
     model, else the Hub snapshot at ``spec.revision`` (fetched if not cached,
     limited to ``spec.allow_patterns``, the files the backend's own loader would
-    fetch)."""
+    fetch).
+
+    Local or Hub is ``backends.model_is_local``'s decision alone. A spec whose
+    ``local_path`` is set (``prefetch.local_specs_for``, which sets it from that
+    same decision) carries the decision already, and is honoured as is rather
+    than decided a second time."""
+    if spec.local_path is not None:
+        return Path(spec.local_path)
     if model_is_local(spec.repo_id, backend):
         return local_model_path(spec.repo_id)
     with download_phase():
@@ -66,7 +73,17 @@ def resolve_checked(spec: SnapshotSpec, *, backend: str) -> Path:
     """``resolve_snapshot``, then the completeness check against
     ``spec.required``: an incomplete snapshot raises ``FileNotFoundError`` tagged
     ``mark_model_invalid`` (``ModelInvalidError``) naming what is missing, before
-    anything loads. ``spec`` is the backend's ``prefetch_specs(model)`` entry."""
+    anything loads. ``spec`` is the backend's ``prefetch_specs(model)`` entry.
+
+    A spec with ``resolve``, ``check`` or ``fetch`` set is refused with
+    ``ValueError``: ``prefetch`` honours those fields and this resolution does
+    not, so accepting one would make serving and the cache check diverge."""
+    unsupported = [f for f in ("resolve", "check", "fetch") if getattr(spec, f) is not None]
+    if unsupported:
+        raise ValueError(
+            f"{backend}: resolve_checked does not support a SnapshotSpec with "
+            f"{', '.join(unsupported)} set"
+        )
     path = resolve_snapshot(spec, backend=backend)
     missing = missing_required(path, spec.required)
     if missing:
@@ -83,10 +100,12 @@ def load_checked(spec: SnapshotSpec, *, backend: str) -> Any:
     path = resolve_checked(spec, backend=backend)
     from mlx_audio.stt import load  # type: ignore
 
-    # Given a directory, ``load`` fetches no weights; kept in the download phase
-    # so a network error from any fetch the model code still makes is reported
-    # as a download failure rather than a backend failure.
+    # An absolute string, not a ``Path``: given a ``Path``, mlx-audio derives the
+    # model name from the component after ``hub`` and raises ``IndexError`` when
+    # ``hub`` is the last one. Absolute, so it can never be taken for a Hub id.
+    # Kept in the download phase so a network error from any fetch the model
+    # code still makes is reported as a download failure.
     with download_phase():
-        model = load(path)
+        model = load(str(path.absolute()))
     materialize_parameters(model)
     return model

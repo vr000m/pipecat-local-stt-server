@@ -27,7 +27,7 @@ from ..protocol import (
     AUDIO_SAMPLE_RATE_HZ,
     AUDIO_SAMPLE_WIDTH_BYTES,
 )
-from ..snapshot import SnapshotSpec, download_phase
+from ..snapshot import ConfigObject, SnapshotSpec, download_phase
 from . import DEFAULT_PARAKEET_MODEL, pinned_revision
 from ._mlx_loader import resolve_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin, materialize_parameters
@@ -52,6 +52,9 @@ _OVERLAP_DURATION_S = 15.0
 # The two files ``parakeet_mlx.from_pretrained`` reads; prefetch and the pinned
 # snapshot resolution fetch exactly these.
 _WEIGHT_FILES = ("config.json", "model.safetensors")
+#: ``from_pretrained`` parses ``config.json`` with ``json.load`` and builds from
+#: the mapping, so a config that is not a JSON object is incomplete.
+_REQUIRED = (ConfigObject(), "model.safetensors")
 
 
 class _ParakeetStream(BufferedDecodeStream):
@@ -216,6 +219,6 @@ def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
             repo,
             revision=pinned_revision(repo),
             allow_patterns=_WEIGHT_FILES,
-            required=_WEIGHT_FILES,
+            required=_REQUIRED,
         )
     ]

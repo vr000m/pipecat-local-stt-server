@@ -51,7 +51,7 @@ from ..protocol import (
     AUDIO_SAMPLE_RATE_HZ,
     AUDIO_SAMPLE_WIDTH_BYTES,
 )
-from ..snapshot import RequiredIfConfig, SafetensorsWeights, SnapshotSpec
+from ..snapshot import ConfigObject, RequiredIfConfig, SafetensorsWeights, SnapshotSpec
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
 from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
@@ -71,10 +71,11 @@ STREAMING_FILES = RequiredIfConfig(
     "model_type", "nemotron_asr_streaming", ("tokenizer.json", "processor_config.json")
 )
 # What must be on disk before the model loads (checked by both ``prefetch`` and
-# ``_get_model``). The pinned checkpoint ships one ``model.safetensors``; a
+# ``_get_model``): a ``config.json`` that parses to an object (mlx-audio's
+# ``load_config``), and the weights. The pinned checkpoint ships one ``model.safetensors``; a
 # ``--model`` override may be sharded, and then every shard is required, or hold
 # ``*.npz`` weights, which mlx-audio's loader reads when no safetensors exist.
-NEMOTRON_REQUIRED = ("config.json", MLX_AUDIO_WEIGHTS, STREAMING_FILES)
+NEMOTRON_REQUIRED = (ConfigObject(), MLX_AUDIO_WEIGHTS, STREAMING_FILES)
 
 # Default model for ``--backend nemotron``: defined once in the backend
 # registry (``backends/__init__.py``) and re-exported here.

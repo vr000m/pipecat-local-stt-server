@@ -2586,3 +2586,37 @@ def test_smoke_supervised_s9_returns_when_a_descendant_keeps_stdout_open(monkeyp
     name, ok, detail = sup.RESULTS[-1]
     assert name.startswith("S9-sigterm") and ok, detail
     assert took < 10, f"S9 took {took:.1f}s"
+
+
+_ENDLESS_LINE = """
+import sys
+chunk = b"x" * 65536
+while True:
+    sys.stdout.buffer.write(chunk)
+    sys.stdout.buffer.flush()
+"""
+
+
+@pytest.mark.parametrize("reader", ["readline", "read_events"])
+def test_smoke_supervised_line_buffer_is_capped(monkeypatch, tmp_path, reader):
+    """A child that writes without a newline fails the read with ``LineTooLong``
+    once the partial line passes ``MAX_LINE_BYTES``: the buffer never grows past
+    the cap plus one read, and the line is never cut silently."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    cap = 256 * 1024
+    monkeypatch.setattr(sup, "MAX_LINE_BYTES", cap)
+    script = tmp_path / "endless.py"
+    script.write_text(_ENDLESS_LINE)
+    p = sup.server_popen([sys.executable, str(script)])
+    try:
+        if reader == "readline":
+            lines = sup.stdout_lines(p)
+            call = lambda: pytest.raises(sup.LineTooLong, lines.readline, 30)
+        else:
+            call = lambda: pytest.raises(sup.LineTooLong, sup.read_events, p, lambda e: False, 30)
+        _raised, took = _bounded(call, 30)
+        assert len(sup.stdout_lines(p)._buf) <= cap + 65536
+        assert took < 10, f"took {took:.1f}s to notice an over-long line"
+    finally:
+        p.kill()
+        p.wait()

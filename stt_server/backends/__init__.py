@@ -149,6 +149,13 @@ def model_is_local(model: str, backend: str | None = None) -> bool:
     return Path(model).exists()
 
 
+def local_paths_refused(backend: str) -> ConfigError:
+    """The one refusal of a local ``--model`` path by a backend that takes none
+    (``local_model_paths=False``), raised by ``prefetch`` and by the backend
+    itself, so both report the same ``ConfigError``."""
+    return ConfigError(f"the {backend} backend does not support local model paths")
+
+
 @dataclass(frozen=True)
 class LoadedBackend:
     """A registry entry with its module imported (``import_backend``'s result)."""

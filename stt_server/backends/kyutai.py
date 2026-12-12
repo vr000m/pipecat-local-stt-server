@@ -24,13 +24,17 @@ with the other MLX extras, so ``kyutai`` is declared as a conflicting extra in
 
 from __future__ import annotations
 
-import json
 import logging
 import threading
-from pathlib import Path
 
-from ..snapshot import SnapshotSpec, check_plain_filenames, download_phase, mark_model_invalid
-from . import DEFAULT_KYUTAI_MODEL, pinned_revision
+from ..snapshot import (
+    SnapshotSpec,
+    check_plain_filenames,
+    download_phase,
+    mark_model_invalid,
+    read_json_object,
+)
+from . import DEFAULT_KYUTAI_MODEL, local_paths_refused, model_is_local, pinned_revision
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin, materialize_parameters
 
 logger = logging.getLogger("stt_server.backends.kyutai")
@@ -84,8 +88,13 @@ class KyutaiBackend(DecodeGuardMixin):
     backend_name = "kyutai"
 
     def __init__(self, *, model: str = DEFAULT_KYUTAI_MODEL) -> None:
-        self._model_id = model
-        self._revision = pinned_revision(model)
+        # The loader fetches by Hub id only (``hf_hub_download``): refuse a local
+        # path here exactly as ``prefetch`` does, rather than sending it to the Hub.
+        if model_is_local(model, self.backend_name):
+            raise local_paths_refused(self.backend_name)
+        (spec,) = prefetch_specs(model)
+        self._model_id = spec.repo_id
+        self._revision = spec.revision
         self.model = model
         # Loaded on the first decode (a ~2.4 GB checkpoint), like parakeet.
         self._loaded: dict | None = None
@@ -115,7 +124,9 @@ class KyutaiBackend(DecodeGuardMixin):
             # unusable snapshot (``ModelInvalidError``), as in prefetch: neither
             # a download failure nor a bad endpoint (a bare ValueError).
             try:
-                raw = json.loads(Path(config_path).read_text())
+                raw = read_json_object(config_path)
+                if raw is None:
+                    raise ValueError("kyutai config.json is missing, unusable or not a JSON object")
                 # The same validated names prefetch fetches (``weight_files``).
                 _config, mimi_name, moshi_name, tokenizer_name = weight_files(raw)
             except Exception as exc:

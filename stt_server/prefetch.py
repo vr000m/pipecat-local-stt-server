@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
-import json
 import logging
 import os
 import sys
@@ -64,6 +63,7 @@ from .snapshot import (
     local_model_path,
     mark_model_invalid,
     missing_required,
+    read_json_object,
     snapshot_complete,
     tag_prefetch_repo,
 )
@@ -84,16 +84,17 @@ _PROGRESS_INTERVAL_S = 0.3
 def _resolved(spec: SnapshotSpec, path: str | Path) -> SnapshotSpec:
     """``spec`` with its filenames taken from the snapshot's ``config.json``.
 
-    Raises ``FileNotFoundError``/``ValueError``/``KeyError`` when the config is
-    missing, not a JSON object, or does not name what the loader needs.
+    Raises ``ValueError``/``KeyError`` when the config is absent, unusable
+    (``snapshot.file_state``), not a JSON object, or does not name what the
+    loader needs.
     """
     if spec.resolve is None:
         return spec
-    config = json.loads((Path(path) / "config.json").read_text())
-    if not isinstance(config, dict):
-        # Valid JSON that is not an object (``null``, a list): as unusable as a
-        # corrupt file, and ``resolve`` is only defined for a mapping.
-        raise ValueError(f"{spec.repo_id} config.json is not a JSON object")
+    config = read_json_object(Path(path) / "config.json")
+    if config is None:
+        # ``resolve`` is only defined for a mapping; never opening a FIFO or a
+        # dangling link is ``read_json_object``'s rule.
+        raise ValueError(f"{spec.repo_id} config.json is missing, unusable or not a JSON object")
     # The names become ``allow_patterns`` and ``fnmatch`` patterns: refuse
     # anything that is not a literal plain filename.
     names = check_plain_filenames(tuple(spec.resolve(config)), source=f"{spec.repo_id} config.json")
@@ -138,11 +139,11 @@ def specs_for(backend: str, model: str | None) -> list[SnapshotSpec]:
 
 def local_specs_for(backend: str, model: str) -> list[SnapshotSpec]:
     """Attach an explicit local directory to the backend's structural specs."""
-    from .backends import import_backend
+    from .backends import import_backend, local_paths_refused
 
     loaded = import_backend(backend)
     if not loaded.entry.local_model_paths:
-        raise ConfigError(f"the {backend} backend does not support local model paths")
+        raise local_paths_refused(backend)
     path = local_model_path(model)
     return [replace(spec, local_path=str(path)) for spec in _module_specs(loaded, model)]
 

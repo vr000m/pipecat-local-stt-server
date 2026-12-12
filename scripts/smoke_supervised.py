@@ -90,6 +90,10 @@ STOP_TIMEOUT_S = 15
 # The longest a reaped child's stdout is drained for: a descendant that inherited
 # the pipe can keep writing, and must not hold the scenario.
 DRAIN_GRACE_S = 1.0
+# The longest stdout line the reader holds. The server's events are short JSON
+# lines; a child writing more without a newline is broken, and an unbounded
+# buffer would grow (and be rescanned) until the timeout.
+MAX_LINE_BYTES = 1 << 20
 # Every S9 run announces its warm-up on stderr; S9 sends the stop only after this
 # line appears. A stop on a timer can land while the interpreter is still
 # starting, and a child killed then (rc -15, no events, no socket) looks like a
@@ -164,28 +168,44 @@ def s9_needs_delay(warmup_s):
     return warmup_s is None or warmup_s < S9_WARMUP_MARGIN * MIN_WARMUP_FOR_S9_S
 
 
+class LineTooLong(RuntimeError):
+    """A child wrote more than ``MAX_LINE_BYTES`` without a newline."""
+
+
 class LineReader:
-    """Whole lines from a child's stdout pipe, every wait bounded.
+    """Whole lines from a child's stdout pipe, every wait and the buffer bounded.
 
     ``readline`` never blocks past its timeout: it reads with ``select`` and
     ``os.read`` into a buffer that keeps a partial line across calls, so a child
     that wrote half a line and stalled cannot hold the reader (``file.readline``
     waits for a newline or EOF). ``drain`` takes what is already readable
     without waiting for EOF, which a descendant holding the pipe may never send.
+    A partial line longer than ``max_line`` raises :class:`LineTooLong` rather
+    than growing the buffer or being cut silently.
     """
 
-    def __init__(self, fd):
+    def __init__(self, fd, max_line=None):
         self._fd = fd
         self._buf = bytearray()
         self._eof = False
+        self._max_line = MAX_LINE_BYTES if max_line is None else max_line
+        # Where the newline search resumes: the bytes before it hold none.
+        self._scanned = 0
 
     def _take_line(self):
-        i = self._buf.find(b"\n")
+        i = self._buf.find(b"\n", self._scanned)
+        if i < 0:
+            self._scanned = len(self._buf)
+            if len(self._buf) > self._max_line:
+                raise LineTooLong(
+                    f"child wrote over {self._max_line} bytes of stdout without a newline"
+                )
         if i < 0 and not (self._eof and self._buf):
             return None
         end = len(self._buf) if i < 0 else i + 1
         line = bytes(self._buf[:end])
         del self._buf[:end]
+        self._scanned = 0
         return line.decode(errors="replace")
 
     def _fill(self, timeout):

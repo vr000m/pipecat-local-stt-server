@@ -302,3 +302,30 @@ def test_cancel_during_the_first_model_load_never_resamples_the_audio(monkeypatc
 
     assert asyncio.run(run()) == []
     assert calls == ["load"], calls
+
+
+@pytest.mark.parametrize("model", ["/abs/kyutai", "./rel", "../up", "~/kyutai"])
+def test_a_local_path_is_refused_as_prefetch_refuses_it(model):
+    """The kyutai loader fetches by Hub id only. An explicit path is refused at
+    construction with the same ``ConfigError`` prefetch raises, instead of being
+    passed to ``hf_hub_download``."""
+    from stt_server import prefetch, supervise
+    from stt_server.errors import ConfigError
+
+    with pytest.raises(ConfigError) as served:
+        K.KyutaiBackend(model=model)
+    with pytest.raises(ConfigError) as prefetched:
+        prefetch.local_specs_for("kyutai", model)
+    assert str(served.value) == str(prefetched.value)
+    assert model not in str(served.value)
+    assert supervise.classify_startup_error(served.value)[0] == "ConfigError"
+
+
+def test_repo_and_revision_come_from_prefetch_specs(monkeypatch):
+    """Serve fetches exactly the repo and revision prefetch checks."""
+    from stt_server import backends
+
+    for model in (backends.DEFAULT_KYUTAI_MODEL, "x/y"):
+        (spec,) = K.prefetch_specs(model)
+        b = K.KyutaiBackend(model=model)
+        assert (b._model_id, b._revision) == (spec.repo_id, spec.revision)

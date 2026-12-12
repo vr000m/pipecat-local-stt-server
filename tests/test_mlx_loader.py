@@ -13,9 +13,11 @@ from __future__ import annotations
 import asyncio
 import sys
 import types
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from _fake_mlx_loader import CONFIG_TEXT
 
 from stt_server import backends, supervise
 from stt_server.backends import BACKENDS, PINNED_REVISIONS
@@ -202,13 +204,14 @@ def test_prefetch_and_serve_agree_on_every_layout(backend, layout, tmp_path, fak
     files, by_backend = _WEIGHT_LAYOUTS[layout]
     complete = by_backend[backend]
     snap = tmp_path / "local"
-    _write(snap, {"config.json": "{}", "tokenizer.json": "{}", **files})
+    _write(snap, {"config.json": CONFIG_TEXT, "tokenizer.json": "{}", **files})
     (spec,) = local_specs_for(backend, str(snap))
     assert check_spec(spec)["cached"] is complete
     (serve_spec,) = _backend_module(backend).prefetch_specs(str(snap))
     if complete:
         load_checked(serve_spec, backend=backend)
-        assert fake_load.loads == [snap] and isinstance(fake_load.loads[0], Path)
+        # An absolute string: never read as a Hub id, never split on ``hub``.
+        assert fake_load.loads == [str(snap)] and Path(fake_load.loads[0]).is_absolute()
         assert len(fake_load.evals) == 1, "loaded parameters were not materialised"
     else:
         with pytest.raises(FileNotFoundError, match="safetensors") as exc:
@@ -222,7 +225,7 @@ def test_prefetch_and_serve_agree_on_every_layout(backend, layout, tmp_path, fak
 def test_backend_serve_refuses_a_snapshot_missing_a_required_file(
     backend, drop, tmp_path, fake_load
 ):
-    files = {"config.json": "{}", "tokenizer.json": "{}", "model.safetensors": "x"}
+    files = {"config.json": CONFIG_TEXT, "tokenizer.json": "{}", "model.safetensors": "x"}
     del files[drop]
     _write(fake_load.root, files)
     required_here = drop in _MLX_AUDIO_BACKENDS[backend]
@@ -235,7 +238,7 @@ def test_backend_serve_refuses_a_snapshot_missing_a_required_file(
             assert fake_load.loads == []
         else:
             b._get_model()
-            assert fake_load.loads == [fake_load.root]
+            assert fake_load.loads == [str(fake_load.root)]
     finally:
         getattr(b, "abort", lambda: None)()
 
@@ -245,7 +248,12 @@ def test_partial_sharded_default_snapshot_never_loads(backend, fake_load):
     """The pinned default resolved from the Hub cache is checked like a local dir."""
     _write(
         fake_load.root,
-        {"config.json": "{}", "tokenizer.json": "{}", _INDEX: _index_text(), _SHARDS[0]: "x"},
+        {
+            "config.json": CONFIG_TEXT,
+            "tokenizer.json": "{}",
+            _INDEX: _index_text(),
+            _SHARDS[0]: "x",
+        },
     )
     b = getattr(_backend_module(backend), BACKENDS[backend].class_name)()
     try:
@@ -257,6 +265,49 @@ def test_partial_sharded_default_snapshot_never_loads(backend, fake_load):
     assert fake_load.loads == []
     default = BACKENDS[backend].default_model
     assert fake_load.downloads == [(default, PINNED_REVISIONS[default])]
+
+
+@pytest.mark.parametrize("backend", sorted(_MLX_AUDIO_BACKENDS))
+@pytest.mark.parametrize("form", ["absolute", "relative"])
+def test_a_local_checkpoint_in_a_directory_named_hub_loads(backend, form, tmp_path, monkeypatch):
+    """``mlx_audio.stt.load`` is given an absolute string. Given a ``Path``, its
+    ``get_model_name_parts`` looks for the component after ``hub`` and raises
+    ``IndexError`` when ``hub`` is the last one, although prefetch calls the same
+    directory cached. The real function runs when ``mlx_audio`` is importable."""
+    from _fake_mlx_loader import install
+
+    from stt_server.backends._mlx_loader import load_checked
+    from stt_server.prefetch import check_spec, local_specs_for
+
+    try:
+        from mlx_audio.utils import get_model_name_parts
+    except ImportError:
+        get_model_name_parts = None
+    install(monkeypatch, tmp_path / "unused-hub-snapshot", files=())
+    snap = tmp_path / "models" / "hub"
+    _write(snap, {"config.json": CONFIG_TEXT, "tokenizer.json": "{}", "model.safetensors": "x"})
+    monkeypatch.chdir(tmp_path)
+    model = str(snap) if form == "absolute" else "./models/hub"
+    loads: list = []
+
+    def load(path, **_kw):
+        loads.append(path)
+        if get_model_name_parts is not None:
+            get_model_name_parts(path)  # the first thing the real ``load`` does
+        assert isinstance(path, str) and Path(path).is_absolute()
+        return _Model()
+
+    stt = types.ModuleType("mlx_audio.stt")
+    stt.load = load  # type: ignore[attr-defined]
+    pkg = types.ModuleType("mlx_audio")
+    pkg.stt = stt  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "mlx_audio", pkg)
+    monkeypatch.setitem(sys.modules, "mlx_audio.stt", stt)
+    (spec,) = local_specs_for(backend, model)
+    assert check_spec(spec)["cached"] is True
+    (serve_spec,) = _backend_module(backend).prefetch_specs(model)
+    load_checked(serve_spec, backend=backend)
+    assert loads == [str(snap)]
 
 
 @pytest.mark.parametrize(
@@ -271,14 +322,17 @@ def test_cwd_directory_named_like_a_pinned_default_never_replaces_it(
     cwd = tmp_path / "cwd"
     _write(cwd / model, {"config.json": "garbage", "model.safetensors": "garbage"})
     monkeypatch.chdir(cwd)
-    _write(fake_load.root, {"config.json": "{}", "tokenizer.json": "{}", "model.safetensors": "x"})
+    _write(
+        fake_load.root,
+        {"config.json": CONFIG_TEXT, "tokenizer.json": "{}", "model.safetensors": "x"},
+    )
     b = getattr(_backend_module(backend), BACKENDS[backend].class_name)(model=model)
     try:
         b._get_model()
     finally:
         getattr(b, "abort", lambda: None)()
     assert fake_load.downloads == [(model, PINNED_REVISIONS[model])]
-    assert fake_load.loads == [fake_load.root]
+    assert fake_load.loads == [str(fake_load.root)]
     from stt_server.backends import model_is_local
 
     assert model_is_local(model, backend) is False
@@ -349,7 +403,7 @@ def test_snapshot_layer_imports_nothing_from_the_backends():
 _HUB_BACKENDS = ("cohere", "mlx", "nemotron", "parakeet")
 # Enough for every Hub backend's ``required``.
 _HUB_FILES = {
-    "config.json": "{}",
+    "config.json": CONFIG_TEXT,
     "tokenizer.json": "{}",
     "model.safetensors": "x",
     "weights.safetensors": "x",
@@ -459,7 +513,10 @@ def test_serve_resolves_what_prefetch_reports(backend, form, tmp_path, monkeypat
                 assert hub_libraries.loaded == []
             else:
                 asyncio.run(_decode_once(b))
-                assert hub_libraries.loaded == [str(Path(spec.local_path))]
+                # mlx-audio is given the absolute form (``load_checked``).
+                assert [str(Path(p).absolute()) for p in hub_libraries.loaded] == [
+                    str(Path(spec.local_path).absolute())
+                ]
             assert hub_libraries.hub.downloads == []
         else:
             (spec,) = specs_for(backend, model)
@@ -526,7 +583,7 @@ def test_unreadable_snapshot_is_incomplete_not_a_crash(backend, unreadable, tmp_
     _write(
         snap,
         {
-            "config.json": "{}",
+            "config.json": CONFIG_TEXT,
             "tokenizer.json": "{}",
             _INDEX: _index_text(),
             **dict.fromkeys(_SHARDS, "x"),
@@ -544,3 +601,39 @@ def test_unreadable_snapshot_is_incomplete_not_a_crash(backend, unreadable, tmp_
         assert fake_load.loads == []
     finally:
         target.chmod(0o700)
+
+
+# --- what resolve_checked accepts -------------------------------------------------
+
+
+@pytest.mark.parametrize("field", ["resolve", "check and fetch"])
+def test_resolve_checked_refuses_spec_fields_it_does_not_apply(field, fake_load):
+    """``prefetch`` honours ``resolve``/``check``/``fetch``; serve-time resolution
+    does not, so a spec carrying one is refused instead of silently diverging."""
+    from stt_server.backends._mlx_loader import resolve_checked
+
+    (spec,) = _backend_module("cohere").prefetch_specs(None)
+    if field == "resolve":
+        spec = replace(spec, resolve=lambda _config: ("config.json",))
+    else:
+        spec = replace(spec, check=lambda _s: None, fetch=lambda _s, _p: "")
+    with pytest.raises(ValueError, match="does not support"):
+        resolve_checked(spec, backend="cohere")
+    assert fake_load.downloads == []
+
+
+@pytest.mark.parametrize("backend", _HUB_BACKENDS)
+def test_a_spec_local_path_is_the_decision_serve_follows(backend, tmp_path, fake_load):
+    """A spec whose ``local_path`` is set (``prefetch.local_specs_for``) resolves to
+    that directory, even when its ``repo_id`` is a pinned Hub id: local or Hub is
+    decided once, by ``model_is_local``, never a second time from the id."""
+    from stt_server.backends._mlx_loader import resolve_checked
+    from stt_server.prefetch import check_spec
+
+    local = tmp_path / "local"
+    _write(local, _HUB_FILES)
+    (spec,) = _backend_module(backend).prefetch_specs(None)
+    spec = replace(spec, local_path=str(local))
+    assert check_spec(spec)["path"] == str(local)
+    assert resolve_checked(spec, backend=backend) == local
+    assert fake_load.downloads == []

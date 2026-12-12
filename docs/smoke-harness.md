@@ -54,11 +54,11 @@ and 180 s for each decode. The `launchd` step's timeout is the harness's own
 worst case, teardown included (`smoke_launchd.run_budget`, summed from the
 bounds it waits on, for every real agent its snapshot reads: installed plists
 plus loaded jobs with no plist, from `launchctl list`; about 31 minutes with
-none, plus about 2 minutes per agent). A
+none, plus about 100 s per agent). A
 timed-out step gets SIGTERM, and Ctrl-C (or a SIGINT or SIGTERM sent to the
 runner) sends the running step SIGINT; the step then has 180 s to clean up (the
 `launchd` step: the harness's whole teardown, `smoke_launchd.teardown_budget`,
-about 3 minutes plus 25 s per agent). Once the step has exited, or that grace ran out, its
+about 3 minutes plus 20 s per agent). Once the step has exited, or that grace ran out, its
 whole process group is killed, before the step's own process is reaped, so the
 kill can only reach that step's group. A further signal to the runner during
 that grace is held until the step has stopped and then stops the run: no later

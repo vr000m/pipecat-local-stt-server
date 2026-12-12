@@ -88,3 +88,21 @@ def test_no_doc_claims_not_wired() -> None:
     files = [REPO_ROOT / "README.md", *sorted((REPO_ROOT / "docs").glob("*.md"))]
     offenders = [f.name for f in files if "not wired" in _read(f).lower()]
     assert offenders == []
+
+
+def test_every_changelog_release_heading_has_its_link() -> None:
+    """A ``## [x.y.z]`` heading renders as a link only with a matching
+    ``[x.y.z]: ...`` reference definition."""
+    text = _read(CHANGELOG)
+    versions = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", text, re.MULTILINE)
+    assert versions
+    missing = [
+        v
+        for v in versions
+        if not re.search(
+            rf"^\[{re.escape(v)}\]: https://github\.com/\S+/releases/tag/v{re.escape(v)}$",
+            text,
+            re.MULTILINE,
+        )
+    ]
+    assert not missing, f"CHANGELOG.md headings without a link reference: {missing}"

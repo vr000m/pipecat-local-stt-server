@@ -286,8 +286,8 @@ def test_fetch_progress_counts_only_uncached_and_reaches_total(tmp_path, monkeyp
         (blobs / "blob-model.safetensors").write_bytes(b"m" * 200)
         snap = tmp_path / "hub" / "p"
         snap.mkdir(parents=True, exist_ok=True)
-        for name in ("config.json", "model.safetensors"):
-            (snap / name).write_bytes(b"x")
+        (snap / "config.json").write_bytes(b"{}")
+        (snap / "model.safetensors").write_bytes(b"x")
         return str(snap)
 
     monkeypatch.setattr(PF, "_snapshot_download", fake)

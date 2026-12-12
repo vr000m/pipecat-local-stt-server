@@ -252,7 +252,7 @@ async def test_model_loads_on_first_decode(nemotron_mod, fake_nemotron):
     await backend.start()
     await _drive(backend)
     assert fake_nemotron.snapshot.downloads == [("fake-nemotron", None)]
-    assert fake_nemotron.load_calls == [fake_nemotron.snapshot.root]
+    assert fake_nemotron.load_calls == [str(fake_nemotron.snapshot.root)]
 
 
 # ---------------------------------------------------------------------------
@@ -550,7 +550,7 @@ def test_default_model_loads_at_the_pinned_revision(nemotron_mod, fake_nemotron)
         (DEFAULT_NEMOTRON_MODEL, PINNED_REVISIONS[DEFAULT_NEMOTRON_MODEL])
     ]
     # A ``Path``, never the id: a same-named local directory must not win.
-    assert fake_nemotron.load_calls == [fake_nemotron.snapshot.root]
+    assert fake_nemotron.load_calls == [str(fake_nemotron.snapshot.root)]
     assert nemotron_mod.prefetch_specs(None)[0].revision == PINNED_REVISIONS[DEFAULT_NEMOTRON_MODEL]
 
 

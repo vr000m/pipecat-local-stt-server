@@ -396,13 +396,14 @@ def test_invalid_transcript_mode_rejected(mod, bad, monkeypatch):
 
 @pytest.mark.parametrize("name", ["DEFAULT_COHERE_MODEL", "COHERE_NANO_MODEL"])
 async def test_load_receives_pinned_revision(mod, fake, name):
-    """The pinned snapshot is resolved here and ``load`` gets its directory as a
-    ``Path`` (a string would let a same-named local directory win)."""
+    """The pinned snapshot is resolved here and ``load`` gets its directory as an
+    absolute string (a relative one would let a same-named local directory win;
+    a ``Path`` makes mlx-audio split on a ``hub`` component)."""
     model_id = getattr(backends, name)
     await _drive(mod.CohereBackend(model=model_id))
     assert fake.snapshot.downloads == [(model_id, backends.PINNED_REVISIONS[model_id])]
-    assert fake.load_calls == [(fake.snapshot.root, {})]
-    assert isinstance(fake.load_calls[0][0], Path)
+    assert fake.load_calls == [(str(fake.snapshot.root), {})]
+    assert Path(fake.load_calls[0][0]).is_absolute()
 
 
 async def test_unpinned_model_follows_main(mod, fake):
@@ -781,29 +782,79 @@ _EXTRAS = frozenset(
 )
 
 
+_COHERE_CONFIG = '{"model_type": "cohere_asr_v2"}'
+# config.json content -> whether it is the Cohere config the loader needs.
+# ``mlx_audio.stt.load`` parses it and picks the model class from ``model_type``.
+_CONFIGS = {
+    "cohere": (_COHERE_CONFIG, True),
+    "not JSON": ("x", False),
+    "not an object": ('["cohere_asr_v2"]', False),
+    "no model_type": ('{"architectures": ["CohereAsrV2ForConditionalGeneration"]}', False),
+    "another architecture (Qwen3-ASR)": ('{"model_type": "qwen3_asr"}', False),
+    "older Cohere architecture": ('{"model_type": "cohere_asr"}', False),
+    "model_type not a string": ('{"model_type": ["cohere_asr_v2"]}', False),
+}
+
+
 @pytest.mark.parametrize("repo_name", ["default", "nano"])
 @pytest.mark.parametrize("drop", sorted(_LOADER_FILES | {None}, key=str))
-def test_prefetch_required_tracks_what_the_loader_opens(mod, tmp_path, repo_name, drop):
-    """Complete iff ``config.json``, a ``model*.safetensors`` and ``tokenizer.json`` exist.
+@pytest.mark.parametrize("config", sorted(_CONFIGS))
+def test_prefetch_required_tracks_what_the_loader_opens(mod, tmp_path, repo_name, drop, config):
+    """Complete iff ``config.json`` is a Cohere config, and a ``model*.safetensors``
+    and ``tokenizer.json`` exist.
 
     ``fp8_scales.safetensors`` ships in both pinned snapshots; it is calibration
-    metadata the loader ignores, so it must never stand in for the weights.
+    metadata the loader ignores, so it must never stand in for the weights. A
+    config the loader cannot parse, or of another architecture, never passes.
     """
     from stt_server.snapshot import snapshot_complete as _complete
 
+    text, is_cohere = _CONFIGS[config]
     model = backends.DEFAULT_COHERE_MODEL if repo_name == "default" else backends.COHERE_NANO_MODEL
     (spec,) = mod.prefetch_specs(model)
     for name in (_LOADER_FILES - {drop}) | _EXTRAS:
         f = tmp_path / name
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("x")
-    assert _complete(tmp_path, spec.required) is (drop is None)
+        f.write_text(text if name == "config.json" else "x")
+    assert _complete(tmp_path, spec.required) is (drop is None and is_cohere)
 
 
 def test_prefetch_required_rejects_calibration_file_only(mod, tmp_path):
     from stt_server.snapshot import snapshot_complete as _complete
 
     (spec,) = mod.prefetch_specs(None)
-    for name in ("config.json", "fp8_scales.safetensors"):
-        (tmp_path / name).write_text("x")
+    (tmp_path / "config.json").write_text(_COHERE_CONFIG)
+    (tmp_path / "fp8_scales.safetensors").write_text("x")
     assert _complete(tmp_path, spec.required) is False
+
+
+@pytest.mark.parametrize("model", [backends.DEFAULT_COHERE_MODEL, backends.COHERE_NANO_MODEL])
+def test_required_model_type_is_the_pinned_checkpoints_own(mod, model):
+    """``COHERE_CONFIG`` names the ``model_type`` the pinned snapshots carry, read
+    from the local Hugging Face cache (never downloaded; skipped when absent)."""
+    import json
+    import os
+
+    hub = Path(os.environ.get("HF_HUB_CACHE") or Path.home() / ".cache/huggingface/hub")
+    snap = (
+        hub / f"models--{model.replace('/', '--')}" / "snapshots" / backends.PINNED_REVISIONS[model]
+    )
+    if not (snap / "config.json").is_file():
+        pytest.skip(f"{model} is not in the local Hugging Face cache")
+    config = json.loads((snap / "config.json").read_text())
+    assert config[mod.COHERE_CONFIG.key] == mod.COHERE_CONFIG.equals
+
+
+@pytest.mark.parametrize("config", sorted(c for c, (_t, ok) in _CONFIGS.items() if not ok))
+def test_serve_refuses_a_checkpoint_that_is_not_cohere(fake, mod, config):
+    """A snapshot with every Cohere file name but another architecture's (or an
+    unparseable) ``config.json`` fails at load as ModelInvalidError, before
+    ``mlx_audio`` picks a model class from it: never served as "cohere" with
+    ``transcript_mode`` silently ignored."""
+    from stt_server import supervise
+
+    (fake.snapshot.root / "config.json").write_text(_CONFIGS[config][0])
+    with pytest.raises(FileNotFoundError, match="model_type") as exc:
+        mod.CohereBackend()._get_model()
+    assert supervise.classify_startup_error(exc.value)[0] == "ModelInvalidError"
+    assert fake.load_calls == []
