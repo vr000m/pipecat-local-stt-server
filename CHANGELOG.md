@@ -17,6 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `pipecat.stt-server.cohere`, canonical port 10065. See
   [docs/backends.md](docs/backends.md#cohere).
 
+### Fixed
+
+- Parakeet failed every decode under `serve --supervised` with `There is no
+  Stream(cpu, 1) in current thread`. Supervised startup loads the model in the
+  warm-up decode, and parakeet-mlx leaves some weights lazy on that thread's MLX
+  stream, so decodes on later threads failed. The backend now evaluates the
+  weights right after loading. Non-supervised LaunchAgents were not affected.
+- `scripts/smoke_supervised.py` stop-during-warm-up scenarios (S9) failed for
+  backends that are ready in under 0.4 s. They now run those backends with a
+  delayed warm-up. The transcription check requires the spoken words, and a new
+  S2b check sends `language=auto`.
+
 ### Changed
 
 - Reorganized the operator docs around [testing](docs/testing.md) and

@@ -220,7 +220,18 @@ class ParakeetBackend(DecodeGuardMixin):
                 # Fetch-and-load only (not the decode): a bare network error
                 # here is a model download failure.
                 with download_phase():
-                    self._model = from_pretrained(self._model_path())
+                    model = from_pretrained(self._model_path())
+                # Materialise the weights here, on the loading thread.
+                # ``from_pretrained`` leaves some arrays lazy, bound to the
+                # loading thread's MLX stream. Supervised startup loads the
+                # model in the warm-up decode, and every later decode runs on a
+                # new thread, which then fails with "There is no Stream(...) in
+                # current thread". Evaluating them here binds nothing to a
+                # thread-local stream.
+                import mlx.core as mx  # type: ignore
+
+                mx.eval(model.parameters())
+                self._model = model
             return self._model
 
     def _model_path(self) -> str:
