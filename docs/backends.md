@@ -60,6 +60,25 @@ and uses its own `.venv-kyutai`. On cancellation, Kyutai stops at the next 80 ms
 frame and skips a queued decode. The other backends finish a decode after it
 starts.
 
+### Language handling by backend
+
+A client `language` of `auto`, blank or missing is accepted by every backend.
+Other values differ, as seen with synthetic English and French clips on mlx
+0.32.5 and mlx-audio 0.6.10 (2026-12-11):
+
+| Backend | A valid code | An invalid code (`xx`) | Notes |
+|---|---|---|---|
+| `mlx` | Forces that language | `BACKEND_ERROR` | `EN` is accepted. `en` on French audio returns an English translation. |
+| `parakeet` | Ignored | Ignored | Always detects; French audio decodes with any value. |
+| `nemotron` | Used as a prompt | `BACKEND_ERROR` | Codes are case-sensitive: `EN` fails. A code that does not match the audio (`fr` on English) returns an empty transcript, not an error. |
+| `cohere` | A hint | `BACKEND_ERROR` | `EN` is accepted. A wrong hint still decoded French audio correctly on Nano. |
+| `kyutai` | Ignored | Ignored | The model handles English and French itself. |
+| `moonshine` | Ignored | Ignored | See [Language fallback](#language-fallback). An English-only model turns French audio into plausible but wrong English. |
+
+Offer clients only the codes the active backend supports, and use `auto` when
+the language is unknown. The inconsistency is known; a shared language contract
+is a follow-up.
+
 ### Nemotron
 
 Nemotron requires `mlx-audio>=0.4.4`. When mlx-audio's `generate()` encodes in

@@ -109,6 +109,43 @@ delayed by 3 s and marks the result `(delayed warm-up)`. The delay is a wrapper
 in the smoke script; the server code is unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
 first, using the same backend and repository ID.
 
+### Run it on every backend
+
+The scenarios cross a thread boundary that the unit tests' stub backends do not,
+so run the script against each backend after changing a backend or bumping MLX.
+It caught Parakeet failing every decode under `--supervised` (the warm-up loads
+the model on one thread and later decodes run on others) while the unit tests and
+non-supervised agents were fine.
+
+```bash
+PY=.venv/bin/python   # an environment with the mlx, parakeet, nemotron, cohere and moonshine extras
+for spec in "echo" "mlx" "parakeet" "nemotron" "cohere" \
+            "cohere --model CohereLabs/cohere-transcribe-2.0-nano" "moonshine"; do
+  $PY scripts/smoke_supervised.py --backend ${=spec} | grep -E '^(FAIL|SUMMARY)'
+done
+.venv-kyutai/bin/python scripts/smoke_supervised.py --backend kyutai | grep -E '^(FAIL|SUMMARY)'
+```
+
+Kyutai runs from its own `.venv-kyutai`; a backend whose model is not cached exits
+2 and runs nothing. Result with every default model cached (mlx 0.32.5,
+mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
+
+| Backend | Scenarios passed | S9 |
+|---|---|---|
+| `echo` | 14 of 14 | not run (no warm-up) |
+| `mlx` | 19 of 19 | real warm-up |
+| `parakeet` | 19 of 19 | delayed warm-up |
+| `nemotron` | 19 of 19 | delayed warm-up |
+| `cohere` (2B) | 19 of 19 | delayed warm-up |
+| `cohere` (Nano) | 19 of 19 | delayed warm-up |
+| `moonshine` | 18 of 18 | delayed warm-up |
+| `kyutai` | 18 of 18 | real warm-up |
+
+The S9 column depends on warm-up time, so a cold cache can move a backend from
+delayed to real warm-up. Moonshine and Kyutai have one scenario fewer: S0c, a
+prefetch check on a nonexistent local path, is skipped for backends that do not
+accept local model paths.
+
 ## References
 
 <a id="timeouts-and-interruption"></a>
