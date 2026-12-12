@@ -71,9 +71,22 @@ SOCK = str(DIR / f"{BACKEND}.sock")
 RESULTS = []
 
 
+SKIPPED = []
+# Seconds the happy-path scenario waited for ``ready``; None until it has run.
+WARMUP_S = None
+# S9 stops the server 0.4 s after spawning it. A backend that is ready sooner
+# than that has no warm-up window to interrupt, so S9 cannot test it.
+MIN_WARMUP_FOR_S9_S = 0.9
+
+
 def rec(name, ok, detail=""):
     RESULTS.append((name, ok, detail))
     print(("PASS" if ok else "FAIL"), name, detail, flush=True)
+
+
+def skip(name, why):
+    SKIPPED.append(name)
+    print("SKIP", name, why, flush=True)
 
 
 def cmd(extra=()):
@@ -202,6 +215,8 @@ def s_happy_and_stdin_eof():
     t0 = time.time()
     evs, bad = read_events(p, lambda e: e.get("event") in ("ready", "error"), 180)
     ready = [e for e in evs if e.get("event") == "ready"]
+    global WARMUP_S
+    WARMUP_S = time.time() - t0
     rec(
         "S1 ready event, stdout is JSON-only",
         bool(ready) and not bad,
@@ -213,9 +228,15 @@ def s_happy_and_stdin_eof():
         print(f"  server stderr: {err_tail(p)!r}", flush=True)
         return None
     text, st = asyncio.run(transcribe())
+    # The default clip says "smoke test": require those words, not just any
+    # text, so a backend that returns garbage cannot pass. A caller-supplied
+    # --wav has unknown content, and echo returns "echo:<n>" whatever it hears,
+    # so those only need non-empty text.
+    words = text.lower()
+    heard = BACKEND == "echo" or _args.wav is not None or ("smoke" in words and "test" in words)
     rec(
         "S2 client transcribes real speech + server.status",
-        bool(text.strip()) and st,
+        bool(text.strip()) and heard and st,
         f"text={text!r}",
     )
     rec(
@@ -270,6 +291,13 @@ async def _multi():
 
 
 def s_stop_during_warmup(kind):
+    name = f"S9-{kind} stop during warm-up: exits promptly, no ready event, no leftovers"
+    if WARMUP_S is not None and WARMUP_S < MIN_WARMUP_FOR_S9_S:
+        skip(
+            name,
+            f"warm-up took {WARMUP_S:.1f}s, under {MIN_WARMUP_FOR_S9_S}s: nothing to interrupt",
+        )
+        return
     cleanup()
     p = spawn()
     time.sleep(0.4)
@@ -284,7 +312,7 @@ def s_stop_during_warmup(kind):
     out = p.stdout.read() if p.stdout else ""
     evs = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
     rec(
-        f"S9-{kind} stop during warm-up: exits promptly, no ready event, no leftovers",
+        name,
         dt is not None
         and not any(e.get("event") == "ready" for e in evs)
         and not os.path.exists(SOCK),
@@ -497,5 +525,11 @@ if __name__ == "__main__":
         except Exception as e:
             rec(getattr(s, "__name__", "step") + " CRASHED", False, repr(e)[:200])
     cleanup()
-    print("SUMMARY", sum(ok for _, ok, _ in RESULTS), "/", len(RESULTS))
+    print(
+        "SUMMARY",
+        sum(ok for _, ok, _ in RESULTS),
+        "/",
+        len(RESULTS),
+        f"({len(SKIPPED)} skipped)" if SKIPPED else "",
+    )
     sys.exit(0 if all(ok for _, ok, _ in RESULTS) else 1)
