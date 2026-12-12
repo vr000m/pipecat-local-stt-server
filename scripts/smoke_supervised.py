@@ -71,22 +71,17 @@ SOCK = str(DIR / f"{BACKEND}.sock")
 RESULTS = []
 
 
-SKIPPED = []
 # Seconds the happy-path scenario waited for ``ready``; None until it has run.
 WARMUP_S = None
 # S9 stops the server 0.4 s after spawning it. A backend that is ready sooner
-# than that has no warm-up window to interrupt, so S9 cannot test it.
+# than that has no real warm-up to interrupt, so S9 runs it with a delayed one.
 MIN_WARMUP_FOR_S9_S = 0.9
+S9_DELAY_S = 3.0
 
 
 def rec(name, ok, detail=""):
     RESULTS.append((name, ok, detail))
     print(("PASS" if ok else "FAIL"), name, detail, flush=True)
-
-
-def skip(name, why):
-    SKIPPED.append(name)
-    print("SKIP", name, why, flush=True)
 
 
 def cmd(extra=()):
@@ -104,6 +99,31 @@ def cmd(extra=()):
     if MODEL:
         c += ["--model", MODEL]
     return c + list(extra)
+
+
+# Runs the server with its warm-up preceded by a sleep, so a stop can land while
+# warm-up is still pending for a backend that is ready in well under a second.
+# It patches ``stt_server.__main__._warm`` in the child only; no server code
+# changes. The sleep is awaited inside the same task the real warm-up runs in.
+_SLOW_WARMUP = """
+import asyncio, sys
+import stt_server.__main__ as m
+_delay = float(sys.argv.pop(1))
+_orig = m._warm
+async def _slow(backend):
+    await asyncio.sleep(_delay)
+    await _orig(backend)
+m._warm = _slow
+sys.argv[0] = "stt_server"
+m.main()
+"""
+
+
+def slow_warmup_cmd(delay_s):
+    c = cmd()
+    # cmd() is [PY, "-m", "stt_server", *serve args]: swap the module launch for
+    # the wrapper, which takes the delay as its first argument.
+    return [c[0], "-c", _SLOW_WARMUP, str(delay_s), *c[3:]]
 
 
 def server_popen(argv):
@@ -302,15 +322,12 @@ async def _multi():
 
 
 def s_stop_during_warmup(kind):
-    name = f"S9-{kind} stop during warm-up: exits promptly, no ready event, no leftovers"
-    if WARMUP_S is not None and WARMUP_S < MIN_WARMUP_FOR_S9_S:
-        skip(
-            name,
-            f"warm-up took {WARMUP_S:.1f}s, under {MIN_WARMUP_FOR_S9_S}s: nothing to interrupt",
-        )
-        return
+    delayed = WARMUP_S is not None and WARMUP_S < MIN_WARMUP_FOR_S9_S
+    name = f"S9-{kind} stop during warm-up: exits promptly, no ready event, no leftovers" + (
+        " (delayed warm-up)" if delayed else ""
+    )
     cleanup()
-    p = spawn()
+    p = server_popen(slow_warmup_cmd(S9_DELAY_S)) if delayed else spawn()
     time.sleep(0.4)
     if kind == "eof":
         p.stdin.close()
@@ -536,11 +553,5 @@ if __name__ == "__main__":
         except Exception as e:
             rec(getattr(s, "__name__", "step") + " CRASHED", False, repr(e)[:200])
     cleanup()
-    print(
-        "SUMMARY",
-        sum(ok for _, ok, _ in RESULTS),
-        "/",
-        len(RESULTS),
-        f"({len(SKIPPED)} skipped)" if SKIPPED else "",
-    )
+    print("SUMMARY", sum(ok for _, ok, _ in RESULTS), "/", len(RESULTS))
     sys.exit(0 if all(ok for _, ok, _ in RESULTS) else 1)

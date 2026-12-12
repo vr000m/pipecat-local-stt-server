@@ -101,10 +101,12 @@ and `afconvert` or pass `--wav` with a 16 kHz mono PCM16 clip. A failed scenario
 returns exit 1. If the script cannot confirm the model is cached, it exits 2.
 Check the scenario summary for coverage. The transcription checks (S2, and S2b
 with `language` set to `auto`) require the words "smoke" and "test" from the
-default clip; echo and a `--wav` clip only need non-empty text. The stop-during-warm-up
-scenarios (S9) print `SKIP` when the backend was ready in under 0.9 s, because the
-stop would land after `ready`; Nemotron, Cohere Nano and Moonshine usually skip them
-on a cached model. A skip does not fail the run. [Prefetch the model](backends.md#prefetching-and-cache-checks)
+default clip; echo and a `--wav` clip only need non-empty text. The
+stop-during-warm-up scenarios (S9) stop the server 0.4 s after spawning it. A
+backend ready in under 0.9 s (Nemotron, Cohere Nano and Moonshine on a cached
+model) has no warm-up left to interrupt, so S9 relaunches it with its warm-up
+delayed by 3 s and marks the result `(delayed warm-up)`. The delay is a wrapper
+in the smoke script; the server code is unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
 first, using the same backend and repository ID.
 
 ## References
