@@ -27,7 +27,7 @@ from stt_server.text_quality import dominant_unigram_ratio, is_degenerate
 from ..backend import TranscriptEvent
 from ..snapshot import SnapshotSpec, download_phase
 from . import DEFAULT_MLX_MODEL, pinned_revision
-from ._thread_util import DecodeGuardMixin
+from ._thread_util import DecodeGuardMixin, decode_slot
 
 logger = logging.getLogger("stt_server.backends.mlx")
 
@@ -124,6 +124,12 @@ class _MLXStream:
     async def cancel(self) -> None:
         self._cancelled = True
         self._ended = True
+        # The decode thread references this stream until it exits, so the
+        # buffer is dropped here rather than when the stream is collected.
+        self._buf = bytearray()
+
+    def _is_cancelled(self) -> bool:
+        return self._cancelled
 
     def _decode_sync(self) -> str:
         # Decrement the backend-scope in-flight counter in a finally so
@@ -132,14 +138,18 @@ class _MLXStream:
         try:
             import mlx_whisper  # type: ignore
 
-            audio = np.frombuffer(bytes(self._buf), dtype=np.int16).astype(np.float32) / 32768.0
-            if audio.size == 0:
-                return ""
-            # Hold the backend-scope threading lock for the entire transcribe()
-            # call so a second decode thread started after our asyncio awaiter
-            # was cancelled still blocks until this one completes. Without this,
+            # Hold the backend-scope slot for the entire transcribe() call so a
+            # second decode thread started after our asyncio awaiter was
+            # cancelled still blocks until this one completes. Without this,
             # cancel-then-reopen can put two mlx-decode threads live at once.
-            with self._thread_lock:
+            # The audio is converted only inside the slot: a cancelled stream's
+            # thread leaves the queue without a copy (``decode_slot``).
+            with decode_slot(self._thread_lock, self._is_cancelled) as granted:
+                if not granted:
+                    return ""
+                audio = np.frombuffer(bytes(self._buf), dtype=np.int16).astype(np.float32) / 32768.0
+                if audio.size == 0:
+                    return ""
                 # mlx_whisper.transcribe resamples internally using its own
                 # constant; audio must already be at AUDIO_SAMPLE_RATE_HZ
                 # (16 kHz), which the protocol enforces on the wire. Do not

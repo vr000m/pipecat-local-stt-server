@@ -71,15 +71,19 @@ SOCK = str(DIR / f"{BACKEND}.sock")
 RESULTS = []
 
 
-# Seconds the happy-path scenario waited for ``ready``; None until it has run.
+# Seconds the happy-path scenario waited for ``ready`` (interpreter start-up
+# included); None until it has run.
 WARMUP_S = None
-# S9 stops the server 0.4 s after spawning it. A backend that is ready sooner
-# than that has no real warm-up to interrupt, so S9 runs it with a delayed one.
+# S9 stops the server as soon as its warm-up has begun. A backend whose time to
+# ready is under this has too little warm-up for the stop to land in, so S9 runs
+# it with its warm-up delayed by S9_DELAY_S.
 MIN_WARMUP_FOR_S9_S = 0.9
 S9_DELAY_S = 3.0
-# The delayed warm-up announces itself on stderr; S9 stops the child only after it
-# appears, since a fixed pause can land before the interpreter reaches warm-up.
-WARMUP_MARKER = "smoke: delayed warm-up begun"
+# Every S9 run announces its warm-up on stderr; S9 sends the stop only after this
+# line appears. A stop on a timer can land while the interpreter is still
+# starting, and a child killed then (rc -15, no events, no socket) looks like a
+# clean stop.
+WARMUP_MARKER = "smoke: warm-up begun"
 WARMUP_MARKER_TIMEOUT_S = 60
 
 
@@ -105,10 +109,11 @@ def cmd(extra=()):
     return c + list(extra)
 
 
-# Runs the server with its warm-up preceded by a sleep, so a stop can land while
-# warm-up is still pending for a backend that is ready in well under a second.
-# It patches ``stt_server.__main__._warm`` in the child only; no server code
-# changes. The sleep is awaited inside the same task the real warm-up runs in.
+# Runs the server with its warm-up announced on stderr and preceded by a sleep
+# (0 for a backend with a real warm-up to interrupt), so S9 can tell that warm-up
+# has begun. It patches ``stt_server.__main__._warm`` in the child only; no
+# server code changes. The sleep is awaited inside the same task the real
+# warm-up runs in.
 _SLOW_WARMUP = f"""
 import asyncio, sys
 import stt_server.__main__ as m
@@ -150,10 +155,14 @@ def server_popen(argv):
 
 
 def err_tail(p, n=200):
-    """The last N characters of P's stderr (``server_popen``'s temp file)."""
+    """The last N characters of P's stderr (``server_popen``'s temp file).
+
+    ``os.pread`` leaves the file offset alone: the child writes through the same
+    open file description, so a ``seek`` here would move its write position and
+    its next line would overwrite the start of the log."""
     try:
-        p.errlog.seek(0)
-        return p.errlog.read().decode(errors="replace")[-n:]
+        fd = p.errlog.fileno()
+        return os.pread(fd, os.fstat(fd).st_size, 0).decode(errors="replace")[-n:]
     except (AttributeError, OSError, ValueError):
         return ""
 
@@ -344,15 +353,19 @@ def s_stop_during_warmup(kind):
         " (delayed warm-up)" if delayed else ""
     )
     cleanup()
-    p = server_popen(slow_warmup_cmd(S9_DELAY_S)) if delayed else spawn()
-    if delayed:
-        if not wait_for_stderr(p, WARMUP_MARKER, WARMUP_MARKER_TIMEOUT_S):
-            p.kill()
-            p.wait()
-            rec(name, False, f"child never reached warm-up; stderr tail: {err_tail(p)!r}")
-            return
-    else:
-        time.sleep(0.4)
+    p = server_popen(slow_warmup_cmd(S9_DELAY_S if delayed else 0))
+    if not wait_for_stderr(p, WARMUP_MARKER, WARMUP_MARKER_TIMEOUT_S):
+        p.kill()
+        p.wait()
+        rec(
+            name,
+            False,
+            f"child never reached warm-up (rc={p.returncode}); stderr tail: {err_tail(p)!r}",
+        )
+        return
+    if p.poll() is not None:
+        rec(name, False, f"child exited before the stop (rc={p.returncode})")
+        return
     if kind == "eof":
         p.stdin.close()
     elif kind == "both":
@@ -363,12 +376,14 @@ def s_stop_during_warmup(kind):
     dt = wait_exit(p, 60)
     out = p.stdout.read() if p.stdout else ""
     evs = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
+    ready = any(e.get("event") == "ready" for e in evs)
+    # A stop during warm-up exits 0 (``serve``'s hard exit). A negative rc means
+    # the signal's default action killed the child: the server never handled it.
     rec(
         name,
-        dt is not None
-        and not any(e.get("event") == "ready" for e in evs)
-        and not os.path.exists(SOCK),
-        f"dt={dt and round(dt, 1)} rc={p.returncode} events={[e.get('event') for e in evs]}",
+        dt is not None and p.returncode == 0 and not ready and not os.path.exists(SOCK),
+        f"dt={dt and round(dt, 1)} rc={p.returncode} events={[e.get('event') for e in evs]}"
+        + (" (warm-up finished before the stop landed)" if ready else ""),
     )
 
 

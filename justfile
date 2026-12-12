@@ -409,21 +409,29 @@ _ensure-extra backend python='' plist='':
     # a coarser `import mlx_audio` would pass for a partially-installed package
     # while the agent still crash-loops. Validate the backend before the skip
     # check so an unknown backend always errors regardless of the skip env.
+    # `desc` names the probe in messages; it defaults to the probe itself.
+    desc=""
+    facts={{quote(justfile_directory() / "stt_server/backends/_mlx_audio.py")}}
     case "$backend" in
       whisper)  extra="mlx";      probe="import mlx_whisper" ;;
       parakeet) extra="parakeet"; probe="import parakeet_mlx" ;;
       nemotron) extra="nemotron"; probe="from mlx_audio.stt import load" ;;
       # cohere also needs mlx-audio at its floor (backend.start() refuses an older
       # wheel: it imports fine but lacks cohere_asr_v2). The floor is read from
-      # the one shared module, loaded by path because the probed interpreter may
-      # not be able to import stt_server.
-      cohere)   extra="cohere";   probe="from mlx_audio.stt import load; import importlib.util as u; s = u.spec_from_file_location('m', 'stt_server/backends/_mlx_audio.py'); m = u.module_from_spec(s); s.loader.exec_module(m); raise SystemExit(not m.cohere_floor_met())" ;;
+      # the one shared module ($facts, anchored to this checkout), loaded by path
+      # because the probed interpreter may not be able to import stt_server. Exit
+      # 3 means that module could not be loaded: a broken checkout, which no sync
+      # can fix, reported apart from a missing extra or an old mlx-audio.
+      cohere)   extra="cohere"
+                desc="from mlx_audio.stt import load, and mlx-audio at the floor in $facts"
+                probe=$'import importlib.util, os, sys\npath = os.environ["PIPECAT_STT_MLX_AUDIO_FACTS"]\ntry:\n    spec = importlib.util.spec_from_file_location("_mlx_audio", path)\n    facts = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(facts)\n    floor_met = facts.cohere_floor_met\nexcept Exception as exc:\n    print(f"cannot load {path}: {exc!r}", file=sys.stderr)\n    raise SystemExit(3)\nfrom mlx_audio.stt import load\nraise SystemExit(not floor_met())' ;;
       kyutai)   extra="kyutai";   probe="import moshi_mlx" ;;
       # moonshine also needs the exact pin (backend.start() refuses any other
       # version: an older wheel imports but lacks the API and the model URLs).
       moonshine) extra="moonshine"; probe="import moonshine_voice as m; raise SystemExit(getattr(m, '__version__', None) != '0.1.6')" ;;
       *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine)" >&2; exit 1 ;;
     esac
+    desc=${desc:-$probe}
     if [[ -n "${PIPECAT_STT_SKIP_DEP_SYNC:-}" ]]; then
       echo "_ensure-extra: PIPECAT_STT_SKIP_DEP_SYNC set — skipping '$extra' extra check"
       exit 0
@@ -465,17 +473,35 @@ _ensure-extra backend python='' plist='':
         # exactly that one, nothing the path itself carries.
         py=${py%x}; py=${py%$'\n'}
       fi
-      remedy="PIPECAT_STT_PYTHON=$py cannot run '$probe'; install the '$extra' extra into that interpreter, or unset PIPECAT_STT_PYTHON to use $default_py"
+      remedy="PIPECAT_STT_PYTHON=$py cannot run '$desc'; install the '$extra' extra into that interpreter, or unset PIPECAT_STT_PYTHON to use $default_py"
     fi
-    if [[ -x "$py" ]] && "$py" -c "$probe" >/dev/null 2>&1; then
-      echo "_ensure-extra: '$extra' extra already present ($probe, $py)"
+    # Runs the probe under $py; probe_rc 127 when $py is not executable.
+    run_probe() {
+      probe_rc=0
+      probe_err=""
+      if [[ ! -x "$py" ]]; then
+        probe_rc=127
+        return
+      fi
+      probe_err=$(PIPECAT_STT_MLX_AUDIO_FACTS="$facts" "$py" -c "$probe" 2>&1 >/dev/null) || probe_rc=$?
+    }
+    refuse_broken_checkout() {
+      if [[ "$extra" == "cohere" && "$probe_rc" -eq 3 ]]; then
+        echo "_ensure-extra: the cohere probe could not load its floor check under $py ($probe_err); the checkout is incomplete, not the '$extra' extra" >&2
+        exit 1
+      fi
+    }
+    run_probe
+    refuse_broken_checkout
+    if [[ "$probe_rc" -eq 0 ]]; then
+      echo "_ensure-extra: '$extra' extra already present ($desc, $py)"
       exit 0
     fi
     if [[ "$py" != "$default_py" ]]; then
       echo "_ensure-extra: $remedy" >&2
       exit 1
     fi
-    echo "_ensure-extra: '$extra' import check failed ($probe) — installing (${sync[*]})…"
+    echo "_ensure-extra: '$extra' import check failed ($desc) — installing (${sync[*]})…"
     if ! "${sync[@]}"; then
       echo "_ensure-extra: '${sync[*]}' failed; install the '$extra' extra manually" >&2
       exit 1
@@ -483,8 +509,10 @@ _ensure-extra backend python='' plist='':
     # A sync that exits 0 has not necessarily made the import work (a wrong
     # interpreter in the venv, a broken wheel, a partial install): only the
     # probe decides "ready", or the agent would be installed to crash-loop.
-    if ! { [[ -x "$py" ]] && "$py" -c "$probe" >/dev/null 2>&1; }; then
-      echo "_ensure-extra: '${sync[*]}' succeeded but '$probe' still fails under $py; install the '$extra' extra manually" >&2
+    run_probe
+    refuse_broken_checkout
+    if [[ "$probe_rc" -ne 0 ]]; then
+      echo "_ensure-extra: '${sync[*]}' succeeded but '$desc' still fails under $py; install the '$extra' extra manually" >&2
       exit 1
     fi
     echo "_ensure-extra: '$extra' extra ready."

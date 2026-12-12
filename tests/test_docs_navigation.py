@@ -170,3 +170,82 @@ def test_relocated_contract_tokens_are_preserved() -> None:
         "tests/test_backend_registry.py",
     ):
         assert token in contributing
+
+
+# A direct installer run defaults to backend mlx and label pipecat.stt-server, so
+# an installer command shown next to the Cohere-only transcript-mode variable
+# must name the Cohere agent itself or it reinstalls the default Whisper agent.
+# Invariant: in every doc and help text, each installer invocation in a paragraph
+# that mentions the variable sets PIPECAT_STT_BACKEND=cohere and the Cohere
+# label `just stt-install cohere` uses.
+_COHERE_MODE_VAR = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
+_INSTALL_RE = re.compile(r"install_stt_agent\.sh\s+install\b")
+_HELP_SOURCES = [
+    REPO_ROOT / "CHANGELOG.md",
+    REPO_ROOT / "justfile",
+    *sorted((REPO_ROOT / "scripts").glob("*.sh")),
+    *sorted((REPO_ROOT / "scripts").glob("*.py")),
+]
+
+
+def _cohere_label() -> str:
+    match = re.search(r'cohere\)\s+label="([^"]+)"', _text(REPO_ROOT / "justfile"))
+    assert match, "justfile _resolve has no cohere label"
+    return match.group(1)
+
+
+def _paragraphs(text: str) -> list[str]:
+    """Blank-line separated blocks (a comment-only line counts as blank), each
+    with comment markers stripped and whitespace collapsed."""
+    blocks: list[str] = []
+    current: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip().lstrip("#").strip()
+        if not stripped:
+            if current:
+                blocks.append(" ".join(current))
+            current = []
+        else:
+            current.append(stripped)
+    if current:
+        blocks.append(" ".join(current))
+    return blocks
+
+
+def _installer_commands(paragraph: str) -> list[str]:
+    """Each installer invocation with the environment assignments before it: the
+    enclosing inline code span, else the paragraph text up to the invocation."""
+    commands = []
+    for match in _INSTALL_RE.finditer(paragraph):
+        start = paragraph.rfind("`", 0, match.start())
+        end = paragraph.find("`", match.end())
+        inside_span = start != -1 and paragraph.count("`", 0, match.start()) % 2 == 1
+        if inside_span and end != -1:
+            commands.append(paragraph[start + 1 : end])
+        else:
+            commands.append(paragraph[: match.end()])
+    return commands
+
+
+def test_documented_cohere_installer_runs_name_the_cohere_agent() -> None:
+    label = _cohere_label()
+    checked = 0
+    for path in [*MARKDOWN, *_HELP_SOURCES]:
+        for paragraph in _paragraphs(_text(path)):
+            if _COHERE_MODE_VAR not in paragraph:
+                continue
+            for command in _installer_commands(paragraph):
+                checked += 1
+                where = f"{path.relative_to(REPO_ROOT)}: {command!r}"
+                assert "PIPECAT_STT_BACKEND=cohere" in command, where
+                assert f"PIPECAT_STT_LABEL={label}" in command, where
+    assert checked, "no documented direct installer run for the cohere transcript mode"
+
+
+def test_installer_command_check_rejects_a_bare_invocation() -> None:
+    bare = (
+        f"Export {_COHERE_MODE_VAR} before `just stt-install cohere` (or "
+        "`scripts/install_stt_agent.sh install`)."
+    )
+    (command,) = _installer_commands(_paragraphs(bare)[0])
+    assert "PIPECAT_STT_BACKEND=cohere" not in command

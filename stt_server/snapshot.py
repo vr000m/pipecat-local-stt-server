@@ -24,6 +24,24 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class SafetensorsWeights:
+    """A ``required`` entry for weights that may be sharded.
+
+    Met when ``<name>.index.json`` exists and every shard its ``weight_map``
+    names is on disk, or, with no index, when ``name`` itself is. A glob such
+    as ``model*.safetensors`` cannot express this: one shard of a sharded
+    checkpoint matches it, and a loader that reads the shards it finds
+    non-strictly would then start with missing weights.
+    """
+
+    name: str = "model.safetensors"
+
+    @property
+    def index(self) -> str:
+        return f"{self.name}.index.json"
+
+
+@dataclass(frozen=True)
 class SnapshotSpec:
     """One model snapshot a backend needs before it can decode offline (a Hugging
     Face snapshot unless ``check``/``fetch`` are set)."""
@@ -37,10 +55,11 @@ class SnapshotSpec:
     #: tuple of globs of which at least one must match: ``mlx_whisper`` reads
     #: ``weights.safetensors``, else ``weights.npz``, so it requires
     #: ``("weights.safetensors", "weights.npz")``. Alternatives are structural
-    #: (a tuple), never an in-band delimiter in a string. Checked explicitly
-    #: because older ``huggingface_hub`` releases return a partial snapshot
-    #: folder from ``local_files_only=True``.
-    required: tuple[str | tuple[str, ...], ...] = ()
+    #: (a tuple), never an in-band delimiter in a string. A
+    #: :class:`SafetensorsWeights` entry checks a possibly sharded checkpoint
+    #: against its index. Checked explicitly because older ``huggingface_hub``
+    #: releases return a partial snapshot folder from ``local_files_only=True``.
+    required: tuple[str | tuple[str, ...] | SafetensorsWeights, ...] = ()
     kind: str = "model"
     #: Set only for an explicit local model reference. It bypasses Hub calls but
     #: still uses this backend-owned spec's ``required`` completeness patterns.
@@ -60,7 +79,7 @@ class SnapshotSpec:
     #: missing or incomplete. A snapshot that is present but corrupt raises an
     #: exception tagged with :func:`mark_model_invalid`. ``allow_patterns``,
     #: ``required``, ``resolve`` are ignored when it is set.
-    check: Callable[["SnapshotSpec"], tuple[str, int] | None] | None = None
+    check: Callable[[SnapshotSpec], tuple[str, int] | None] | None = None
     #: Counterpart of ``check`` for a fetch. Given this spec and an optional
     #: ``progress(downloaded_bytes, total_bytes, files_done, files_total)``
     #: callback (``None`` when no JSON progress was requested), it downloads
@@ -71,7 +90,7 @@ class SnapshotSpec:
     #: runs the call inside :func:`download_phase`.
     fetch: (
         Callable[
-            ["SnapshotSpec", Callable[[int, int, int, int], None] | None],
+            [SnapshotSpec, Callable[[int, int, int, int], None] | None],
             str,
         ]
         | None

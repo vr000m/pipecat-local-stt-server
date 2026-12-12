@@ -2254,6 +2254,100 @@ def test_ensure_extra_cohere_probe_enforces_the_backend_floor(tmp_path, version,
         assert "cannot run" in res.stderr
 
 
+def _fake_mlx_audio_site(tmp_path: Path, version: str) -> Path:
+    site = tmp_path / "fakesite"
+    (site / "mlx_audio" / "stt").mkdir(parents=True)
+    (site / "mlx_audio" / "__init__.py").write_text("")
+    (site / "mlx_audio" / "stt" / "__init__.py").write_text("def load(*a, **k):\n    return None\n")
+    dist = site / f"mlx_audio-{version}.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text(f"Metadata-Version: 2.1\nName: mlx-audio\nVersion: {version}\n")
+    return site
+
+
+# The cohere probe loads the floor from stt_server/backends/_mlx_audio.py in the
+# justfile's own checkout. Invariant: when that module cannot be loaded, the
+# recipe says so and stops: it never reports the extra missing, never syncs, and
+# never blames the interpreter. State space: the module {missing, a syntax error,
+# lacking cohere_floor_met} x the probed interpreter {the default venv (which a
+# sync could otherwise "fix"), an override}; the installed mlx-audio meets the floor.
+@pytest.mark.parametrize("interpreter", ["default venv", "override"])
+@pytest.mark.parametrize(
+    "module", [None, "def cohere_floor_met(:\n", "COHERE_MIN_MLX_AUDIO = (0, 6, 10)\n"]
+)
+def test_ensure_extra_cohere_reports_an_unloadable_floor_module(tmp_path, module, interpreter):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    shutil.copy(REPO_ROOT / "justfile", checkout / "justfile")
+    if module is not None:
+        facts = checkout / "stt_server" / "backends" / "_mlx_audio.py"
+        facts.parent.mkdir(parents=True)
+        facts.write_text(module)
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    (venv / "bin" / "python").symlink_to(sys.executable)
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    home = _home_with_agents(tmp_path, [])
+    python = [] if interpreter == "default venv" else [sys.executable]
+    res = _run_just(
+        [
+            "--justfile",
+            str(checkout / "justfile"),
+            f"venv={venv}",
+            "_ensure-extra",
+            "cohere",
+            *python,
+        ],
+        home=home,
+        stub_dir=stub_dir,
+        extra_env={
+            "PIPECAT_STT_SKIP_DEP_SYNC": "",
+            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.10")),
+        },
+    )
+    assert res.returncode != 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+    assert "could not load its floor check" in res.stderr, res.stderr
+    assert str(checkout / "stt_server" / "backends" / "_mlx_audio.py") in res.stderr
+    assert not any(ln.startswith("uv sync") for ln in _argv_lines(argv_log))
+    assert "cannot run" not in res.stderr and "still fails" not in res.stderr
+    assert "already present" not in res.stdout
+
+
+def test_ensure_extra_cohere_probe_reads_the_floor_from_its_own_checkout(tmp_path):
+    """Anchored to the justfile, not the working directory: run from an empty
+    directory, the probe still finds the checkout's floor module."""
+    checkout = tmp_path / "checkout"
+    (checkout / "stt_server" / "backends").mkdir(parents=True)
+    shutil.copy(REPO_ROOT / "justfile", checkout / "justfile")
+    shutil.copy(
+        REPO_ROOT / "stt_server" / "backends" / "_mlx_audio.py",
+        checkout / "stt_server" / "backends" / "_mlx_audio.py",
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    home = _home_with_agents(tmp_path, [])
+    res = _run_just(
+        [
+            "--justfile",
+            str(checkout / "justfile"),
+            "--working-directory",
+            str(elsewhere),
+            "_ensure-extra",
+            "cohere",
+            sys.executable,
+        ],
+        home=home,
+        stub_dir=stub_dir,
+        extra_env={
+            "PIPECAT_STT_SKIP_DEP_SYNC": "",
+            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.10")),
+        },
+    )
+    assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
+    assert "already present" in res.stdout
+
+
 def test_cohere_probe_and_backend_share_one_floor():
     """The justfile probe takes the floor from the module `start()` uses, not a copy."""
     from stt_server.backends import _mlx_audio, cohere

@@ -57,8 +57,11 @@ uv run --no-sync python -m stt_server serve --backend cohere \
 
 Kyutai decodes in memory through `moshi_mlx`. Its extra pins an older MLX stack
 and uses its own `.venv-kyutai`. On cancellation, Kyutai stops at the next 80 ms
-frame and skips a queued decode. The other backends finish a decode after it
-starts.
+frame. The other backends finish a decode once the model call has started. Every
+backend skips a cancelled decode that is still queued behind another one: it
+leaves the queue within about 50 ms, copies none of its audio and frees its
+buffer. Cohere, Nemotron, Parakeet and Moonshine also skip the decode when the
+cancel lands during the first model load.
 
 ### Language handling by backend
 
@@ -71,7 +74,7 @@ Other values differ, as seen with synthetic English and French clips on mlx
 | `mlx` | Forces that language | `BACKEND_ERROR` | `EN` is accepted. `en` on French audio returns an English translation. |
 | `parakeet` | Ignored | Ignored | Always detects; French audio decodes with any value. |
 | `nemotron` | Used as a prompt | `BACKEND_ERROR` | Codes are case-sensitive: `EN` fails. A code that does not match the audio (`fr` on English) returns an empty transcript, not an error. |
-| `cohere` | A hint | `BACKEND_ERROR` | `EN` is accepted. A wrong hint still decoded French audio correctly on Nano. |
+| `cohere` | A hint | `BACKEND_ERROR` | `EN` is accepted, and a region tag is reduced to its language (`en-US` is `en`). A wrong hint still decoded French audio correctly on Nano. |
 | `kyutai` | Ignored | Ignored | The model handles English and French itself. |
 | `moonshine` | Ignored | Ignored | See [Language fallback](#language-fallback). An English-only model turns French audio into plausible but wrong English. |
 
@@ -104,15 +107,21 @@ mlx-audio splits audio longer than 35 s into windows. The server's
 
 - **Languages:** `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`,
   `pt`, `vi`, `zh`. A client `auto`, blank or missing `language` means detect.
-  mlx-audio returns no detected-language label. An unsupported code fails the
-  decode with `BACKEND_ERROR`. Cohere recommends passing the language for clips
+  mlx-audio returns no detected-language label. A BCP-47 tag is reduced to its
+  primary language, case-insensitively, with `-` or `_` as the separator:
+  `en-US` is `en`, `pt-BR` is `pt`, and `zh-CN`, `zh-TW` and `zh-Hant` are all
+  `zh`, the model's only Chinese code. An unsupported language, with or without a
+  region (`hi`, `hi-IN`), fails the decode with `BACKEND_ERROR`. Cohere recommends passing the language for clips
   under 4 s. On both models, `auto` decoded the 2.2 s English test clip correctly.
 - **`transcript_mode`:** `clean` (the default) drops fillers such as "um", "uh"
   and "you know" and most stutters; `verbatim` keeps them. Set
   `PIPECAT_STT_COHERE_TRANSCRIPT_MODE=verbatim` to change it. For a LaunchAgent,
-  export it before `just stt-install cohere` (or `scripts/install_stt_agent.sh
-  install`): the installer writes it into the plist, because launchd gives the
-  agent no other environment. Only `clean` and `verbatim` are accepted (case and
+  export it before `just stt-install cohere`: the installer writes it into the
+  plist, because launchd gives the agent no other environment. A direct installer
+  run must name the Cohere agent itself, or it reinstalls the default Whisper
+  agent: `PIPECAT_STT_LABEL=pipecat.stt-server.cohere PIPECAT_STT_BACKEND=cohere
+  scripts/install_stt_agent.sh install` (it skips the extra check
+  `just stt-install` runs). Only `clean` and `verbatim` are accepted (case and
   surrounding spaces are ignored); anything else fails the install. Export it on
   every reinstall, since an install without it renders the default. The two modes
   were checked on both models with synthetic speech only.

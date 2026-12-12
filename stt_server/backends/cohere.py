@@ -13,7 +13,8 @@ two deliberate differences:
 * ``transcript_mode`` ("clean" drops fillers and repeats; "verbatim" keeps them).
 
 Language: Transcribe 2 takes one of 14 codes, or ``"auto"`` / ``None`` to detect.
-The cross-backend ``"auto"``/blank maps to ``"auto"``. mlx-audio returns no
+The cross-backend ``"auto"``/blank maps to ``"auto"``, and a region tag to its
+primary subtag (``en-US`` -> ``en``). mlx-audio returns no
 detected-language label. Cohere recommends passing the language explicitly for
 clips under 4 s.
 
@@ -31,7 +32,7 @@ from collections.abc import AsyncGenerator
 from ..backend import TranscriptEvent
 from ..env import env_first
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
-from ..snapshot import SnapshotSpec, download_phase
+from ..snapshot import SafetensorsWeights, SnapshotSpec, download_phase
 from . import DEFAULT_COHERE_MODEL, pinned_revision
 from ._mlx_audio import (
     ALLOW_PATTERNS,
@@ -39,7 +40,7 @@ from ._mlx_audio import (
     cohere_floor_met,
     installed_version,
 )
-from ._thread_util import DecodeGuardMixin
+from ._thread_util import DecodeGuardMixin, decode_slot
 
 logger = logging.getLogger("stt_server.backends.cohere")
 
@@ -50,18 +51,28 @@ SUPPORTED_LANGUAGES = frozenset(
 
 
 def _normalize_language(language: str | None) -> str:
-    """``None``/blank/``"auto"`` -> ``"auto"`` (detect); otherwise a supported code."""
-    if language is None or language.strip().lower() in ("", "auto"):
+    """``None``/blank/``"auto"`` -> ``"auto"`` (detect); otherwise a supported code.
+
+    A BCP-47 tag reduces to its primary subtag (``en-US`` and ``en_us`` -> ``en``,
+    ``zh-TW`` -> ``zh``): the server passes the client's value verbatim, and the
+    model has one prompt token per language (``<|zh|>`` is its only Chinese one).
+    """
+    if language is None:
         return "auto"
+    if not isinstance(language, str):
+        raise TypeError(f"cohere: language must be a string, not {type(language).__name__}")
     code = language.strip().lower()
+    if code in ("", "auto"):
+        return "auto"
+    primary = code.replace("_", "-").split("-", 1)[0]
     # An unsupported code raises (surfacing as transcript.failed / BACKEND_ERROR),
     # as mlx-audio itself does ("Unsupported language: hi"), so the failure is
     # loud and names the supported set instead of silently mis-transcribing.
-    if code not in SUPPORTED_LANGUAGES:
+    if primary not in SUPPORTED_LANGUAGES:
         raise ValueError(
             f"cohere: unsupported language {language!r} (supported: {sorted(SUPPORTED_LANGUAGES)})"
         )
-    return code
+    return primary
 
 
 class _CohereStream:
@@ -102,6 +113,12 @@ class _CohereStream:
     async def cancel(self) -> None:
         self._cancelled = True
         self._ended = True
+        # The decode thread references this stream until it exits, so the
+        # buffer is dropped here rather than when the stream is collected.
+        self._buf = bytearray()
+
+    def _is_cancelled(self) -> bool:
+        return self._cancelled
 
     def _decode_sync(self) -> str:
         # Decrement the in-flight counter on every exit path so ``close()``'s
@@ -109,28 +126,27 @@ class _CohereStream:
         # turned into ``transcript.failed`` by the server; the backend never
         # invents a ``failed`` event kind.
         try:
-            pcm = bytes(self._buf)
-            if not pcm:
-                return ""
-            # Validated on the decode thread so a bad code fails this decode, not
-            # ``open_stream`` (same marshalling path as any decode error).
-            language = _normalize_language(self._language)
-
-            import numpy as np  # type: ignore
-
-            # PCM16LE mono 16 kHz (pinned by the wire protocol) -> float32 [-1, 1).
-            audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-
-            # Hold the threading lock for the whole decode, with the lazy model
-            # load inside it, so a decode whose awaiter was cancelled still blocks
-            # the next one and a first-ever ``load`` cannot race a ``generate``.
-            with self._thread_lock:
-                if self._cancelled:
-                    # Cancelled while queued for the lock: nobody will read the
-                    # result, so skip the load and decode instead of delaying the
-                    # active clients behind them.
+            # Nobody reads a cancelled stream's result, so each stage that costs
+            # memory or holds the slot re-checks cancellation: the slot wait
+            # (``decode_slot``), the lazy load and the audio conversion.
+            # The whole decode, the first-ever ``load`` included, runs in the
+            # slot, so it cannot race another thread's ``generate`` on Metal.
+            with decode_slot(self._thread_lock, self._is_cancelled) as granted:
+                if not granted or not self._buf:
                     return ""
+                # Validated on the decode thread so a bad code fails this decode,
+                # not ``open_stream`` (same marshalling path as any decode error).
+                language = _normalize_language(self._language)
                 model = self._backend._get_model()  # lazy load; may raise
+                if self._is_cancelled():
+                    return ""
+
+                import numpy as np  # type: ignore
+
+                # PCM16LE mono 16 kHz (pinned by the wire protocol) -> float32 [-1, 1).
+                audio = np.frombuffer(bytes(self._buf), dtype="<i2").astype(np.float32) / 32768.0
+                if self._is_cancelled():
+                    return ""
                 # Array input + ``sample_rate``, ``language`` and ``transcript_mode``,
                 # verified live on 0.6.10. Long audio is split into 35 s windows by
                 # mlx-audio itself, so no chunking here.
@@ -235,9 +251,11 @@ def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
             repo,
             revision=pinned_revision(repo),
             allow_patterns=ALLOW_PATTERNS,
-            # What the loader opens: ``model*.safetensors`` (it globs exactly that, and
-            # ``fp8_scales.safetensors`` is calibration metadata that a bare
-            # ``*.safetensors`` would accept) and ``tokenizer.json``.
-            required=("config.json", "model*.safetensors", "tokenizer.json"),
+            # What the loader opens: the ``model*.safetensors`` weights and
+            # ``tokenizer.json``. It loads whichever weight files it finds without
+            # checking them against the index, so every shard is required. Both
+            # pinned checkpoints ship one ``model.safetensors``; their
+            # ``fp8_scales.safetensors`` is calibration metadata, never weights.
+            required=("config.json", SafetensorsWeights("model.safetensors"), "tokenizer.json"),
         )
     ]

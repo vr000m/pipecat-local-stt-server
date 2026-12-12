@@ -8,14 +8,48 @@ place: a future fix to the bridge cannot silently drift between backends.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
-from typing import Callable, TypeVar
+from collections.abc import Callable, Iterator
+from typing import TypeVar
 
 _T = TypeVar("_T")
 
+# How long a queued decode thread waits on the lock between cancellation checks:
+# the bound on how long a cancelled stream's thread outlives its cancel.
+_CANCEL_POLL_S = 0.05
 
-def run_in_daemon_thread(func: Callable[[], _T], *, thread_name: str) -> "asyncio.Future[_T]":
+
+@contextlib.contextmanager
+def decode_slot(
+    lock: threading.Lock, cancelled: Callable[[], bool], *, poll_s: float = _CANCEL_POLL_S
+) -> Iterator[bool]:
+    """Hold ``lock`` for one decode, unless the stream is cancelled first.
+
+    Yields True with ``lock`` held, or False (lock not held) once ``cancelled()``
+    is true, whether before the wait, during it or on acquiring. A decode thread
+    outlives a cancelled awaiter, so cancelling releases the asyncio lock and the
+    next stream starts its own thread: a thread that waited unconditionally here
+    would queue behind the running decode and keep its stream's audio alive the
+    whole time. Callers read their audio only inside a granted slot.
+    """
+    granted = False
+    while not cancelled():
+        if lock.acquire(timeout=poll_s):
+            if cancelled():
+                lock.release()
+            else:
+                granted = True
+            break
+    try:
+        yield granted
+    finally:
+        if granted:
+            lock.release()
+
+
+def run_in_daemon_thread(func: Callable[[], _T], *, thread_name: str) -> asyncio.Future[_T]:
     """Run ``func`` on a fresh daemon thread and return an asyncio Future.
 
     Unlike ``loop.run_in_executor`` with ``ThreadPoolExecutor``, the thread is
@@ -43,12 +77,12 @@ def run_in_daemon_thread(func: Callable[[], _T], *, thread_name: str) -> "asynci
     return fut
 
 
-def _set_result_safe(fut: "asyncio.Future", value) -> None:
+def _set_result_safe(fut: asyncio.Future, value) -> None:
     if not fut.done():
         fut.set_result(value)
 
 
-def _set_exception_safe(fut: "asyncio.Future", exc: BaseException) -> None:
+def _set_exception_safe(fut: asyncio.Future, exc: BaseException) -> None:
     if not fut.done():
         fut.set_exception(exc)
 
@@ -88,7 +122,7 @@ class DecodeGuardMixin:
 
     def _run_guarded_decode(
         self, func: Callable[[], _T], *, thread_name: str
-    ) -> "asyncio.Future[_T]":
+    ) -> asyncio.Future[_T]:
         """Mark a decode in flight, then run ``func`` on a daemon thread.
 
         ``func`` must call ``_mark_inflight_end()`` in a ``finally``. If the
@@ -111,7 +145,7 @@ class DecodeGuardMixin:
                 timeout=timeout_s,
             )
 
-    def idle(self) -> "asyncio.Future[None]":
+    def idle(self) -> asyncio.Future[None]:
         """A future that completes once no decode daemon thread is in flight.
 
         The optional ``idle()`` hook (``stt_server.backend.IdleAwareBackend``):

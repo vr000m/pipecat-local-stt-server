@@ -242,6 +242,52 @@ async def test_language_normalisation(mod, fake, given, expected):
     assert fake.model.calls[0]["language"] == expected
 
 
+# Language space -> the code passed to ``generate()`` or a loud failure. A region
+# tag (``-`` or ``_``, any case) reduces to its primary subtag, which must itself
+# be supported; the model's only Chinese prompt token is ``zh``.
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("pt-BR", "pt"),
+        ("en-US", "en"),
+        ("EN-us", "en"),
+        ("zh-CN", "zh"),
+        ("zh-TW", "zh"),
+        ("zh-Hant-TW", "zh"),
+        ("zh_tw", "zh"),
+        (" De_AT ", "de"),
+        ("hi-IN", None),
+        ("xx-YY", None),
+        ("english-US", None),
+        ("-en", None),
+        ("auto-US", None),
+    ],
+)
+async def test_region_tags_reduce_to_a_supported_primary_subtag(mod, fake, given, expected):
+    b = mod.CohereBackend(model="fake-cohere")
+    if expected is None:
+        s = await b.open_stream(language=given)
+        await s.feed(_pcm())
+        with pytest.raises(ValueError, match="unsupported language"):
+            await s.end()
+        assert fake.model.calls == []
+    else:
+        await _drive(b, language=given)
+        assert fake.model.calls[0]["language"] == expected
+
+
+def test_every_supported_code_with_any_region_is_accepted(mod):
+    for code in mod.SUPPORTED_LANGUAGES:
+        for tag in (code, code.upper(), f"{code}-XX", f"{code.upper()}_xx", f" {code}-Latn-XX "):
+            assert mod._normalize_language(tag) == code, tag
+
+
+@pytest.mark.parametrize("bad", [123, 1.5, ["en"]])
+def test_non_string_language_fails_loudly(mod, bad):
+    with pytest.raises(TypeError, match="must be a string"):
+        mod._normalize_language(bad)
+
+
 @pytest.mark.parametrize("bad", ["hi", "xx", "english"])
 async def test_unsupported_language_fails_the_decode(mod, fake, bad):
     b = mod.CohereBackend(model="fake-cohere")
@@ -367,6 +413,45 @@ def test_version_tuple(raw, expected):
     assert version_tuple(raw) == expected
 
 
+def _mlx_audio_floor(extra: str) -> tuple[int, ...]:
+    import re
+    import tomllib
+
+    from stt_server.backends._mlx_audio import version_tuple
+
+    root = Path(__file__).resolve().parent.parent
+    deps = tomllib.loads((root / "pyproject.toml").read_text())["project"]["optional-dependencies"][
+        extra
+    ]
+    (spec,) = [d for d in deps if re.match(r"mlx-audio\b", d)]
+    match = re.fullmatch(r"mlx-audio\s*>=\s*([0-9][0-9.]*)", spec)
+    assert match, f"{extra}: expected a plain lower bound, got {spec!r}"
+    return version_tuple(match.group(1))
+
+
+def test_cohere_extra_floor_is_the_backend_floor():
+    """pyproject's ``cohere`` extra and ``start()`` / the installer probe agree."""
+    from stt_server.backends._mlx_audio import COHERE_MIN_MLX_AUDIO
+
+    assert _mlx_audio_floor("cohere") == COHERE_MIN_MLX_AUDIO
+
+
+def test_nemotron_extra_does_not_contradict_the_cohere_floor():
+    """Both extras share ``.venv`` and resolve to one mlx-audio: nemotron's bound
+    must admit the cohere floor, and the lock must satisfy both."""
+    import tomllib
+
+    from stt_server.backends._mlx_audio import COHERE_MIN_MLX_AUDIO, version_tuple
+
+    assert _mlx_audio_floor("nemotron") <= COHERE_MIN_MLX_AUDIO
+    root = Path(__file__).resolve().parent.parent
+    conflicts = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["uv"]["conflicts"]
+    assert not any({"cohere", "nemotron"} <= {c.get("extra") for c in group} for group in conflicts)
+    lock = tomllib.loads((root / "uv.lock").read_text())
+    (locked,) = [p["version"] for p in lock["package"] if p["name"] == "mlx-audio"]
+    assert version_tuple(locked) >= COHERE_MIN_MLX_AUDIO
+
+
 # --- concurrency ------------------------------------------------------------
 
 
@@ -410,6 +495,126 @@ async def test_cancelled_while_queued_on_thread_lock_is_not_decoded(mod, fake):
     assert len(fake.model.calls) == 1  # only the first decode reached generate()
     assert [ev async for ev in second.events()] == []
     assert b._wait_inflight_drained(1.0) is True  # in-flight count back to zero
+
+
+class _AudioSpy(bytearray):
+    """A stream buffer that records every read of its bytes (a buffer export:
+    ``bytes()``, ``np.frombuffer``), i.e. every copy of the utterance audio."""
+
+    def __init__(self, on_export=None) -> None:
+        super().__init__()
+        self.exports = 0
+        self._on_export = on_export
+
+    def __buffer__(self, flags):
+        self.exports += 1
+        if self._on_export is not None:
+            self._on_export()
+        return super().__buffer__(flags)
+
+
+# Cancellation contract: a stream cancelled at any stage starts no work that
+# stage has not already begun. Stage -> (audio copied and converted, generate()
+# reached). The result of a cancelled stream is never emitted, and the in-flight
+# count always returns to zero.
+_CANCEL_STAGES = {
+    "before end": (False, False),
+    "queued for the slot": (False, False),
+    "during the lazy load": (False, False),
+    "during the audio conversion": (True, False),
+    "during generate": (True, True),
+}
+
+
+@pytest.mark.parametrize("stage", list(_CANCEL_STAGES) + ["never"])
+async def test_cancellation_is_checked_at_every_stage(mod, fake, stage, monkeypatch):
+    conversions = []
+    real_frombuffer = np.frombuffer
+    monkeypatch.setattr(
+        np, "frombuffer", lambda *a, **k: conversions.append(1) or real_frombuffer(*a, **k)
+    )
+    b = mod.CohereBackend(model="fake-cohere")
+    s = await b.open_stream(language="en")
+    load_gate = threading.Event()
+    if stage == "during the lazy load":
+        real_load = fake.load
+
+        def slow_load(model_id, **kw):
+            load_gate.wait(5)
+            return real_load(model_id, **kw)
+
+        fake.load = slow_load
+    if stage == "during generate":
+        fake.model.gate = threading.Event()
+    spy = _AudioSpy(
+        (lambda: asyncio.run(s.cancel())) if stage == "during the audio conversion" else None
+    )
+    s._buf = spy
+    await s.feed(_pcm())
+    if stage == "queued for the slot":
+        b._thread_lock.acquire()  # another decode is running
+    if stage == "before end":
+        await s.cancel()
+    end = asyncio.create_task(s.end())
+    await asyncio.sleep(0.2)
+    if stage in ("queued for the slot", "during the lazy load", "during generate"):
+        await s.cancel()
+    if stage == "queued for the slot":
+        # The queued thread gives up while the other decode still holds the lock.
+        assert await asyncio.to_thread(b._wait_inflight_drained, 1.0) is True
+        b._thread_lock.release()
+    load_gate.set()
+    if fake.model.gate is not None:
+        fake.model.gate.set()
+    await asyncio.wait_for(end, timeout=3.0)
+    events = [(e.kind, e.text) for e in [ev async for ev in s.events()]]
+    assert b._wait_inflight_drained(1.0) is True
+    if stage == "never":
+        assert spy.exports >= 1 and len(conversions) == 1 and len(fake.model.calls) == 1
+        assert events == [("delta", "hello from cohere"), ("completed", "hello from cohere")]
+        return
+    copied, generated = _CANCEL_STAGES[stage]
+    assert (spy.exports > 0) is copied, spy.exports
+    assert len(conversions) == int(copied)
+    assert (len(fake.model.calls) == 1) is generated
+    assert events == []
+
+
+async def test_cancelled_streams_hold_no_audio_while_a_decode_runs(mod, fake):
+    """Cancelling streams queued behind a running decode leaves no decode thread
+    and no copy of their audio waiting for it (Codex's probe: three cancelled
+    300 s streams used to hold ~38 MB each behind one lock)."""
+    fake.model.gate = threading.Event()
+    b = mod.CohereBackend(model="fake-cohere")
+    first = await b.open_stream(language="en")
+    await first.feed(_pcm())
+    first_end = asyncio.create_task(first.end())
+    await asyncio.sleep(0.2)  # first decode is in generate(), holding the slot
+    first_end.cancel()  # as the server does: the awaiter goes, the thread stays
+    await first.cancel()
+    await asyncio.gather(first_end, return_exceptions=True)
+
+    spies = []
+    for _ in range(3):
+        s = await b.open_stream(language="en")
+        s._buf = spy = _AudioSpy()
+        await s.feed(_pcm(10.0))
+        task = asyncio.create_task(s.end())
+        await asyncio.sleep(0.1)
+        task.cancel()
+        await s.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        spies.append((s, spy))
+    await asyncio.sleep(0.3)
+    try:
+        threads = [t for t in threading.enumerate() if t.name == "cohere-decode"]
+        assert len(threads) == 1, "cancelled streams left decode threads queued on the slot"
+        assert [spy.exports for _, spy in spies] == [0, 0, 0], "a cancelled stream copied audio"
+        assert all(len(s._buf) == 0 for s, _ in spies), "a cancelled stream kept its buffer"
+    finally:
+        fake.model.gate.set()
+    assert await asyncio.to_thread(b._wait_inflight_drained, 2.0) is True
+    assert len(fake.model.calls) == 1
 
 
 async def test_close_waits_for_inflight_decode(mod, fake):
@@ -472,13 +677,54 @@ def test_prefetch_required_tracks_what_the_loader_opens(mod, tmp_path, repo_name
     assert _complete(tmp_path, spec.required) is (drop is None)
 
 
-def test_prefetch_required_accepts_sharded_weights(mod, tmp_path):
+_SHARDS = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors")
+_INDEX = "model.safetensors.index.json"
+
+
+def _index_text(shards=_SHARDS) -> str:
+    import json
+
+    return json.dumps({"metadata": {}, "weight_map": {f"w{i}": s for i, s in enumerate(shards)}})
+
+
+# Weight layouts -> whether the snapshot counts as cached. The loader reads every
+# ``model*.safetensors`` it finds without checking the index, so a sharded
+# checkpoint counts only with every shard its index names; with no index, only
+# the single ``model.safetensors`` does. ``fp8_scales.safetensors`` (in both
+# pinned snapshots) is never weights.
+_WEIGHT_LAYOUTS = {
+    "single file": ({"model.safetensors": "x"}, True),
+    "sharded complete": ({_INDEX: _index_text(), **dict.fromkeys(_SHARDS, "x")}, True),
+    "sharded partial": ({_INDEX: _index_text(), _SHARDS[0]: "x"}, False),
+    "index, no shards": ({_INDEX: _index_text()}, False),
+    "shard without index": ({_SHARDS[0]: "x"}, False),
+    "all shards, no index": (dict.fromkeys(_SHARDS, "x"), False),
+    "index with single file but its shards missing": (
+        {_INDEX: _index_text(), "model.safetensors": "x"},
+        False,
+    ),
+    "index naming no shards": ({_INDEX: _index_text(()), "model.safetensors": "x"}, False),
+    "corrupt index": ({_INDEX: "{not json", **dict.fromkeys(_SHARDS, "x")}, False),
+    "index naming a path outside the snapshot": (
+        {_INDEX: _index_text(("../model.safetensors",)), "model.safetensors": "x"},
+        False,
+    ),
+    "fp8_scales only": ({"fp8_scales.safetensors": "x"}, False),
+    "no weights": ({}, False),
+}
+
+
+@pytest.mark.parametrize("repo_name", ["default", "nano"])
+@pytest.mark.parametrize("layout", sorted(_WEIGHT_LAYOUTS))
+def test_prefetch_required_needs_every_shard(mod, tmp_path, repo_name, layout):
     from stt_server.prefetch import _complete
 
-    (spec,) = mod.prefetch_specs(None)
-    for name in ("config.json", "tokenizer.json", "model-00001-of-00002.safetensors"):
-        (tmp_path / name).write_text("x")
-    assert _complete(tmp_path, spec.required) is True
+    model = backends.DEFAULT_COHERE_MODEL if repo_name == "default" else backends.COHERE_NANO_MODEL
+    (spec,) = mod.prefetch_specs(model)
+    files, cached = _WEIGHT_LAYOUTS[layout]
+    for name, text in {"config.json": "{}", "tokenizer.json": "{}", **files}.items():
+        (tmp_path / name).write_text(text)
+    assert _complete(tmp_path, spec.required) is cached
 
 
 def test_prefetch_required_rejects_calibration_file_only(mod, tmp_path):

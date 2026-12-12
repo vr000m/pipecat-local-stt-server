@@ -48,7 +48,7 @@ from ..errors import ConfigError
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
 from ..snapshot import SnapshotSpec, download_phase, mark_model_invalid, tag_prefetch_repo
 from . import DEFAULT_MOONSHINE_MODEL
-from ._thread_util import DecodeGuardMixin
+from ._thread_util import DecodeGuardMixin, decode_slot
 
 logger = logging.getLogger("stt_server.backends.moonshine")
 
@@ -264,37 +264,46 @@ class _MoonshineStream:
     async def cancel(self) -> None:
         self._cancelled = True
         self._ended = True
+        # The decode thread references this stream until it exits, so the
+        # buffer is dropped here rather than when the stream is collected.
+        self._buf = bytearray()
+
+    def _is_cancelled(self) -> bool:
+        return self._cancelled
 
     def _decode_sync(self) -> str:
         try:
-            # Whole-sample frames only: a stray odd byte would make
-            # ``frombuffer`` raise.
-            pcm = bytes(self._buf)
-            pcm = pcm[: len(pcm) // 2 * 2]
-            if not pcm:
-                return ""
-            import numpy as np
-            from moonshine_voice.transcriber import Error, LineCompleted  # type: ignore
-
             texts: list[str] = []
             errors: list[Any] = []
+            # The whole decode runs in the backend-scope slot, so decodes across
+            # sessions serialise (concurrent runs gave no speedup and, with two
+            # transcribers, differing output). Language resolution, the lazy
+            # model load and every copy of the audio happen inside it, so a
+            # cancelled stream's thread leaves the queue without one
+            # (``decode_slot``).
+            with decode_slot(self._thread_lock, self._is_cancelled) as granted:
+                # Whole-sample frames only: a stray odd byte would make
+                # ``frombuffer`` raise.
+                if not granted or len(self._buf) < 2:
+                    return ""
+                import numpy as np
+                from moonshine_voice.transcriber import Error, LineCompleted  # type: ignore
 
-            def on_event(ev: Any) -> None:
-                if isinstance(ev, Error):
-                    errors.append(ev)
-                elif isinstance(ev, LineCompleted):
-                    texts.append((getattr(ev.line, "text", "") or "").strip())
+                def on_event(ev: Any) -> None:
+                    if isinstance(ev, Error):
+                        errors.append(ev)
+                    elif isinstance(ev, LineCompleted):
+                        texts.append((getattr(ev.line, "text", "") or "").strip())
 
-            # The whole decode runs under the backend-scope threading lock, so
-            # decodes across sessions serialise (concurrent runs gave no speedup
-            # and, with two transcribers, differing output). Language
-            # resolution and the lazy model load happen inside the lock too.
-            with self._thread_lock:
-                # PCM16LE -> float32 in [-1, 1]; the library takes a Python sequence
-                # of floats, hence ``.tolist()`` (~16x the PCM size), built under
-                # the lock so queued decodes do not each hold one.
-                samples = (np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0).tolist()
                 transcriber = self._backend._transcriber_for(self._language)
+                if self._is_cancelled():
+                    return ""
+                pcm = bytes(self._buf)
+                pcm = pcm[: len(pcm) // 2 * 2]
+                # PCM16LE -> float32 in [-1, 1]; the library takes a Python sequence
+                # of floats, hence ``.tolist()`` (~16x the PCM size).
+                samples = (np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0).tolist()
+                del pcm
                 # One-shot stream, not ``transcribe_without_streaming``: repeated
                 # offline calls on one Transcriber add a spurious leading "Mm"
                 # line from the 2nd call on (moonshine-voice 0.1.6). ``stop()``

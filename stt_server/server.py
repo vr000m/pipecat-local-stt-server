@@ -1711,8 +1711,8 @@ class TranscriptionServer:
             # ``"auto"`` (detect) or an ISO/BCP-47 code. Per-backend handling:
             # mlx_whisper recasts ``"auto"``/blank -> ``None`` (auto-detect),
             # parakeet ignores it (model is language-pinned), cohere maps
-            # ``"auto"``/blank to its own ``"auto"`` and rejects unsupported
-            # codes, nemotron forwards it (``"auto"`` is a real LID prompt key; ``None`` -> its ``"auto"``
+            # ``"auto"``/blank to its own ``"auto"``, reduces a region tag to its
+            # primary subtag and rejects unsupported codes, nemotron forwards it (``"auto"`` is a real LID prompt key; ``None`` -> its ``"auto"``
             # default). A new backend MUST decide how it maps ``"auto"``.
             stream = await self._backend.open_stream(language=state.config.get("language"))
             state.current_stream = stream

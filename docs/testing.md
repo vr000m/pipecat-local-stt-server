@@ -102,13 +102,15 @@ returns exit 1. If the script cannot confirm the model is cached, it exits 2.
 Check the scenario summary for coverage. The transcription checks (S2, and S2b
 with `language` set to `auto`) require the words "smoke" and "test" from the
 default clip; echo and a `--wav` clip only need non-empty text. The
-stop-during-warm-up scenarios (S9) stop the server 0.4 s after spawning it. A
-backend ready in under 0.9 s (Nemotron, Cohere Nano and Moonshine on a cached
-model) has no warm-up left to interrupt, so S9 relaunches it with its warm-up
-delayed by 3 s and marks the result `(delayed warm-up)`. The delay is a wrapper
-in the smoke script that reports on stderr when warm-up begins; S9 stops the
-server only after that line appears, and fails if it never does. The server code
-is unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
+stop-during-warm-up scenarios (S9) run the server through a wrapper in the smoke
+script that reports on stderr when warm-up begins, and stop the server only after
+that line appears. A backend that S1 saw become ready in under 0.9 s (interpreter
+start-up included) has too little warm-up for the stop to land in, so S9 delays
+its warm-up by 3 s and marks the result `(delayed warm-up)`; any other backend's
+real warm-up is interrupted. S9 fails if the server never reports warm-up, exits
+before the stop, becomes ready before the stop lands, or exits with anything but
+0 (a server killed by the signal itself has not handled it). The server code is
+unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
 first, using the same backend and repository ID.
 
 ### Run it on every backend
