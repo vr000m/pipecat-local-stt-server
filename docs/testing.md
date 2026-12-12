@@ -118,7 +118,10 @@ check never leaves a server holding the socket and lock for the next one. S9 fai
 if the server never reports warm-up, exits before the stop, becomes ready before
 the stop lands, or exits with anything but 0 (a server killed by the signal itself
 has not handled it). A server still running 60 s after the stop is killed and S9
-fails. The server code is
+fails. Every read of a server's stdout is bounded by its scenario's deadline: lines
+are read with `select` into a buffer, so a partial line cannot block a scenario,
+and a reaped server's output is drained for at most 1 s without waiting for EOF,
+which a descendant holding the pipe may never send. The server code is
 unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
 first, using the same backend and repository ID.
 
@@ -169,9 +172,12 @@ mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
 | `moonshine` | 18 of 18 | delayed warm-up |
 | `kyutai` | 18 of 18 | real warm-up |
 
-The S9 column depends on warm-up time, so a cold cache can move a backend from
-delayed to real warm-up. The table was measured with the 0.9 s threshold alone; a
-backend whose S1 warm-up is under 1.8 s now runs delayed. Moonshine and Kyutai have one scenario fewer: S0c, a
+The table, including its S9 column, came from a run under the earlier rule, which
+ran S9 undelayed whenever S1's warm-up was at least 0.9 s. It has not been
+re-measured. The script now runs S9 undelayed only when S1's warm-up is at least
+1.8 s (`S9_WARMUP_MARGIN = 2.0` times `MIN_WARMUP_FOR_S9_S = 0.9` in
+`scripts/smoke_supervised.py`), so the two `real warm-up` rows can now show
+`delayed warm-up`. Moonshine and Kyutai have one scenario fewer: S0c, a
 prefetch check on a nonexistent local path, is skipped for backends that do not
 accept local model paths.
 

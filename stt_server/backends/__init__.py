@@ -14,10 +14,10 @@ module-level ``prefetch_specs(model) -> list[SnapshotSpec]`` (see
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from types import ModuleType
 
 from ..errors import ConfigError
-from ..snapshot import is_local_model
 
 # Default model per backend: single definitions, re-exported by each backend
 # module (``backends.parakeet.DEFAULT_PARAKEET_MODEL`` etc.).
@@ -124,16 +124,29 @@ BACKENDS: dict[str, BackendEntry] = {
 }
 
 
+_EXPLICIT_PATH_PREFIXES = ("/", "./", "../", "~")
+
+
 def model_is_local(model: str, backend: str | None = None) -> bool:
-    """``snapshot.is_local_model`` with this registry's facts for ``backend``
-    (``None``: a backend that takes local paths). The one local-or-Hub decision
-    for ``prefetch`` and every backend that resolves a Hub snapshot."""
+    """True when ``model`` names a local directory rather than a Hub repo id, for
+    ``backend`` (``None``: a backend that takes local paths). The one
+    local-or-Hub decision, for ``prefetch`` and every backend that resolves a
+    Hub snapshot (``snapshot.local_model_path`` turns a local one into a path):
+
+    - An explicit path form (``/``, ``./``, ``../``, ``~``) is always local.
+    - A pinned default is always a Hub id, even when a directory of that name
+      exists in the working directory: the pin is what the release was tested
+      against, and a stray directory must not replace it.
+    - A backend that takes no local paths (``local_model_paths=False``:
+      moonshine, kyutai) takes a name, never a bare path.
+    - Otherwise a bare name is local when it exists.
+    """
+    if model.startswith(_EXPLICIT_PATH_PREFIXES):
+        return True
     entry = BACKENDS.get(backend) if backend is not None else None
-    return is_local_model(
-        model,
-        pinned=model in PINNED_REVISIONS,
-        local_paths=entry is None or entry.local_model_paths,
-    )
+    if model in PINNED_REVISIONS or (entry is not None and not entry.local_model_paths):
+        return False
+    return Path(model).exists()
 
 
 @dataclass(frozen=True)

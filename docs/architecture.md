@@ -179,3 +179,9 @@ thread is left, so the lock is kept until then). `DecodeGuardMixin` in
 `stt_server/backends/_thread_util.py` holds the shared decode lock and in-flight
 drain. The checklist for adding one is in the
 [contributor guide](contributing.md).
+
+Every backend's stream is `BufferedDecodeStream`: it buffers audio until
+commit, then on a daemon thread waits for the backend's decode slot, loads the
+model, copies the audio and decodes. A cancel empties the buffer and is checked
+at each step, so a decode cancelled while queued (or during the first model
+load) leaves without copying or processing its audio.

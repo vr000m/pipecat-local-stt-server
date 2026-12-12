@@ -205,14 +205,14 @@ def test_prefetch_and_serve_agree_on_every_layout(backend, layout, tmp_path, fak
     _write(snap, {"config.json": "{}", "tokenizer.json": "{}", **files})
     (spec,) = local_specs_for(backend, str(snap))
     assert check_spec(spec)["cached"] is complete
-    required = _backend_module(backend).prefetch_specs(None)[0].required
+    (serve_spec,) = _backend_module(backend).prefetch_specs(str(snap))
     if complete:
-        load_checked(str(snap), backend=backend, revision=None, required=required)
+        load_checked(serve_spec, backend=backend)
         assert fake_load.loads == [snap] and isinstance(fake_load.loads[0], Path)
         assert len(fake_load.evals) == 1, "loaded parameters were not materialised"
     else:
         with pytest.raises(FileNotFoundError, match="safetensors") as exc:
-            load_checked(str(snap), backend=backend, revision=None, required=required)
+            load_checked(serve_spec, backend=backend)
         assert supervise.classify_startup_error(exc.value)[0] == "ModelInvalidError"
         assert fake_load.loads == []
 
@@ -279,9 +279,9 @@ def test_cwd_directory_named_like_a_pinned_default_never_replaces_it(
         getattr(b, "abort", lambda: None)()
     assert fake_load.downloads == [(model, PINNED_REVISIONS[model])]
     assert fake_load.loads == [fake_load.root]
-    from stt_server.prefetch import is_local_model
+    from stt_server.backends import model_is_local
 
-    assert is_local_model(model, backend=backend) is False
+    assert model_is_local(model, backend) is False
 
 
 # Every backend x every model form -> local path or Hub id. A pinned id is always
@@ -300,9 +300,8 @@ _MODEL_FORMS = {
 
 @pytest.mark.parametrize("backend", sorted(BACKENDS))
 @pytest.mark.parametrize("form", sorted(_MODEL_FORMS))
-def test_is_local_model_is_one_rule_for_every_backend(backend, form, tmp_path, monkeypatch):
+def test_model_is_local_is_one_rule_for_every_backend(backend, form, tmp_path, monkeypatch):
     from stt_server.backends import model_is_local
-    from stt_server.prefetch import is_local_model
 
     model = _MODEL_FORMS[form]
     if model == "pinned":
@@ -317,12 +316,11 @@ def test_is_local_model_is_one_rule_for_every_backend(backend, form, tmp_path, m
     takes_paths = BACKENDS[backend].local_model_paths
     expected = explicit or (form.startswith("unpinned id, same-named") and takes_paths)
     assert model_is_local(model, backend) is expected
-    assert is_local_model(model, backend=backend) is expected
 
 
 def test_snapshot_layer_imports_nothing_from_the_backends():
-    """``snapshot`` is the layer the backends import: it takes the registry facts
-    as arguments and never reaches up into ``stt_server.backends``."""
+    """``snapshot`` is the layer the backends import: it never reaches up into
+    ``stt_server.backends``."""
     import ast
 
     from stt_server import snapshot
@@ -433,7 +431,8 @@ _SERVE_FORMS = (
 @pytest.mark.parametrize("backend", _HUB_BACKENDS)
 @pytest.mark.parametrize("form", _SERVE_FORMS)
 def test_serve_resolves_what_prefetch_reports(backend, form, tmp_path, monkeypatch, hub_libraries):
-    from stt_server.prefetch import is_local_model, local_specs_for, specs_for
+    from stt_server.backends import model_is_local
+    from stt_server.prefetch import local_specs_for, specs_for
 
     cwd, home = tmp_path / "cwd", tmp_path / "home"
     monkeypatch.chdir(_mkdir(cwd))
@@ -451,7 +450,7 @@ def test_serve_resolves_what_prefetch_reports(backend, form, tmp_path, monkeypat
         _write(local, _HUB_FILES)
     b = _hub_backend(backend, model)
     try:
-        if is_local_model(model, backend=backend):
+        if model_is_local(model, backend):
             (spec,) = local_specs_for(backend, model)
             if form == "unknown user's home path":
                 with pytest.raises(FileNotFoundError) as exc:
@@ -472,7 +471,7 @@ def test_serve_resolves_what_prefetch_reports(backend, form, tmp_path, monkeypat
         getattr(b, "abort", lambda: None)()
     # The forms whose answer is fixed by the rule, whatever the backend.
     expect_local = form not in ("pinned id, same-named dir in cwd", "unpinned id")
-    assert is_local_model(model, backend=backend) is expect_local
+    assert model_is_local(model, backend) is expect_local
 
 
 def _mkdir(path: Path) -> Path:
@@ -538,9 +537,9 @@ def test_unreadable_snapshot_is_incomplete_not_a_crash(backend, unreadable, tmp_
     try:
         (spec,) = local_specs_for(backend, str(snap))
         assert check_spec(spec)["cached"] is False
-        required = _backend_module(backend).prefetch_specs(None)[0].required
+        (serve_spec,) = _backend_module(backend).prefetch_specs(str(snap))
         with pytest.raises(FileNotFoundError) as exc:
-            load_checked(str(snap), backend=backend, revision=None, required=required)
+            load_checked(serve_spec, backend=backend)
         assert supervise.classify_startup_error(exc.value)[0] == "ModelInvalidError"
         assert fake_load.loads == []
     finally:

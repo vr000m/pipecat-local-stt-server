@@ -78,7 +78,7 @@ Other values differ, as seen with synthetic English and French clips on mlx
 | `nemotron` | Used as a prompt | `BACKEND_ERROR` | Codes are case-sensitive: `EN` fails. A code that does not match the audio (`fr` on English) returns an empty transcript, not an error. |
 | `cohere` | A hint | `BACKEND_ERROR` | `EN` is accepted, and a region tag is reduced to its language (`en-US` is `en`). A wrong hint still decoded French audio correctly on Nano. |
 | `kyutai` | Ignored | Ignored | The model handles English and French itself. |
-| `moonshine` | Ignored | Ignored | See [Language fallback](#language-fallback). An English-only model turns French audio into plausible but wrong English. |
+| `moonshine` | Selects that language's model | Falls back, logged | With `--model medium-streaming@en,es`, `es` selects the Spanish model. `auto`, blank and an unserved code select `en` if served, else the first listed language; see [Language fallback](#language-fallback). An English model turns French audio into plausible but wrong English. |
 
 Offer clients only the codes the active backend supports, and use `auto` when
 the language is unknown. The inconsistency is known; a shared language contract
@@ -118,13 +118,19 @@ mlx-audio splits audio longer than 35 s into windows. The server's
 - **Snapshot check:** before loading, the backend checks the snapshot with the
   rule `prefetch --check` uses: `config.json`, `tokenizer.json` and the weights
   its loader reads, top-level `model*.safetensors` (so never the calibration-only
-  `fp8_scales.safetensors`). With `model.safetensors.index.json`, every name in
-  its `weight_map` must be such a file on disk. With no index, a sharded set
-  (`model-00001-of-00002.safetensors`) must be complete: a lone shard fails. A
-  snapshot that fails is reported as `ModelInvalidError` and nothing loads.
-  Nemotron applies the same rule with `config.json` to any top-level
-  `*.safetensors`, and accepts top-level `*.npz` weights when there is no
-  safetensors file, as mlx-audio's loader does. A pinned default always loads its
+  `fp8_scales.safetensors`). The loader ignores the index and merges every such
+  file, so with `model.safetensors.index.json` the names in its `weight_map`
+  must be exactly those files: a listed file missing from disk fails, and so does
+  an unlisted one, which would overwrite tensors. Every shard set
+  (`model-00001-of-00002.safetensors`) must be complete, with or without an index:
+  a lone shard fails. With no index, a stale plain file (not shard-named) cannot
+  be detected. A snapshot that fails is reported as `ModelInvalidError` and
+  nothing loads. Nemotron applies the same rule with `config.json` to any
+  top-level `*.safetensors`, and accepts top-level `*.npz` weights when there is
+  no safetensors file, as mlx-audio's loader does. A Nemotron checkpoint whose
+  `config.json` has `model_type: nemotron_asr_streaming` also needs
+  `tokenizer.json` and `processor_config.json`, which mlx-audio reads for that
+  format only. A pinned default always loads its
   pinned Hub snapshot, even if the working directory has a directory of that
   name; pass `./<dir>` for a local checkpoint.
 - **`transcript_mode`:** `clean` (the default) drops fillers such as "um", "uh"

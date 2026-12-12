@@ -30,7 +30,7 @@ import threading
 
 from ..env import env_first
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
-from ..snapshot import SnapshotSpec
+from ..snapshot import SafetensorsWeights, SnapshotSpec
 from . import DEFAULT_COHERE_MODEL, normalize_cohere_transcript_mode, pinned_revision
 from ._mlx_audio import (
     ALLOW_PATTERNS,
@@ -38,11 +38,15 @@ from ._mlx_audio import (
     cohere_floor_met,
     installed_version,
 )
-from ._mlx_loader import COHERE_WEIGHTS, load_checked
+from ._mlx_loader import load_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.cohere")
 
+#: Cohere's own loader (``cohere_asr_v2.load_source_weights``) reads only
+#: ``model*.safetensors``, which leaves out the calibration-only
+#: ``fp8_scales.safetensors`` both pinned checkpoints ship, and never ``*.npz``.
+COHERE_WEIGHTS = SafetensorsWeights(pattern="model*.safetensors")
 # What must be on disk before the model loads (checked by both ``prefetch`` and
 # ``_get_model``): the config, the weights its loader reads (``model*.safetensors``,
 # every shard when sharded) and ``tokenizer.json``.
@@ -146,12 +150,8 @@ class CohereBackend(DecodeGuardMixin):
         snapshot that passed the completeness check (``load_checked``)."""
         with self._model_lock:
             if self._model is None:
-                self._model = load_checked(
-                    self._model_id,
-                    backend=self.backend_name,
-                    revision=pinned_revision(self._model_id),
-                    required=COHERE_REQUIRED,
-                )
+                (spec,) = prefetch_specs(self._model_id)
+                self._model = load_checked(spec, backend=self.backend_name)
             return self._model
 
     async def start(self) -> None:

@@ -68,13 +68,14 @@ class _KyutaiStream(BufferedDecodeStream):
     # transcribes English and French without a language prompt.
     thread_name = "kyutai-decode"
 
-    # No ``_load`` hook: ``_transcribe`` loads the model itself (it is also the
-    # entry point the live and frame-loop tests drive).
-    def _decode(self, _loaded: None, pcm: bytes) -> str:
+    def _load(self) -> dict:
+        return self._backend._get_model()
+
+    def _decode(self, loaded: dict, pcm: bytes) -> str:
         # The stream's cancellation event is checked once per model frame, so a
         # cancel stops an in-flight decode at the next frame and releases the
         # slot for the next client instead of running to the end.
-        return self._backend._transcribe(pcm, cancel=self._cancel_event)
+        return self._backend._transcribe(pcm, cancel=self._cancel_event, model=loaded)
 
 
 class KyutaiBackend(DecodeGuardMixin):
@@ -155,15 +156,19 @@ class KyutaiBackend(DecodeGuardMixin):
             logger.info("kyutai: loaded %s", self._model_id)
             return self._loaded
 
-    def _transcribe(self, pcm16: bytes, cancel: threading.Event | None = None) -> str:
+    def _transcribe(
+        self, pcm16: bytes, cancel: threading.Event | None = None, model: dict | None = None
+    ) -> str:
         """One utterance of pcm16 LE at 16 kHz -> text. Caller holds the thread lock.
 
-        ``cancel`` is checked once per 80 ms frame; when set the loop returns ``""``
-        (the stream is cancelled, so the result is discarded) and the next decode
-        resets the Mimi / LM state itself."""
+        ``model`` is ``_get_model()``'s result; the stream passes the one its
+        ``_load`` hook loaded before the audio was copied, and a direct caller
+        (the live tests) may omit it. ``cancel`` is checked once per 80 ms frame;
+        when set the loop returns ``""`` (the stream is cancelled, so the result
+        is discarded) and the next decode resets the Mimi / LM state itself."""
         import numpy as np
 
-        m = self._get_model()
+        m = self._get_model() if model is None else model
         mx, models, utils = m["mx"], m["models"], m["utils"]
         audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         audio = np.concatenate(

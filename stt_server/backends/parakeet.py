@@ -161,15 +161,7 @@ class ParakeetBackend(DecodeGuardMixin):
         ``from_pretrained`` has no revision argument), checked against
         ``prefetch_specs``' ``required``."""
         (spec,) = prefetch_specs(self._model_id)
-        return str(
-            resolve_checked(
-                self._model_id,
-                backend=self.backend_name,
-                revision=spec.revision,
-                allow_patterns=spec.allow_patterns,
-                required=spec.required,
-            )
-        )
+        return str(resolve_checked(spec, backend=self.backend_name))
 
     async def start(self) -> None:
         # ``abort()`` (run by the server when an earlier ``start()`` failed)

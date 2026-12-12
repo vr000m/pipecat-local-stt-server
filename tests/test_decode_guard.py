@@ -238,6 +238,10 @@ def test_every_stream_is_the_shared_lifecycle(cls):
     lifecycle = {"feed", "end", "cancel", "events", "_decode_sync", "_is_cancelled", "__init__"}
     assert not lifecycle & set(vars(stream_cls)), f"{stream_cls.__name__} overrides the lifecycle"
     assert "_decode" in vars(stream_cls)
+    # Every backend's model load runs in the ``_load`` hook, before the audio is
+    # copied: a load inside ``_decode`` would copy (and process) audio a cancel
+    # during the load had already dropped.
+    assert "_load" in vars(stream_cls), f"{stream_cls.__name__} loads its model inside _decode"
     assert stream_cls.thread_name.endswith("-decode") and stream_cls.thread_name != "decode"
 
 

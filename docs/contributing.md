@@ -59,6 +59,23 @@ Import optional dependencies inside `start()` or lazy model loading. Re-raise
 a missing extra as `ModuleNotFoundError` with the remedy
 `uv sync --extra <name> --inexact`.
 
+The stream must subclass `BufferedDecodeStream` from
+`stt_server/backends/_thread_util.py`, set a `thread_name` ending in `-decode`,
+and override only `_load` and `_decode`. Load the model in `_load`, which runs
+before the audio is copied, so a cancel during the load drops the audio.
+`tests/test_decode_guard.py` checks this for every registered backend.
+
+An MLX backend must evaluate its loaded weights on the loading thread with
+`materialize_parameters` (`load_checked` does it for mlx-audio). Add the
+backend to `_MATERIALISED_BY` in `tests/test_decode_guard.py`; the test fails
+for a registered backend with no entry.
+
+A backend that loads a Hugging Face snapshot resolves it with
+`_mlx_loader.resolve_checked(spec, backend=...)`, or `load_checked` for
+mlx-audio, passing its own `prefetch_specs(model)` entry. Add it to
+`_HUB_BACKENDS` in `tests/test_mlx_loader.py`, whose tables require serving to
+load exactly what `prefetch --check` reports.
+
 For MLX/Metal decode threads, reuse `DecodeGuardMixin` from
 `stt_server/backends/_thread_util.py`. Add synchronous, idempotent `abort()`
 when cleanup must survive a failed start or hard exit. It must remain safe
@@ -70,7 +87,9 @@ until worker threads finish. The full contracts are in `stt_server/backend.py`.
 
 Add module-level `prefetch_specs(model) -> list[SnapshotSpec]`.
 Each `SnapshotSpec.required` value is a glob relative to the snapshot root;
-a tuple means any one of its alternatives is sufficient.
+a tuple means any one of its alternatives is sufficient. Use
+`SafetensorsWeights` for weights a loader globs, and `RequiredIfConfig` for
+files only one `config.json` format reads.
 
 For weights outside the Hugging Face Hub, as in Moonshine, set both `check`
 and `fetch` callables. Setting only one raises `ValueError`. Prefetch invokes

@@ -61,6 +61,7 @@ from .snapshot import (
     SnapshotSpec,
     check_plain_filenames,
     download_phase,
+    local_model_path,
     mark_model_invalid,
     missing_required,
     snapshot_complete,
@@ -71,7 +72,6 @@ __all__ = [
     "SnapshotSpec",
     "check_spec",
     "fetch_spec",
-    "is_local_model",
     "run_prefetch",
     "specs_for",
 ]
@@ -117,14 +117,6 @@ def _validated(spec: SnapshotSpec, path: str | Path, *, what: str) -> SnapshotSp
     return spec
 
 
-def is_local_model(model: str, *, backend: str | None = None) -> bool:
-    """Whether ``prefetch --model model`` names a local directory for ``backend``
-    (``backends.model_is_local``: the rule the backends resolve snapshots with)."""
-    from .backends import model_is_local
-
-    return model_is_local(model, backend)
-
-
 def _module_specs(loaded, model: str | None) -> list[SnapshotSpec]:
     """The imported backend module's ``prefetch_specs(model)`` (none for echo,
     which takes no model: an explicit one is refused, never ignored)."""
@@ -151,13 +143,7 @@ def local_specs_for(backend: str, model: str) -> list[SnapshotSpec]:
     loaded = import_backend(backend)
     if not loaded.entry.local_model_paths:
         raise ConfigError(f"the {backend} backend does not support local model paths")
-    try:
-        path = Path(model).expanduser()
-    except RuntimeError:
-        # ``~user/...`` for a user with no home directory: an explicit local
-        # reference that does not exist (``cached: false`` / ModelInvalidError),
-        # not a crash reported as BackendStartError.
-        path = Path(model)
+    path = local_model_path(model)
     return [replace(spec, local_path=str(path)) for spec in _module_specs(loaded, model)]
 
 
@@ -419,6 +405,7 @@ def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[
 def run_prefetch(backend: str, model: str | None, *, check: bool, json_mode: bool) -> int:
     """CLI body; returns the process exit status."""
     from . import supervise
+    from .backends import model_is_local
 
     if json_mode:
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
@@ -429,7 +416,7 @@ def run_prefetch(backend: str, model: str | None, *, check: bool, json_mode: boo
         try:
             specs = (
                 local_specs_for(backend, model)
-                if model and is_local_model(model, backend=backend)
+                if model and model_is_local(model, backend)
                 else specs_for(backend, model)
             )
             return (

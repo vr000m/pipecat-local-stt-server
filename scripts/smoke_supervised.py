@@ -87,6 +87,9 @@ S9_DELAY_S = 3.0
 S9_EXIT_TIMEOUT_S = 60
 # How long a scenario's server gets to exit on stdin EOF before it is killed.
 STOP_TIMEOUT_S = 15
+# The longest a reaped child's stdout is drained for: a descendant that inherited
+# the pipe can keep writing, and must not hold the scenario.
+DRAIN_GRACE_S = 1.0
 # Every S9 run announces its warm-up on stderr; S9 sends the stop only after this
 # line appears. A stop on a timer can land while the interpreter is still
 # starting, and a child killed then (rc -15, no events, no socket) looks like a
@@ -161,6 +164,110 @@ def s9_needs_delay(warmup_s):
     return warmup_s is None or warmup_s < S9_WARMUP_MARGIN * MIN_WARMUP_FOR_S9_S
 
 
+class LineReader:
+    """Whole lines from a child's stdout pipe, every wait bounded.
+
+    ``readline`` never blocks past its timeout: it reads with ``select`` and
+    ``os.read`` into a buffer that keeps a partial line across calls, so a child
+    that wrote half a line and stalled cannot hold the reader (``file.readline``
+    waits for a newline or EOF). ``drain`` takes what is already readable
+    without waiting for EOF, which a descendant holding the pipe may never send.
+    """
+
+    def __init__(self, fd):
+        self._fd = fd
+        self._buf = bytearray()
+        self._eof = False
+
+    def _take_line(self):
+        i = self._buf.find(b"\n")
+        if i < 0 and not (self._eof and self._buf):
+            return None
+        end = len(self._buf) if i < 0 else i + 1
+        line = bytes(self._buf[:end])
+        del self._buf[:end]
+        return line.decode(errors="replace")
+
+    def _fill(self, timeout):
+        """Read once if the pipe becomes readable within ``timeout``; True when
+        something was read or EOF was reached."""
+        try:
+            r, _, _ = select.select([self._fd], [], [], max(0.0, timeout))
+            chunk = os.read(self._fd, 65536) if r else None
+        except (OSError, ValueError):
+            chunk = b""
+        if chunk is None:
+            return False
+        if chunk:
+            self._buf += chunk
+        else:
+            self._eof = True
+        return True
+
+    def readline(self, timeout):
+        """The next whole line; ``""`` at EOF (a trailing partial line first);
+        ``None`` when no whole line arrives within ``timeout`` seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            line = self._take_line()
+            if line is not None:
+                return line
+            if self._eof:
+                return ""
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            self._fill(left)
+
+    def drain(self, grace=DRAIN_GRACE_S):
+        """Every line readable now (a trailing partial line included), reading
+        for at most ``grace`` seconds and never waiting for EOF. The reader is
+        finished afterwards."""
+        deadline = time.monotonic() + grace
+        while not self._eof and time.monotonic() < deadline and self._fill(0):
+            pass
+        self._eof = True
+        lines = []
+        while (line := self._take_line()) is not None:
+            lines.append(line)
+        return lines
+
+
+def stdout_lines(p):
+    """P's one ``LineReader`` (made on first use), so buffered partial lines are
+    never split between readers."""
+    reader = getattr(p, "lines", None)
+    if reader is None:
+        reader = p.lines = LineReader(p.stdout.fileno())
+    return reader
+
+
+def finish_stdout(p):
+    """What a reaped P left on stdout, read without waiting for EOF; then the
+    pipe is closed."""
+    if p.stdout is None or p.stdout.closed:
+        return ""
+    out = "".join(stdout_lines(p).drain())
+    p.stdout.close()
+    return out
+
+
+def poll_lines(p, timeout, tick):
+    """Yield P's stdout lines for at most ``timeout`` seconds, and ``None`` every
+    ``tick`` seconds with no line. Ends at EOF, or once P has exited and what it
+    left readable is yielded (a descendant may hold the pipe open)."""
+    reader = stdout_lines(p)
+    deadline = time.monotonic() + timeout
+    while (left := deadline - time.monotonic()) > 0:
+        line = reader.readline(min(tick, left))
+        if line == "":
+            return
+        yield line
+        if line is None and p.poll() is not None:
+            yield from reader.drain()
+            return
+
+
 def server_popen(argv):
     """Start a server: stdin and stdout are pipes the scenarios drive and read.
     Its stderr goes to an anonymous temp file (``p.errlog``), never a pipe
@@ -228,57 +335,49 @@ def stop_server(p, timeout=None):
             p.stdin.close()
         except OSError:
             pass
+    if p.stdout and not p.stdout.closed:
+        p.stdout.close()
 
 
 def await_ready_timed(p, timeout):
     """Read P's events until ready/error, noting when its stderr warm-up marker
     appeared. Returns (events, nonjson_lines, marker_t, ready_t)."""
-    evs, bad, t0 = [], [], time.time()
+    evs, bad = [], []
     marker_t = ready_t = None
-    while time.time() - t0 < timeout:
+    for line in poll_lines(p, timeout, 0.02):
         if marker_t is None and WARMUP_MARKER in err_tail(p, 100_000):
             marker_t = time.time()
-        r, _, _ = select.select([p.stdout], [], [], 0.02)
-        if r:
-            line = p.stdout.readline()
-            if not line:
-                break
-            try:
-                e = json.loads(line)
-            except Exception:
-                bad.append(line)
-                continue
-            evs.append(e)
-            if e.get("event") in ("ready", "error"):
-                if e.get("event") == "ready":
-                    ready_t = time.time()
-                    if marker_t is None and WARMUP_MARKER in err_tail(p, 100_000):
-                        # Seen only now: bound the warm-up from below by zero.
-                        marker_t = ready_t
-                break
-        elif p.poll() is not None:
+        if line is None:
+            continue
+        try:
+            e = json.loads(line)
+        except Exception:
+            bad.append(line)
+            continue
+        evs.append(e)
+        if e.get("event") in ("ready", "error"):
+            if e.get("event") == "ready":
+                ready_t = time.time()
+                if marker_t is None and WARMUP_MARKER in err_tail(p, 100_000):
+                    # Seen only now: bound the warm-up from below by zero.
+                    marker_t = ready_t
             break
     return evs, bad, marker_t, ready_t
 
 
 def read_events(p, until, timeout):
     """Read JSON stdout lines until predicate; returns (events, nonjson_lines)."""
-    evs, bad, t0 = [], [], time.time()
-    while time.time() - t0 < timeout:
-        r, _, _ = select.select([p.stdout], [], [], 0.2)
-        if r:
-            line = p.stdout.readline()
-            if not line:
-                break
-            try:
-                e = json.loads(line)
-                evs.append(e)
-            except Exception:
-                bad.append(line)
-                continue
-            if until(e):
-                break
-        elif p.poll() is not None:
+    evs, bad = [], []
+    for line in poll_lines(p, timeout, 0.2):
+        if line is None:
+            continue
+        try:
+            e = json.loads(line)
+            evs.append(e)
+        except Exception:
+            bad.append(line)
+            continue
+        if until(e):
             break
     return evs, bad
 
@@ -473,11 +572,9 @@ def _stop_during_warmup_checks(p, kind, name):
         p.send_signal(signal.SIGTERM)
     dt = wait_exit(p, S9_EXIT_TIMEOUT_S)
     if dt is None:
-        # A live child holds its stdout open: reading to EOF would block until it
-        # exits, so it is killed and reaped first.
         p.kill()
         p.wait()
-    out = p.stdout.read() if p.stdout else ""
+    out = finish_stdout(p)
     evs = [json.loads(ln) for ln in out.splitlines() if ln.startswith("{")]
     ready = any(e.get("event") == "ready" for e in evs)
     # A stop during warm-up exits 0 (``serve``'s hard exit). A negative rc means
@@ -560,13 +657,24 @@ print(p.pid,flush=True); time.sleep(600)""",
         stdout=subprocess.PIPE,
         text=True,
     )
-    cpid = int(parent.stdout.readline())
+    cpid = None
+    try:
+        line = stdout_lines(parent).readline(30)
+        if line and line.strip().isdigit():
+            cpid = int(line)
+    finally:
+        if cpid is None:
+            stop_server(parent, timeout=0)
+    if cpid is None:
+        rec("S10 parent SIGKILLed -> server exits via stdin EOF <20s", False, "no server pid")
+        return
     t0 = time.time()
     while not os.path.exists(SOCK) and time.time() - t0 < 180:
         time.sleep(0.5)
     time.sleep(1)
     parent.kill()
     parent.wait()
+    parent.stdout.close()
     t0 = time.time()
     while time.time() - t0 < 20:
         try:
@@ -673,14 +781,19 @@ def s_bad_model_then_sigterm():
 
 if __name__ == "__main__":
     if BACKEND != "echo":
-        chk = subprocess.run(
-            [PY, "-m", "stt_server", "prefetch", "--backend", BACKEND]
-            + (["--model", MODEL] if MODEL else [])
-            + ["--check", "--json"],
-            capture_output=True,
-            text=True,
-            cwd=CWD,
-        )
+        try:
+            chk = subprocess.run(
+                [PY, "-m", "stt_server", "prefetch", "--backend", BACKEND]
+                + (["--model", MODEL] if MODEL else [])
+                + ["--check", "--json"],
+                capture_output=True,
+                text=True,
+                cwd=CWD,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            print("smoke: prefetch --check did not finish in 120s. Nothing was run.")
+            sys.exit(2)
         if '"cached":true' not in chk.stdout.replace('": true', '":true'):
             print("smoke: model is not cached; run `prefetch` first. Nothing was run.")
             sys.exit(2)

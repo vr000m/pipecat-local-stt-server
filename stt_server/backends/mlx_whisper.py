@@ -219,15 +219,7 @@ class MLXWhisperBackend(DecodeGuardMixin):
         with self._resolve_lock:
             if self._resolved_path is None:
                 (spec,) = prefetch_specs(self._model)
-                self._resolved_path = str(
-                    resolve_checked(
-                        self._model,
-                        backend=self.backend_name,
-                        revision=spec.revision,
-                        allow_patterns=spec.allow_patterns,
-                        required=spec.required,
-                    )
-                )
+                self._resolved_path = str(resolve_checked(spec, backend=self.backend_name))
             return self._resolved_path
 
     async def start(self) -> None:

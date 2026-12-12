@@ -2434,3 +2434,155 @@ def test_interrupted_row_names_a_group_not_stopped(smoke, monkeypatch, carries):
     assert rows[0].outcome == smoke.FAIL and rows[0].detail.startswith("interrupted (signal 2)")
     assert ("cannot SIGKILL group 7" in rows[0].detail) is carries
     assert {r.outcome for r in rows[1:]} == {smoke.SKIPPED}
+
+
+# smoke_supervised.py never waits on a child's stdout longer than its deadline
+# plus a fixed grace, whatever the output looks like. Invariant checked over
+# output shape x child state, with real children; each call runs on a thread
+# with a hard join bound, so a regression fails fast instead of hanging.
+_PIPE_GRACE_S = 3.0
+_PIPE_CHILD = r"""
+import os, subprocess, sys, time
+shape, pidfile = sys.argv[1], sys.argv[2]
+out = sys.stdout
+if shape == "partial line, alive":
+    out.write('{"event": "re'); out.flush(); time.sleep(30)
+elif shape == "no output, alive":
+    time.sleep(30)
+elif shape == "line after the deadline":
+    time.sleep(4); print('{"event": "ready"}', flush=True); time.sleep(30)
+elif shape == "line in time":
+    print('{"event": "ready"}', flush=True); time.sleep(30)
+elif shape == "partial line, exits":
+    out.write('{"event": "re'); out.flush()
+elif shape in ("descendant holds the pipe, exits", "descendant holds the pipe, killed"):
+    g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    open(pidfile, "w").write(str(g.pid))
+    print('{"event": "starting"}', flush=True)
+    if shape.endswith("killed"):
+        time.sleep(30)
+"""
+
+# shape -> (read timeout, events read, non-JSON lines read)
+_PIPE_CELLS = {
+    "no output, alive": (0.5, [], []),
+    "partial line, alive": (0.5, [], []),
+    "line after the deadline": (0.5, [], []),
+    "line in time": (5.0, ["ready"], []),
+    "partial line, exits": (10.0, [], ['{"event": "re']),
+    "descendant holds the pipe, exits": (10.0, ["starting"], []),
+}
+
+
+def _bounded(fn, bound):
+    result: list = []
+    t = threading.Thread(target=lambda: result.append(fn()), daemon=True)
+    t0 = time.monotonic()
+    t.start()
+    t.join(bound)
+    assert not t.is_alive(), f"blocked past {bound:.1f}s"
+    return result[0], time.monotonic() - t0
+
+
+def _pipe_child(sup, tmp_path, shape):
+    script = tmp_path / "child.py"
+    script.write_text(_PIPE_CHILD)
+    pidfile = tmp_path / "grandchild.pid"
+    p = sup.server_popen([sys.executable, str(script), shape, str(pidfile)])
+    return p, pidfile
+
+
+def _reap(p, pidfile):
+    if p.poll() is None:
+        p.kill()
+        p.wait()
+    with contextlib.suppress(OSError, ValueError):
+        os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("reader", ["read_events", "await_ready_timed"])
+@pytest.mark.parametrize("shape", list(_PIPE_CELLS))
+def test_smoke_supervised_stdout_reads_are_bounded(monkeypatch, tmp_path, shape, reader):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    timeout, events, bad = _PIPE_CELLS[shape]
+    p, pidfile = _pipe_child(sup, tmp_path, shape)
+    try:
+        if reader == "read_events":
+            call = lambda: sup.read_events(p, lambda e: e.get("event") == "ready", timeout)
+        else:
+            call = lambda: sup.await_ready_timed(p, timeout)[:2]
+        (evs, got_bad), took = _bounded(call, timeout + _PIPE_GRACE_S)
+    finally:
+        _reap(p, pidfile)
+    assert [e.get("event") for e in evs] == events
+    assert got_bad == bad
+    if shape.startswith("descendant"):
+        assert took < 5, f"waited {took:.1f}s on a pipe only a descendant held"
+
+
+@pytest.mark.parametrize(
+    "shape", ["descendant holds the pipe, killed", "partial line, alive", "no output, alive"]
+)
+def test_smoke_supervised_stdout_of_a_reaped_child_is_read_without_eof(
+    monkeypatch, tmp_path, shape
+):
+    """After the child is killed and reaped, its stdout is drained and closed
+    without waiting for EOF, which a descendant holding the pipe never sends."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    p, pidfile = _pipe_child(sup, tmp_path, shape)
+    try:
+        if shape.startswith("descendant"):
+            deadline = time.monotonic() + 10
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+        else:
+            time.sleep(0.3)
+        p.kill()
+        p.wait()
+        out, _took = _bounded(lambda: sup.finish_stdout(p), sup.DRAIN_GRACE_S + _PIPE_GRACE_S)
+    finally:
+        _reap(p, pidfile)
+    assert p.stdout.closed
+    expected = {
+        "descendant holds the pipe, killed": '{"event": "starting"}\n',
+        "partial line, alive": '{"event": "re',
+        "no output, alive": "",
+    }[shape]
+    assert out == expected
+
+
+_S9_DESCENDANT_CHILD = r"""
+import os, signal, subprocess, sys
+g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+open(sys.argv[2], "w").write(str(g.pid))
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+print(sys.argv[1], file=sys.stderr, flush=True)
+signal.pause()
+"""
+
+
+def test_smoke_supervised_s9_returns_when_a_descendant_keeps_stdout_open(monkeypatch, tmp_path):
+    """The server handles the stop and exits, but a descendant it started still
+    holds stdout: S9 records its verdict promptly instead of reading to EOF."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    script = tmp_path / "child.py"
+    script.write_text(_S9_DESCENDANT_CHILD)
+    pidfile = tmp_path / "grandchild.pid"
+    started = []
+    real_popen = sup.server_popen
+
+    def popen(_argv):
+        p = real_popen([sys.executable, str(script), sup.WARMUP_MARKER, str(pidfile)])
+        started.append(p)
+        return p
+
+    monkeypatch.setattr(sup, "server_popen", popen)
+    monkeypatch.setattr(sup, "WARMUP_S", 5.0)
+    try:
+        _, took = _bounded(lambda: sup.s_stop_during_warmup("sigterm"), 20)
+    finally:
+        for p in started:
+            _reap(p, pidfile)
+    name, ok, detail = sup.RESULTS[-1]
+    assert name.startswith("S9-sigterm") and ok, detail
+    assert took < 10, f"S9 took {took:.1f}s"

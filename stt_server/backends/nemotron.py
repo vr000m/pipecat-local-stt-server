@@ -51,20 +51,30 @@ from ..protocol import (
     AUDIO_SAMPLE_RATE_HZ,
     AUDIO_SAMPLE_WIDTH_BYTES,
 )
-from ..snapshot import SnapshotSpec
+from ..snapshot import RequiredIfConfig, SafetensorsWeights, SnapshotSpec
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
 from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
-from ._mlx_loader import MLX_AUDIO_WEIGHTS, load_checked
+from ._mlx_loader import load_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.nemotron")
 
+#: The weights ``mlx_audio``'s generic loader (``utils.load_weights``) reads:
+#: every top-level ``*.safetensors``, else every top-level ``*.npz``. No
+#: exclusion: that loader reads any ``*.safetensors`` as weights.
+MLX_AUDIO_WEIGHTS = SafetensorsWeights(npz_fallback=True)
+#: ``ModelConfig._from_hf`` opens these two files while building the config of
+#: the ``nemotron_asr_streaming`` (Hugging Face export) format only; the pinned
+#: default is ``nemotron_asr`` and does not ship them.
+STREAMING_FILES = RequiredIfConfig(
+    "model_type", "nemotron_asr_streaming", ("tokenizer.json", "processor_config.json")
+)
 # What must be on disk before the model loads (checked by both ``prefetch`` and
 # ``_get_model``). The pinned checkpoint ships one ``model.safetensors``; a
 # ``--model`` override may be sharded, and then every shard is required, or hold
 # ``*.npz`` weights, which mlx-audio's loader reads when no safetensors exist.
-NEMOTRON_REQUIRED = ("config.json", MLX_AUDIO_WEIGHTS)
+NEMOTRON_REQUIRED = ("config.json", MLX_AUDIO_WEIGHTS, STREAMING_FILES)
 
 # Default model for ``--backend nemotron``: defined once in the backend
 # registry (``backends/__init__.py``) and re-exported here.
@@ -222,15 +232,11 @@ class NemotronBackend(DecodeGuardMixin):
         """
         with self._model_lock:
             if self._model is None:
-                # ``revision=None`` follows the repo's ``main``; a pinned default
-                # loads its recorded commit. ``load_checked`` refuses an
-                # incomplete snapshot before any weights load.
-                self._model = load_checked(
-                    self._model_id,
-                    backend=self.backend_name,
-                    revision=pinned_revision(self._model_id),
-                    required=NEMOTRON_REQUIRED,
-                )
+                # The spec prefetch checks: a pinned default at its commit, any
+                # other id at ``main``. ``load_checked`` refuses an incomplete
+                # snapshot before any weights load.
+                (spec,) = prefetch_specs(self._model_id)
+                self._model = load_checked(spec, backend=self.backend_name)
                 self._oneshot_enabled = self._probe_oneshot(self._model)
             return self._model
 

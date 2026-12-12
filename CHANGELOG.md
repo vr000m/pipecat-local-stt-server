@@ -11,95 +11,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Cohere Transcribe 2 backend (`--backend cohere`, `uv sync --extra cohere --inexact`)
-  through mlx-audio 0.6.10 or later. The 2B model `CohereLabs/cohere-transcribe-2.0`
-  is the default and `--model CohereLabs/cohere-transcribe-2.0-nano` selects the
-  450M model; both are pinned. It supports 14 languages; a region tag is reduced
-  to its language (`en-US` is `en`, `zh-TW` is `zh`). `PIPECAT_STT_COHERE_TRANSCRIPT_MODE`
-  chooses `clean` (default, drops fillers) or `verbatim`. LaunchAgent label
-  `pipecat.stt-server.cohere`, canonical port 10065. The installer forwards
-  `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` into the LaunchAgent plist (only `clean` or
-  `verbatim`; other values fail the install), and `just stt-install cohere` treats
-  an mlx-audio older than 0.6.10 as missing and upgrades it. Pre-releases count
-  as older under PEP 440 ordering, so 0.6.10.dev1 and 0.6.10rc1 are refused and
-  0.6.10.post1 is accepted; an epoch counts first (`1!0.1` is newer, `0!0.6.10`
-  equals 0.6.10). An unsupported `language` fails the decode with an error that
-  names the supported codes and never quotes the client's value beyond a short
-  plain language code, since the server logs it. The plist renderer takes its
-  backend names from the backend registry. An invalid transcript mode is reported as a
-  configuration error (`ConfigError` under `--supervised`), not a backend failure.
-  See [docs/backends.md](docs/backends.md#cohere).
-- MLX Whisper, Parakeet, Cohere and Nemotron resolve the model snapshot with the
-  rule `prefetch` uses and check it with the rule `prefetch --check` uses before
-  loading it. A snapshot missing a required file fails with `ModelInvalidError`
-  before any weights load, and a `~/` model path now loads that directory on MLX
-  Whisper and Parakeet instead of being sent to the Hub as a repository ID. For
-  Cohere and Nemotron the weights are the files their loader reads, and every
-  shard must be present: mlx-audio loads non-strictly, so it used to start with
-  random weights in place of a missing shard. With
-  `model.safetensors.index.json`, every `weight_map` entry must name a top-level
-  weight file on disk; any other value (`config.json`, a path, a number, an array)
-  makes the snapshot incomplete. With no index, a shard set such as
-  `model-00001-of-00002.safetensors` must be complete, so a lone shard fails. Cohere
-  reads only `model*.safetensors`, never the calibration-only
-  `fp8_scales.safetensors`. Nemotron reads any top-level `*.safetensors`, or
-  `*.npz` when there is none, as mlx-audio's loader does; it previously accepted
-  one shard of a sharded checkpoint.
+- Cohere Transcribe 2 backend: `--backend cohere`, installed with
+  `uv sync --extra cohere --inexact` (mlx-audio 0.6.10 or later). The pinned 2B
+  model is the default; `--model CohereLabs/cohere-transcribe-2.0-nano` selects
+  Nano. Port 10065. See [Cohere](docs/backends.md#cohere).
+- MLX Whisper, Parakeet, Cohere and Nemotron check the model snapshot with the
+  `prefetch --check` rule before loading. An incomplete one, such as a missing
+  or stale weight shard, fails with `ModelInvalidError`. See
+  [Cohere](docs/backends.md#cohere) and
+  [prefetching](docs/backends.md#prefetching-and-cache-checks).
 
 ### Fixed
 
-- A decode cancelled while queued behind another one no longer waits for it on
-  every backend. Its thread used to copy the utterance audio (about 38 MB for a
-  300 s Cohere request; Parakeet also wrote its temp WAV) and hold it until the
-  running decode finished, so repeated cancels piled copies up behind one decode.
-  It now leaves the queue within about 50 ms without touching the audio, and
-  `cancel()` frees the buffered audio. A cancel during the first model load also
-  skips the decode on Cohere, Nemotron, Parakeet, Moonshine and Kyutai, and on
-  MLX Whisper during the first model download (its weights load inside
-  `mlx_whisper.transcribe`). All six backends now share one stream
-  implementation, so these rules cannot differ between them.
+- A cancelled decode no longer holds a copy of its audio while it waits for a
+  running decode or for the first model load. All six backends now share one
+  stream implementation, so cancellation works the same everywhere.
 - A directory in the working directory named like a pinned default
-  (`CohereLabs/cohere-transcribe-2.0`, the Nemotron default) replaced the pinned
-  Hub snapshot when serving Cohere or Nemotron, because mlx-audio prefers an
-  existing local directory. A pinned default now always loads its pinned
-  snapshot, in `serve` and in `prefetch`. Use `./<dir>` to load a local directory
-  of that name.
+  (`CohereLabs/cohere-transcribe-2.0`, the Nemotron default) no longer replaces
+  the pinned snapshot. Use `./<dir>` to load such a directory.
 - Parakeet failed every decode under `serve --supervised` with `There is no
-  Stream(cpu, 1) in current thread`. Supervised startup loads the model in the
-  warm-up decode, and parakeet-mlx leaves some weights lazy on that thread's MLX
-  stream, so decodes on later threads failed. The backend now evaluates the
-  weights right after loading. Non-supervised LaunchAgents were not affected.
-  Cohere, Nemotron and Kyutai now evaluate their weights after loading the same
-  way; mlx-whisper's own loader already does.
-- `scripts/smoke_supervised.py` stop-during-warm-up scenarios (S9) stopped the
-  server 0.4 s after spawning it. That failed for backends ready sooner, and could
-  pass for a server killed before its warm-up began. S9 now stops the server only
-  once it reports that warm-up has begun, with nothing run on the server's event
-  loop between that report and the real warm-up's start. It delays the warm-up by
-  3 s unless S1's warm-up took at least 1.8 s (S1's is the run's first, from a cold
-  page cache, so later warm-ups can take half as long), and requires exit status
-  0. A server still running 60 s after the stop is killed and S9 fails instead of
-  waiting on its output forever. S1 times the
-  warm-up from the start-of-warm-up line to the ready event, so slow start-up or
-  imports no longer hide a short warm-up. Every scenario stops its server in a
-  `finally`, so a failed check no longer leaves a server running into the next
-  scenario. Reading the server's stderr
-  while it was still writing could overwrite the start of the log; it no longer
-  moves the server's write position. The transcription check requires the spoken
-  words, and a new S2b check sends `language=auto`.
+  Stream(cpu, 1) in current thread`. Every MLX backend now evaluates its weights
+  on the loading thread. Non-supervised LaunchAgents were not affected.
+- `scripts/smoke_supervised.py` S9 now stops the server only after it reports
+  warm-up, and no smoke scenario can block on a server's output past its
+  deadline. See [Testing](docs/testing.md).
 
 ### Changed
 
 - Reorganized the operator docs around [testing](docs/testing.md) and
   [benchmarks](docs/benchmarks.md), with a separate
   [smoke harness reference](docs/smoke-harness.md). The
-  [backend guide](docs/backends.md) now puts selection options and model
+  [backend guide](docs/backends.md) puts selection options and model
   trade-offs up front.
-- Sped up the stubbed `scripts/smoke_launchd.py` tests. The stubbed `launchctl`
-  never starts an agent, so five tests each waited out two 60 s agent-answer
-  timeouts (about 122 s apiece). The test wrapper now shortens that timeout to
-  5 s, so each takes about 12 s (measured locally). Production code is
-  unchanged.
+- Sped up the stubbed `scripts/smoke_launchd.py` tests: the test wrapper
+  shortens the 60 s agent-answer timeout to 5 s, so five tests take about 12 s
+  each instead of 122 s. Production code is unchanged.
 
 ## [0.6.1] - 2026-12-10
 

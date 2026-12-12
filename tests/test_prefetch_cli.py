@@ -1111,16 +1111,46 @@ def test_same_named_cwd_dir_is_a_model_name_for_a_backend_without_local_paths(
     assert seen == [("moonshine", "base")]
 
 
-def test_is_local_model_ignores_cwd_names_only_for_backends_without_local_paths(
+def test_model_is_local_ignores_cwd_names_only_for_backends_without_local_paths(
     tmp_path, monkeypatch
 ):
+    from stt_server.backends import model_is_local
+
     (tmp_path / "base").mkdir()
     monkeypatch.chdir(tmp_path)
-    assert PF.is_local_model("base") is True
-    assert PF.is_local_model("base", backend="mlx") is True
-    assert PF.is_local_model("base", backend="moonshine") is False
-    assert PF.is_local_model("base", backend="kyutai") is False
-    assert PF.is_local_model("./base", backend="moonshine") is True
+    assert model_is_local("base") is True
+    assert model_is_local("base", "mlx") is True
+    assert model_is_local("base", "moonshine") is False
+    assert model_is_local("base", "kyutai") is False
+    assert model_is_local("./base", "moonshine") is True
+
+
+def test_one_local_or_hub_rule_and_one_path_conversion():
+    """``backends.model_is_local`` is the only local-or-Hub decision and
+    ``snapshot.local_model_path`` the only local-reference-to-path conversion:
+    no other module defines either or calls ``expanduser`` on a model."""
+    import ast
+
+    from stt_server import snapshot
+
+    root = Path(snapshot.__file__).parent
+    deciders, expanders = [], []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and (
+                "is_local" in node.name or "local_model" in node.name
+            ):
+                deciders.append(f"{path.relative_to(root)}:{node.name}")
+            if isinstance(node, ast.Attribute) and node.attr == "expanduser":
+                expanders.append(str(path.relative_to(root)))
+    assert sorted(deciders) == [
+        "backends/__init__.py:model_is_local",
+        "snapshot.py:local_model_path",
+    ]
+    # ``__main__`` and ``client`` expand socket paths, not model references.
+    assert sorted(expanders) == ["__main__.py", "client.py", "snapshot.py"], expanders
+    assert not hasattr(PF, "is_local_model")
 
 
 # --- the prefetch-repo tag: one named attribute, set through one helper -------------
