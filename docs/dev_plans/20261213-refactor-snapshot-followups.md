@@ -1,6 +1,6 @@
 # Task: Snapshot follow-ups, a shared language contract and real-speech checks for 0.7.0
 
-**Status**: Not Started
+**Status**: In Progress
 **Component**: ASR Backends
 **Plan format**: 2
 **Assigned to**: Varun Singh

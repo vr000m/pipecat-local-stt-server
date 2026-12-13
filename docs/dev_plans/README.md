@@ -18,6 +18,8 @@ update the row in the same change that updates the plan's `**Status**` line.
 | [Moonshine streaming mode](20261114-feature-moonshine-streaming-mode.md) | ASR Backends | ⏸️ Deferred, unimplemented — go/no-go rule not met: it needs a 5 s one-shot p50 above 300 ms AND a flush below half of it; the one-shot measured 245 ms, so the flush condition is moot |
 | [Documentation readability and focused operator guides](20261116-docs-readability.md) | Documentation | Complete (2026-11-16) |
 | [Clarify testing, benchmarks, and backend selection](20261211-docs-testing-backends.md) | Documentation | Complete (2026-12-11) |
+| [Cohere Transcribe 2 backend and the shared snapshot check (0.7.0)](20261212-feature-cohere-backend-snapshot-check.md) | ASR Backends | ✅ Merged — PR #28 merged 2026-12-12; ships in 0.7.0, not yet tagged |
+| [Snapshot follow-ups, a shared language contract and real-speech checks (0.7.0)](20261213-refactor-snapshot-followups.md) | ASR Backends | 🔄 In progress — Phases 1 to 4 committed on `feat/snapshot-followups`; smoke and release readiness pending |
 
 ## Conventions
 

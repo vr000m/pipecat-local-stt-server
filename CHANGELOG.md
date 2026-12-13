@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changes nothing; each update replaces the object, and the echo includes it
   only once set. The first key is Moonshine's `language_fallback`. See
   [backend options](docs/protocol.md#backend-options).
+- `just stt-install cohere` installs the Cohere LaunchAgent: the justfile maps it
+  to label `pipecat.stt-server.cohere` and port 10065, runs it from the main
+  `.venv`, and checks that the cohere extra and mlx-audio 0.6.10 are installed.
+- The installer defaults the Cohere model to `CohereLabs/cohere-transcribe-2.0`.
+  The plist renderer writes `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` (`clean` or
+  `verbatim`) into the plist for Cohere only and rejects any other value.
 
 ### Fixed
 
@@ -109,7 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clips, and the text matches 0.4.4. Peak memory rises to about 3.0 GB at 60 s
   (2.2 GB before). Nothing to configure; see
   [Backends and models](docs/backends.md),
-  [timings](docs/testing.md#nemotron-decode-timings) and
+  [timings](docs/benchmarks.md#nemotron-decode-timings) and
   [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
 - Nemotron logs each decode's audio length, decode time and path at DEBUG,
   without the transcript. `--log-level DEBUG` also turns on `websockets`

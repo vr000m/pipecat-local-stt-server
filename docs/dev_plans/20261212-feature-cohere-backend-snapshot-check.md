@@ -171,4 +171,4 @@ Retroactive: each phase lists what shipped. Nothing here is to be run again by `
 ## Final Results
 
 ### Summary
-PR #28 is open; this plan records its decisions.
+PR #28 merged to `main` at `1a5105e`; this plan records its decisions.
