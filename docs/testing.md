@@ -101,29 +101,15 @@ and `afconvert` or pass `--wav` with a 16 kHz mono PCM16 clip. A failed scenario
 returns exit 1. If the script cannot confirm the model is cached, it exits 2.
 Check the scenario summary for coverage. The transcription checks (S2, and S2b
 with `language` set to `auto`) require the words "smoke" and "test" from the
-default clip; echo and a `--wav` clip only need non-empty text. The
-stop-during-warm-up scenarios (S9) run the server through a wrapper in the smoke
-script that reports on stderr when warm-up begins, and stop the server only after
-that line appears. Without a delay, nothing runs on the server's event loop
-between that line and the start of the real warm-up, so the stop is handled only
-once the model load or decode has begun. S1 runs through the same wrapper with no
-delay and times the warm-up alone, from that line to the ready event (interpreter
-start-up and imports excluded). A short warm-up leaves too little time for the
-stop to land in, and S1's warm-up is the run's first, read from a cold page cache,
-so S9's later warm-ups can take half as long. S9 therefore interrupts the real
-warm-up only when S1's took at least 1.8 s (twice the 0.9 s minimum); otherwise it
-delays the warm-up by 3 s and marks the result `(delayed warm-up)`. Every scenario
-stops its server in a `finally` (stdin EOF, then a kill after 15 s), so a failed
-check never leaves a server holding the socket and lock for the next one. S9 fails
-if the server never reports warm-up, exits before the stop, becomes ready before
-the stop lands, or exits with anything but 0 (a server killed by the signal itself
-has not handled it). A server still running 60 s after the stop is killed and S9
-fails. Every read of a server's stdout is bounded by its scenario's deadline: lines
-are read with `select` into a buffer, so a partial line cannot block a scenario,
-and a reaped server's output is drained for at most 1 s without waiting for EOF,
-which a descendant holding the pipe may never send. The server code is
-unchanged. [Prefetch the model](backends.md#prefetching-and-cache-checks)
-first, using the same backend and repository ID.
+default clip. Echo and a `--wav` clip only need non-empty text.
+[Prefetch the model](backends.md#prefetching-and-cache-checks) first, using
+the same backend and repository ID.
+
+The stop-during-warm-up scenarios (S9) wait for the server to enter warm-up and
+require a clean stop before readiness. For fast-warming models, the runner
+adds a delay and marks the result `(delayed warm-up)`. See
+[Supervised warm-up and output handling](smoke-harness.md#supervised-warm-up-and-output-handling)
+for the timing rule, deadlines, and cleanup.
 
 ### Run it on every backend
 
@@ -139,11 +125,18 @@ the loading thread through one helper (`materialize_parameters` in
 ```bash
 PY=.venv/bin/python   # an environment with the mlx, parakeet, nemotron, cohere and moonshine extras
 failed=0
-smoke() {  # prints failures, the summary and "smoke:" lines (a skipped, uncached model); keeps the exit status
+smoke() {
   local out rc
-  out=$("$@"); rc=$?
-  printf '%s\n' "$out" | grep -E '^(FAIL|SUMMARY|smoke:)'
-  if [ "$rc" -ne 0 ]; then echo "exit $rc: $*"; failed=1; fi
+  if out=$("$@"); then
+    rc=0
+  else
+    rc=$?
+  fi
+  printf '%s\n' "$out" | awk '/^(FAIL|SUMMARY|smoke:)/'
+  if [ "$rc" -ne 0 ]; then
+    printf 'exit %s: %s\n' "$rc" "$*"
+    failed=1
+  fi
 }
 for backend in echo mlx parakeet nemotron cohere moonshine; do
   smoke "$PY" scripts/smoke_supervised.py --backend "$backend"
@@ -153,10 +146,10 @@ smoke .venv-kyutai/bin/python scripts/smoke_supervised.py --backend kyutai
 [ "$failed" -eq 0 ]   # the block's own status is the result of the whole run
 ```
 
-The block runs in bash and zsh. A backend whose model is not cached prints a
-`smoke:` line saying nothing was run, followed by `exit 2` and the command, so a
-skipped backend is never mistaken for a pass. The block's own status is nonzero
-if any run failed or was skipped.
+The block runs in Bash and Zsh, including with `errexit` enabled. A backend
+whose model is not cached prints a `smoke:` line saying nothing was run,
+followed by `exit 2` and the command. The block's own status is nonzero if any
+run failed or was skipped.
 
 Kyutai runs from its own `.venv-kyutai`. Result with every default model cached (mlx 0.32.5,
 mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
@@ -172,13 +165,10 @@ mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
 | `moonshine` | 18 of 18 |
 | `kyutai` | 18 of 18 |
 
-Each run prints whether S9 stopped the server during a real or a delayed
-warm-up. That is not listed here: this run used an earlier rule for choosing
-between them, and the current rule (S9 is undelayed only when S1's warm-up is
-at least 1.8 s, `S9_WARMUP_MARGIN = 2.0` times `MIN_WARMUP_FOR_S9_S = 0.9` in
-`scripts/smoke_supervised.py`) has not been re-measured. Moonshine and Kyutai have one scenario fewer: S0c, a
-prefetch check on a nonexistent local path, is skipped for backends that do not
-accept local model paths.
+The run used an earlier rule for choosing real or delayed warm-up in S9. The
+table records scenario counts for that run. Moonshine and Kyutai have one
+scenario fewer because S0c checks a nonexistent local model path and those
+backends require other model selectors.
 
 ## References
 

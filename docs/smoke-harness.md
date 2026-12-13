@@ -2,13 +2,15 @@
 
 Use the [testing guide](testing.md#smoke-tests-just-smoke) for commands,
 prerequisites, and outcomes. This reference explains how the runner checks
-installed agents, isolates the spare LaunchAgent, and handles teardown.
+installed agents, isolates the spare LaunchAgent, handles teardown, and
+exercises server supervision.
 
 - [Agent connection verification](#agent-connection-verification)
 - [Timeouts and interruption](#timeouts-and-interruption)
 - [Launchd harness isolation](#launchd-harness-isolation)
 - [Checking real agents remain unchanged](#checking-real-agents-remain-unchanged)
 - [Teardown and spare resources](#teardown-and-spare-resources)
+- [Supervised warm-up and output handling](#supervised-warm-up-and-output-handling)
 
 ## Agent connection verification
 
@@ -154,3 +156,25 @@ spare plist under `$HOME` or under the account home's `~/Library/LaunchAgents`
 or its `.lock`, and spare logs. An installer `warning:` line fails the install
 or the teardown unless it is one of three known harmless ones (socket mode
 ignoring TCP settings, a dropped token for a socket agent, a retried bootstrap).
+
+## Supervised warm-up and output handling
+
+[`scripts/smoke_supervised.py`](../scripts/smoke_supervised.py) wraps the server's
+warm-up and writes a marker to stderr just before warm-up begins. S1 measures
+from that marker to `ready`, which excludes interpreter startup and imports.
+S9 uses the measurement to choose how to exercise stop during warm-up. If S1
+took at least 1.8 s, S9 uses the real warm-up. The threshold allows for later
+loads taking half as long with a warm page cache. Otherwise, S9 inserts a
+3 s delay in the warm-up task and labels the result `(delayed warm-up)`.
+
+S9 waits for the marker before sending stdin EOF, SIGTERM, or both. In the
+undelayed case the wrapper enters real warm-up before yielding to the event
+loop. The scenario fails if the marker never appears, the server exits before
+the stop, it becomes ready, or it exits with a nonzero status. S9 kills a
+server that is still running 60 s after the stop. Scenario cleanup closes
+stdin and gives a running server up to 15 s to exit before killing it.
+
+The stdout reader uses `select` and a bounded buffer so a partial line cannot
+hold a scenario past its deadline. A line exceeding 1 MiB fails the read. A
+reaped child's stdout is drained for at most 1 s or 8 MiB, so a descendant
+holding the pipe open cannot prolong the drain indefinitely.

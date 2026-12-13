@@ -182,7 +182,11 @@ install may need a prefetch before it starts again:
   always loads the Hub snapshot at its pin, even when a directory of the same
   name exists in the working directory.
 
-To see whether a model is ready before you restart an agent, run
-`uv run --no-sync python -m stt_server prefetch --backend <backend> --check`. If it
-reports the model as not cached, run the same command without `--check` to
-fetch it. The [CHANGELOG](../CHANGELOG.md) lists each change.
+To check the snapshot before restarting an agent, run
+`uv run --no-sync python -m stt_server prefetch --backend <backend> --check`.
+If a Hub model is missing, run the same command without `--check` to fetch it.
+For a local checkpoint, repair or replace the files in the model directory.
+The cache check verifies snapshot structure. Use a
+[supervised smoke test](testing.md#supervised-smoke-test) with the same model to
+verify loading and transcription. The [CHANGELOG](../CHANGELOG.md) lists each
+change.
