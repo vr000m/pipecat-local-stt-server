@@ -138,6 +138,7 @@ Retroactive: each phase lists what shipped. Nothing here is to be run again by `
 - [x] Phase 2: Snapshot check and load path
 - [x] Phase 3: One decode-stream lifecycle
 - [x] Phase 4: Smoke harness
+- [x] Final-tree supervised smoke on `fcf6237` (2026-12-12, mlx-audio 0.6.10): echo 14/14, mlx, parakeet, nemotron, cohere 2B and cohere Nano 19/19, moonshine 18/18, kyutai 18/18.
 
 ## Findings
 

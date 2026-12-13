@@ -149,16 +149,29 @@ def test_decode_slot_grants_only_uncancelled_streams(cancel_at, contended, grant
 
     lock = threading.Lock()
     flag = _Flag(cancel_at)
+    holder = None
     if contended:
         lock.acquire()
-        threading.Timer(0.2, lock.release).start()
-    with decode_slot(lock, flag, poll_s=0.05) as got:
-        assert got is granted
-        if got:
-            assert lock.locked()
-    # A slot that was not granted gave up while the other decode still held the
-    # lock (it never waited it out) and never took the lock itself.
-    assert lock.locked() is (contended and not granted)
+        # A granted slot needs the other decode to finish soon. A slot that is
+        # not granted must give up while the lock is still held, so the holder
+        # keeps it until the test releases it; the long timer only stops a
+        # regression from hanging the run, and no runner stall can beat it.
+        holder = threading.Timer(0.2 if granted else 30.0, lock.release)
+        holder.start()
+    try:
+        with decode_slot(lock, flag, poll_s=0.05) as got:
+            assert got is granted
+            if got:
+                assert lock.locked()
+        # A slot that was not granted gave up while the other decode still held
+        # the lock (it never waited it out) and never took the lock itself.
+        assert lock.locked() is (contended and not granted)
+    finally:
+        if holder is not None:
+            holder.cancel()
+            holder.join()
+        if lock.locked():
+            lock.release()
 
 
 def test_decode_slot_releases_on_exception():
