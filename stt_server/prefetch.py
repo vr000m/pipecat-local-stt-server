@@ -48,20 +48,18 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from . import _hub
 from .errors import ConfigError, is_config_error
 
 # ``SnapshotSpec`` lives in the stdlib-only ``stt_server.snapshot`` (the backends
 # import it from there); re-exported here for existing callers.
-# The completeness predicate lives there too, and the local-or-Hub decision is
-# ``backends.model_is_local``, so a backend's loader applies exactly the rule
-# ``--check`` reports.
+# The completeness predicate lives there too, and the local-or-Hub answer is
+# ``backends._mlx_loader.resolve_snapshot`` (on ``backends.model_is_local``), so a
+# backend's loader applies exactly the rule ``--check`` reports.
 from .snapshot import (
     PREFETCH_REPO_ATTR,
     SnapshotSpec,
     check_plain_filenames,
     download_phase,
-    local_model_path,
     mark_model_invalid,
     missing_required,
     read_json_object,
@@ -139,14 +137,15 @@ def specs_for(backend: str, model: str | None) -> list[SnapshotSpec]:
 
 
 def local_specs_for(backend: str, model: str) -> list[SnapshotSpec]:
-    """Attach an explicit local directory to the backend's structural specs."""
+    """The backend's specs for an explicit local ``model``: the same specs as
+    ``specs_for`` (their ``repo_id`` is the model, which ``resolve_snapshot``
+    reads as a directory), after refusing a backend that takes no local paths."""
     from .backends import import_backend, local_paths_refused
 
     loaded = import_backend(backend)
     if not loaded.entry.local_model_paths:
         raise local_paths_refused(backend)
-    path = local_model_path(model)
-    return [replace(spec, local_path=str(path)) for spec in _module_specs(loaded, model)]
+    return _module_specs(loaded, model)
 
 
 # --- patchable seams -------------------------------------------------------------
@@ -206,8 +205,9 @@ def _snapshot_size(path: str | Path) -> int:
 # --- check / fetch ---------------------------------------------------------------
 
 
-def check_spec(spec: SnapshotSpec) -> dict[str, Any]:
-    """Offline cache probe for one snapshot.
+def check_spec(spec: SnapshotSpec, backend: str) -> dict[str, Any]:
+    """Offline cache probe for one snapshot of ``backend``'s model, located by
+    ``_mlx_loader.resolve_snapshot`` (the local-or-Hub answer serving uses).
 
     ``ImportError`` and a config error (a malformed Hub repo id or revision,
     ``errors.is_config_error``) propagate, so ``--check`` and a fetch classify
@@ -225,7 +225,7 @@ def check_spec(spec: SnapshotSpec) -> dict[str, Any]:
         "path": None,
         "size_bytes": 0,
     }
-    if spec.local_path is None and spec.check is not None:
+    if spec.check is not None:
         # Non-Hub snapshot (``moonshine``): the backend's own completeness probe.
         try:
             found = spec.check(spec)
@@ -239,23 +239,22 @@ def check_spec(spec: SnapshotSpec) -> dict[str, Any]:
         if found is not None:
             row.update(cached=True, path=found[0], size_bytes=found[1])
         return row
-    if spec.local_path is not None:
-        path = spec.local_path
-        if not Path(path).is_dir():
-            return row
-    else:
-        try:
-            path = _hub.snapshot_download(spec, local_files_only=True)
-        except ImportError:
+    from .backends._mlx_loader import resolve_snapshot
+
+    try:
+        path = str(resolve_snapshot(spec, backend=backend, local_files_only=True))
+    except ImportError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any miss (incl. incomplete snapshot) = not cached
+        if is_config_error(exc):
+            # A malformed repo id / revision is bad input, not a cache miss:
+            # report ``ConfigError`` exactly as a fetch does.
+            tag_prefetch_repo(exc, spec.repo_id)
             raise
-        except Exception as exc:  # noqa: BLE001 - any miss (incl. incomplete snapshot) = not cached
-            if is_config_error(exc):
-                # A malformed repo id / revision is bad input, not a cache miss:
-                # report ``ConfigError`` exactly as a fetch does.
-                tag_prefetch_repo(exc, spec.repo_id)
-                raise
-            logger.debug("prefetch: %s not cached (%s)", spec.repo_id, exc)
-            return row
+        logger.debug("prefetch: %s not cached (%s)", spec.repo_id, exc)
+        return row
+    if not Path(path).is_dir():
+        return row
     try:
         spec = _resolved(spec, path)
     except (OSError, ValueError, KeyError) as exc:  # no/odd config.json = incomplete snapshot
@@ -267,12 +266,19 @@ def check_spec(spec: SnapshotSpec) -> dict[str, Any]:
     return row
 
 
-def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[str, Any]:
-    """Download one snapshot (resumable). ``emit`` set = JSON progress events."""
+def fetch_spec(
+    spec: SnapshotSpec, emit: Callable[[dict], None] | None, backend: str
+) -> dict[str, Any]:
+    """Download one snapshot of ``backend``'s model (resumable), or validate a
+    local one; where it lives is ``_mlx_loader.resolve_snapshot``'s answer.
+    ``emit`` set = JSON progress events."""
+    from .backends import model_is_local
+    from .backends._mlx_loader import resolve_snapshot
+
     if emit is not None:
         emit({"event": "start", "repo": spec.repo_id, "revision": spec.revision, "kind": spec.kind})
-    if spec.local_path is not None:
-        path = spec.local_path
+    if spec.fetch is None and model_is_local(spec.repo_id, backend):
+        path = str(resolve_snapshot(spec, backend=backend))
         if not Path(path).is_dir():
             exc = FileNotFoundError(f"local model directory does not exist: {path}")
             mark_model_invalid(exc)
@@ -318,8 +324,7 @@ def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[
         # Fetch the (tiny) config first to learn which weight files this repo
         # names, then fetch exactly those.
         config_only = replace(spec, allow_patterns=("config.json",), required=(), resolve=None)
-        with download_phase():
-            config_path = _hub.snapshot_download(config_only, local_files_only=False)
+        config_path = resolve_snapshot(config_only, backend=backend)
         try:
             spec = _resolved(spec, config_path)
         except Exception as exc:
@@ -371,8 +376,7 @@ def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[
         reporter = threading.Thread(target=report, name="prefetch-progress", daemon=True)
         reporter.start()
     try:
-        with download_phase():
-            path = _hub.snapshot_download(spec, local_files_only=False)
+        path = str(resolve_snapshot(spec, backend=backend))
     finally:
         done.set()
         if reporter is not None:
@@ -431,7 +435,7 @@ def run_prefetch(backend: str, model: str | None, *, check: bool, json_mode: boo
 
 
 def _run_check(backend: str, model: str | None, specs: list[SnapshotSpec], emit) -> int:
-    rows = [check_spec(s) for s in specs]
+    rows = [check_spec(s, backend) for s in specs]
     summary = {
         "event": "summary",
         "backend": backend,
@@ -461,7 +465,7 @@ def _run_fetch(backend: str, model: str | None, specs: list[SnapshotSpec], emit)
         if emit is None:
             print(f"prefetch: {spec.kind} {spec.repo_id}@{spec.revision or 'main'}")
         try:
-            total += fetch_spec(spec, emit)["size_bytes"]
+            total += fetch_spec(spec, emit, backend)["size_bytes"]
         except ImportError:
             raise
         except Exception as exc:

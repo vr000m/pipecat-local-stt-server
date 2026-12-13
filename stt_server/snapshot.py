@@ -386,9 +386,6 @@ class SnapshotSpec:
     #: partial snapshot folder from ``local_files_only=True``.
     required: tuple[RequiredEntry, ...] = ()
     kind: str = "model"
-    #: Set only for an explicit local model reference. It bypasses Hub calls but
-    #: still uses this backend-owned spec's ``required`` completeness patterns.
-    local_path: str | None = None
     #: For repos whose weight filenames live in their own ``config.json`` (Kyutai:
     #: ``moshi_name`` may be a ``.q4``/``.q8`` variant). Called with the parsed
     #: config, it returns the exact filenames to fetch and require, replacing

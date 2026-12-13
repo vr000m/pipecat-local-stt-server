@@ -43,16 +43,23 @@ from ._thread_util import materialize_parameters
 _MLX_AUDIO_MODELS = "mlx_audio.stt.models"
 
 
-def resolve_snapshot(spec: SnapshotSpec, *, backend: str) -> Path:
+def resolve_snapshot(spec: SnapshotSpec, *, backend: str, local_files_only: bool = False) -> Path:
     """The absolute directory ``spec.repo_id`` loads from: the path itself for a
     local model (``snapshot.local_model_path``), else the Hub snapshot at
-    ``spec.revision`` (``_hub.snapshot_download``: fetched if not cached,
-    limited to ``spec.allow_patterns``, the files the backend's own loader would
-    fetch). Local or Hub is ``backends.model_is_local``'s decision alone."""
+    ``spec.revision`` (``_hub.snapshot_download``, limited to
+    ``spec.allow_patterns``, the files the backend's own loader would fetch).
+    Local or Hub is ``backends.model_is_local``'s decision alone.
+
+    The one resolution behind ``prefetch --check`` (``local_files_only=True``: a
+    Hub snapshot that is not cached raises, nothing is fetched), ``prefetch``'s
+    fetch and serving (the default: fetched if not cached, inside
+    ``download_phase``), so the three cannot disagree on where a model lives."""
     if model_is_local(spec.repo_id, backend):
         return local_model_path(spec.repo_id)
+    if local_files_only:
+        return Path(_hub.snapshot_download(spec, local_files_only=True))
     with download_phase():
-        return Path(_hub.snapshot_download(spec))
+        return Path(_hub.snapshot_download(spec, local_files_only=False))
 
 
 def resolve_checked(spec: SnapshotSpec, *, backend: str) -> Path:
@@ -61,13 +68,10 @@ def resolve_checked(spec: SnapshotSpec, *, backend: str) -> Path:
     ``mark_model_invalid`` (``ModelInvalidError``) naming what is missing, before
     anything loads. ``spec`` is the backend's ``prefetch_specs(model)`` entry.
 
-    A spec with ``local_path``, ``resolve``, ``check`` or ``fetch`` set is
-    refused with ``ValueError``: ``prefetch`` honours those fields and this
-    resolution does not, so accepting one would make serving and the cache
-    check diverge."""
-    unsupported = [
-        f for f in ("local_path", "resolve", "check", "fetch") if getattr(spec, f) is not None
-    ]
+    A spec with ``resolve``, ``check`` or ``fetch`` set is refused with
+    ``ValueError``: ``prefetch`` honours those fields and this resolution does
+    not, so accepting one would make serving and the cache check diverge."""
+    unsupported = [f for f in ("resolve", "check", "fetch") if getattr(spec, f) is not None]
     if unsupported:
         raise ValueError(
             f"{backend}: resolve_checked does not support a SnapshotSpec with "

@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from stt_server import __main__ as M
+from stt_server import backends
 from stt_server import prefetch as PF
 from stt_server.backends import BACKENDS
 
@@ -60,7 +61,9 @@ def test_local_paths_flag_drives_prefetch():
         if entry.module is None:
             continue
         if entry.local_model_paths:
-            assert PF.local_specs_for(name, "/tmp/m")[0].local_path == "/tmp/m"
+            (spec, *_) = PF.local_specs_for(name, "/tmp/m")
+            assert spec.repo_id == "/tmp/m"
+            assert backends.model_is_local(spec.repo_id, name)
         else:
             with pytest.raises(ValueError, match="local model paths"):
                 PF.local_specs_for(name, "/tmp/m")

@@ -980,7 +980,7 @@ def test_moonshine_corrupt_snapshot_is_model_invalid_not_a_download_error(fake_m
     fake_moonshine.corrupt_downloads = True
     (spec,) = PF.specs_for("moonshine", None)
     with pytest.raises(Exception) as exc:
-        PF.fetch_spec(spec, None)
+        PF.fetch_spec(spec, None, "moonshine")
     assert supervise.classify_startup_error(exc.value)[0] == "ModelInvalidError"
 
 

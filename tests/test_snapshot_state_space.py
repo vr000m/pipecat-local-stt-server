@@ -255,7 +255,7 @@ def test_prefetch_check_and_serve_agree_with_the_loader_in_every_cell(backend, t
         _write_cell(root, index_state, weight_state, fp8, BACKEND_CONFIGS[backend])
         expected = _loader_verdict(root, pattern, npz)
         (local,) = local_specs_for(backend, str(root))
-        cached = check_spec(local)["cached"]
+        cached = check_spec(local, backend)["cached"]
         (serve_spec,) = module.prefetch_specs(str(root))
         try:
             resolve_checked(serve_spec, backend=backend)
@@ -454,7 +454,7 @@ def test_every_file_kind_agrees_with_the_loader(backend, kind, target, tmp_path)
         def verdicts():
             bare = missing_required(root, serve_spec.required) == []
             (local,) = local_specs_for(backend, str(root))
-            cached = check_spec(local)["cached"]
+            cached = check_spec(local, backend)["cached"]
             try:
                 resolve_checked(serve_spec, backend=backend)
                 served = True
@@ -619,7 +619,7 @@ def test_whisper_weights_follow_the_loaders_precedence(safetensors, npz, tmp_pat
         def verdicts():
             bare = missing_required(root, spec.required) == []
             (local,) = local_specs_for("mlx", str(root))
-            cached = check_spec(local)["cached"]
+            cached = check_spec(local, "mlx")["cached"]
             try:
                 resolve_checked(spec, backend="mlx")
                 served = True
@@ -933,7 +933,7 @@ def test_a_glob_character_in_the_directory_path_is_refused_for_the_generic_loade
         served = True
     except FileNotFoundError:
         served = False
-    assert check_spec(local)["cached"] is served is expected
+    assert check_spec(local, backend)["cached"] is served is expected
     if backend == "nemotron" and dirname in ("run[1]", "[v2]"):
         assert not loader_finds_files and not expected  # the case the entry exists for
 
@@ -1008,4 +1008,4 @@ def test_an_optional_json_file_must_be_the_shape_the_loader_indexes(
     except FileNotFoundError:
         served = False
     assert (missing_required(root, serve_spec.required) == []) is expected
-    assert check_spec(local)["cached"] is served is expected
+    assert check_spec(local, backend)["cached"] is served is expected
