@@ -23,10 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The snapshot check requires a `config.json` that parses to a JSON object for
   MLX Whisper, Parakeet and Nemotron. For Cohere it must also have
   `model_type: cohere_asr_v2`, so another architecture is never served as Cohere.
-- Nemotron accepts only `model_type` `nemotron_asr` or `nemotron_asr_streaming`
-  (the second needs mlx-audio 0.5.9 or later). Nemotron and Cohere name that
-  architecture to mlx-audio, load strictly, and refuse a checkpoint mlx-audio
-  would load as Phonon.
+- Nemotron accepts only `model_type` `nemotron_asr` or `nemotron_asr_streaming`.
+  Nemotron and Cohere name that architecture to mlx-audio, load strictly, and
+  refuse a checkpoint mlx-audio would load as Phonon.
+- The `nemotron` extra now requires mlx-audio 0.5.9, the first release that
+  loads the streaming checkpoint format. Run `uv sync --extra nemotron --inexact`.
 - Nemotron refuses a model directory whose path contains `*`, `?` or `[`:
   mlx-audio reads that path as a glob and would load other files.
 - MLX Whisper's check follows its loader: `weights.npz` counts only when

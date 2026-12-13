@@ -1804,7 +1804,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "mlx-audio", marker = "extra == 'cohere'", specifier = ">=0.6.10" },
-    { name = "mlx-audio", marker = "extra == 'nemotron'", specifier = ">=0.4.4" },
+    { name = "mlx-audio", marker = "extra == 'nemotron'", specifier = ">=0.5.9" },
     { name = "mlx-whisper", marker = "extra == 'mlx'", specifier = ">=0.4.0" },
     { name = "moonshine-voice", marker = "extra == 'moonshine'", specifier = "==0.1.6" },
     { name = "moshi-mlx", marker = "extra == 'kyutai'", specifier = "==0.3.0" },

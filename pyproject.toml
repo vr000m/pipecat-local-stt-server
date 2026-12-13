@@ -37,9 +37,10 @@ mlx = ["websockets>=16,<17", "mlx-whisper>=0.4.0", "numpy>=1.26"]
 parakeet = ["websockets>=16,<17", "parakeet-mlx>=0.5.1", "numpy>=1.26"]
 # Full server install with the Nemotron 3.5 ASR backend (via mlx-audio).
 # mlx-audio>=0.4.4 is the first PyPI release carrying Nemotron STT support
-# (Blaizzy/mlx-audio#774, merged 2026-06-05); earlier releases lacked it, which
-# previously forced a git-pinned dev group. Now a clean, PyPI-installable extra.
-nemotron = ["websockets>=16,<17", "mlx-audio>=0.4.4", "numpy>=1.26"]
+# (Blaizzy/mlx-audio#774, merged 2026-06-05). 0.5.9 is the first that loads the
+# Hugging Face ``nemotron_asr_streaming`` export, which the backend serves, so it
+# is the floor.
+nemotron = ["websockets>=16,<17", "mlx-audio>=0.5.9", "numpy>=1.26"]
 # Full server install with the Cohere Transcribe 2 backend (via mlx-audio).
 # mlx-audio>=0.6.10 is the first PyPI release carrying cohere_asr_v2 (2026-12-07).
 cohere = ["websockets>=16,<17", "mlx-audio>=0.6.10", "numpy>=1.26"]

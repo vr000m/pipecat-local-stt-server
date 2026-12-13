@@ -62,7 +62,6 @@ from ..snapshot import (
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
 from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
-from ._mlx_audio import nemotron_streaming_loadable
 from ._mlx_loader import load_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
@@ -79,24 +78,13 @@ MLX_AUDIO_WEIGHTS = SafetensorsWeights(npz_fallback=True, globbed_path=True)
 STREAMING_FILES = RequiredIfConfig(
     "model_type", "nemotron_asr_streaming", ("tokenizer.json", "processor_config.json")
 )
-#: Every ``config.json`` ``model_type`` this backend can serve -> the mlx-audio
-#: package that implements it (``stt.load`` maps the streaming format onto
-#: ``nemotron_asr``). Anything else would load another architecture's code under
-#: this backend, which decodes only through ``nemotron_asr``'s ``generate()`` and
-#: one-shot encoder. Use :func:`served_architectures`: the streaming format needs
-#: a newer mlx-audio than the extra's floor.
+#: The ``config.json`` ``model_type`` values this backend serves -> the
+#: mlx-audio package that implements them (``stt.load`` maps the streaming
+#: format onto ``nemotron_asr``; the extra's floor, 0.5.9, is the first release
+#: that does). Anything else would load another architecture's code under this
+#: backend, which decodes only through ``nemotron_asr``'s ``generate()`` and
+#: one-shot encoder.
 NEMOTRON_ARCHITECTURES = {"nemotron_asr": "nemotron_asr", "nemotron_asr_streaming": "nemotron_asr"}
-
-
-def served_architectures() -> dict[str, str]:
-    """:data:`NEMOTRON_ARCHITECTURES` less the formats the installed ``mlx-audio``
-    cannot load, so ``prefetch --check`` never reports a snapshot cached that
-    serving then fails to load. The one list the check and the load both use."""
-    if nemotron_streaming_loadable():
-        return dict(NEMOTRON_ARCHITECTURES)
-    return {k: v for k, v in NEMOTRON_ARCHITECTURES.items() if k != "nemotron_asr_streaming"}
-
-
 #: mlx-audio's ``prepare_modelopt_weights`` reads this sidecar when present, and
 #: indexes it (``.get``), so a present one must be a JSON object.
 NEMOTRON_OPTIONAL = UsableIfPresent(
@@ -109,15 +97,13 @@ NEMOTRON_OPTIONAL = UsableIfPresent(
 # weights. The pinned checkpoint ships one ``model.safetensors``; a ``--model``
 # override may be sharded, and then every shard is required, or hold ``*.npz``
 # weights, which mlx-audio's loader reads when no safetensors exist.
-def nemotron_required() -> tuple:
-    return (
-        ConfigIn("model_type", tuple(served_architectures())),
-        MLX_AUDIO_WEIGHTS,
-        STREAMING_FILES,
-        NEMOTRON_OPTIONAL,
-        NotPhonon(),
-    )
-
+NEMOTRON_REQUIRED = (
+    ConfigIn("model_type", tuple(NEMOTRON_ARCHITECTURES)),
+    MLX_AUDIO_WEIGHTS,
+    STREAMING_FILES,
+    NEMOTRON_OPTIONAL,
+    NotPhonon(),
+)
 
 # Default model for ``--backend nemotron``: defined once in the backend
 # registry (``backends/__init__.py``) and re-exported here.
@@ -280,7 +266,7 @@ class NemotronBackend(DecodeGuardMixin):
                 # snapshot before any weights load.
                 (spec,) = prefetch_specs(self._model_id)
                 self._model = load_checked(
-                    spec, backend=self.backend_name, architectures=served_architectures()
+                    spec, backend=self.backend_name, architectures=NEMOTRON_ARCHITECTURES
                 )
                 self._oneshot_enabled = self._probe_oneshot(self._model)
             return self._model
@@ -365,6 +351,6 @@ def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
             model or DEFAULT_NEMOTRON_MODEL,
             revision=pinned_revision(model or DEFAULT_NEMOTRON_MODEL),
             allow_patterns=_MLX_AUDIO_ALLOW_PATTERNS,
-            required=nemotron_required(),
+            required=NEMOTRON_REQUIRED,
         )
     ]

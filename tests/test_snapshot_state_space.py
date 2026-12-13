@@ -533,13 +533,9 @@ def _config_reads(root: Path) -> tuple[str, ...] | None:
 @pytest.mark.parametrize(
     "present", [(), ("tokenizer.json",), ("processor_config.json",), EXTRA_FILES]
 )
-def test_streaming_files_are_required_exactly_when_the_loader_reads_them(
-    config, present, tmp_path, monkeypatch
-):
-    from stt_server.backends import nemotron
-    from stt_server.backends.nemotron import STREAMING_FILES, nemotron_required
+def test_streaming_files_are_required_exactly_when_the_loader_reads_them(config, present, tmp_path):
+    from stt_server.backends.nemotron import NEMOTRON_REQUIRED, STREAMING_FILES
 
-    monkeypatch.setattr(nemotron, "nemotron_streaming_loadable", lambda: True)
     assert STREAMING_FILES == RequiredIfConfig("model_type", STREAMING, EXTRA_FILES)
     root = tmp_path / "snap"
     root.mkdir()
@@ -550,7 +546,7 @@ def test_streaming_files_are_required_exactly_when_the_loader_reads_them(
         (root / name).write_text("{}")
     reads = _config_reads(root)
     conditional_unmet = reads is not None and not set(reads) <= set(present)
-    missing = missing_required(root, nemotron_required())
+    missing = missing_required(root, NEMOTRON_REQUIRED)
     streaming_missing = any("processor_config.json" in m for m in missing)
     assert streaming_missing is conditional_unmet, missing
     # config.json has its own entry, reported exactly when the loader fails on it.

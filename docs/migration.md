@@ -172,8 +172,9 @@ install may need a prefetch before it starts again:
 - `nemotron` and `cohere` load only their own architecture: `config.json` must
   be a JSON object whose `model_type` is one the backend serves
   (`nemotron_asr` or `nemotron_asr_streaming`; `cohere_asr_v2`). A Nemotron
-  override whose config names no `model_type` is refused. The streaming format
-  also needs `mlx-audio` 0.5.9 or later; older releases refuse it.
+  override whose config names no `model_type` is refused. The `nemotron` extra
+  now requires `mlx-audio>=0.5.9`, the first release that loads the streaming
+  format; run `uv sync --extra nemotron --inexact` to upgrade.
 - Both also load strictly: a checkpoint missing a parameter fails to load
   instead of running with that parameter at its random initial value.
 - `config.json` must be a JSON object for every backend that reads it.

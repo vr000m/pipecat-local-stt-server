@@ -88,7 +88,7 @@ is a follow-up.
 
 ### Nemotron
 
-Nemotron requires `mlx-audio>=0.4.4`. When mlx-audio's `generate()` encodes in
+Nemotron requires `mlx-audio>=0.5.9`. When mlx-audio's `generate()` encodes in
 streaming chunks, the backend can decode a 50 ms to 60 s utterance in a single
 encoder pass. A load-time check disables that path for the process if
 `generate()` already decodes in one pass, the attention window would differ,
@@ -105,8 +105,8 @@ uses more memory as clip length grows, which is why it has a 60 s limit. See the
 #### Nemotron checkpoint requirements
 
 Use a `config.json` with `model_type` set to `nemotron_asr` or
-`nemotron_asr_streaming`. The streaming format needs mlx-audio 0.5.9 or later,
-`tokenizer.json`, and `processor_config.json`. The backend checks top-level
+`nemotron_asr_streaming`. The streaming format also needs `tokenizer.json` and
+`processor_config.json`. The backend checks top-level
 `*.safetensors` or falls back to `*.npz` when there are no safetensors files.
 Shard sets must be complete in either format. mlx-audio reads the model
 directory as a glob, so rename directories whose paths contain `*`, `?`, or

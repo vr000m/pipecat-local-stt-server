@@ -561,3 +561,27 @@ def test_other_models_load_unpinned(nemotron_mod, fake_nemotron):
     nemotron_mod.NemotronBackend(model="x/y")._get_model()
     assert fake_nemotron.snapshot.downloads == [("x/y", None)]
     assert nemotron_mod.prefetch_specs("x/y")[0].revision is None
+
+
+def test_nemotron_extra_floor_loads_every_served_format():
+    """The extra's mlx-audio floor is the first release that maps the streaming format.
+
+    mlx-audio 0.5.8 has no ``nemotron_asr_streaming`` mapping and 0.5.9 has it, so
+    a lower floor would let ``prefetch --check`` accept a snapshot serving cannot
+    load. Nothing gates this at run time; the pin is the whole rule.
+    """
+    import tomllib
+    from pathlib import Path
+
+    from stt_server.backends.nemotron import NEMOTRON_ARCHITECTURES
+
+    assert "nemotron_asr_streaming" in NEMOTRON_ARCHITECTURES
+    pyproject = tomllib.loads(
+        (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    )
+    pins = [
+        r
+        for r in pyproject["project"]["optional-dependencies"]["nemotron"]
+        if r.startswith("mlx-audio")
+    ]
+    assert pins == ["mlx-audio>=0.5.9"]
