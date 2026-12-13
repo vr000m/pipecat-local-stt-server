@@ -287,13 +287,13 @@ sequenceDiagram
 
 ## Progress
 
-- [ ] Phase 1: Required entries own their behaviour
-- [ ] Phase 2: One resolve function keyed on repo_id
-- [ ] Phase 3: Kyutai on the Hub seam
-- [ ] Phase 4: Shared language contract and backend_options
+- [x] Phase 1: Required entries own their behaviour (121026a)
+- [x] Phase 2: One resolve function keyed on repo_id (e5104fa)
+- [x] Phase 3: Kyutai on the Hub seam (66cf2d5)
+- [x] Phase 4: Shared language contract and backend_options (a4d5409)
 - [ ] Phase 5: Real-speech checks (manual gate, waits for user audio)
-- [ ] Phase 6: Docs
-- [ ] Phase 7: Full smoke and release readiness
+- [x] Phase 6: Docs (0cb7a0f)
+- [x] Phase 7: Full smoke and release readiness (smoke target `0cb7a0f`, 2026-12-13)
 - [ ] After the reviews: decision records via `/update-docs`, one approved record at a time (manual)
 
 ## Findings
@@ -304,6 +304,12 @@ sequenceDiagram
 - Resolved 2026-12-13: mlx and Nemotron validate nothing themselves; the library does (mlx-audio 0.6.10 raises, 0.4.4 falls back silently). The backends now declare their own code sets and the shared matcher applies one ladder (see Architecture Decisions). Spike facts are recorded there.
 - Item 5 (Nemotron below 0.5.9), checked 2026-12-13 with scratch venvs: on mlx-audio 0.5.8 the pinned default (`nemotron_asr`) loads and a `nemotron_asr_streaming` checkpoint fails with `ValueError: Model type nemotron_asr_streaming not supported for stt.`, which `load_checked` tags `ModelInvalidError` with no hint to upgrade. On 0.5.9 the same checkpoint passes that check and dispatches to `nemotron_asr` (a renamed config is not a real streaming config, so this is not a full load). Dropped because old versions are unsupported; a load-time message for that one error is the cheap alternative if wanted.
 - The CHANGELOG release date for 0.7.0 is 2026-12-11. The user decides whether to change it at tag time.
+- Phase 4 reviewer note, not fixed (2026-12-13): `_run_decode` reads `language` and `backend_options` when the decode task starts, not at commit, so a `session.update` queued behind a commit can change them for audio committed before it. The language half predates this plan. Fix by capturing both in `_on_commit` and passing them in.
+- Phase 4: the Moonshine fallback reason is still unverified. The implementer found no record of it in the code or docs, so the fallback is now opt-in (`language_fallback`) and nothing else depends on it.
+- Phase 4: mlx-whisper's 100 codes and 112 names and aliases are copied into `backends/__init__.py` (the registry stays stdlib-only). `tests/test_language_contract.py` checks the copy against `mlx_whisper.tokenizer` (0.4.3); it can still drift on a library upgrade until that test runs.
+- Phase 4 client-visible changes beyond the two listed: a non-string `language` is `INVALID_CONFIG`; mlx accepts a region tag (`en-US`) and a name (`english`). The CHANGELOG and migration note say so.
+- Phase 6 note: the Phase 4 docstring edit to `stt_server/protocol.py` was reverted in the Phase 6 commit, because `test_branch_diff_does_not_touch_koda_surface` forbids touching the Koda-imported file. `docs/protocol.md` carries the text.
+- Process notes: the Phase 1 and 2 boundary commits lack the `Conducted-By: claude` trailer. Syncing the extras upgraded the `.venv` ruff to the locked 0.17.6, whose default rules report 213 pre-existing findings; lint was checked with `uvx --from ruff==0.15.15`.
 
 ## Promoted Decisions
 
@@ -311,13 +317,18 @@ Links to the `docs/decisions/` records `/update-docs` promoted from this plan, o
 
 ## Issues & Solutions
 
-(none yet)
+- Phase 6 full-suite check failed `test_branch_diff_does_not_touch_koda_surface` after Phase 4 edited a docstring in `stt_server/protocol.py`. Reverted the docstring; the guard passes.
+- The `.venv` held mlx-audio 0.4.4 at the start; `uv sync --extra ... --inexact` brought it to 0.6.10 before Phase 4's tests.
 
 ## Final Results
 
-[Fill this section when the work is complete]
-
 ### Summary
+
+Phases 1 to 4, 6 and 7 are committed on `feat/snapshot-followups` (`121026a`, `e5104fa`, `66cf2d5`, `a4d5409`, `0cb7a0f`). Phase 5 (real-speech checks) waits for the user's audio or a recorded waiver. The decision records are written by `/update-docs` after the reviews.
+
+Full suite at `0cb7a0f`: 4471 passed, 23 skipped. Ruff 0.15.15 check and format are clean.
+
+Supervised smoke at `0cb7a0f`, 2026-12-13, all green: echo 14/14, mlx 19/19, parakeet 19/19, nemotron 19/19, cohere 2B 19/19, cohere Nano 19/19, moonshine 18/18, kyutai 18/18. Versions: mlx 0.32.5, mlx-whisper 0.4.3, mlx-audio 0.6.10, parakeet-mlx 0.8.0, moonshine-voice 0.1.6; `.venv-kyutai` has mlx 0.26.5, moshi_mlx 0.3.0, huggingface-hub 0.28.1.
 
 ### Outcomes
 

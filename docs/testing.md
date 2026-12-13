@@ -152,7 +152,8 @@ followed by `exit 2` and the command. The block's own status is nonzero if any
 run failed or was skipped.
 
 Kyutai runs from its own `.venv-kyutai`. Result with every default model cached (mlx 0.32.5,
-mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
+mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-13 at
+commit `0cb7a0f`:
 
 | Backend | Scenarios passed |
 |---|---|
