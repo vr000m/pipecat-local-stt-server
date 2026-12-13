@@ -150,6 +150,16 @@ Retroactive: each phase lists what shipped. Nothing here is to be run again by `
 
 ## Promoted Decisions
 
+- `docs/decisions/20261212-one-snapshot-predicate.md`: One snapshot predicate for the cache check and serving
+- `docs/decisions/20261212-one-hub-seam-and-local-or-hub-rule.md`: One Hub download seam and one local-or-Hub rule
+- `docs/decisions/20261212-one-mlx-audio-load-path.md`: One mlx-audio load path
+- `docs/decisions/20261212-one-decode-stream-lifecycle.md`: One decode-stream lifecycle
+- `docs/decisions/20261212-cohere-audio-stays-in-memory.md`: Cohere audio stays in memory
+- `docs/decisions/20261212-bounded-smoke-reads.md`: Bounded reads in the smoke harness
+- `docs/decisions/20261212-snapshot-layer-imports-no-backends.md`: The snapshot layer imports nothing from the backends
+- `docs/decisions/20261212-nemotron-extra-floor.md`: The Nemotron extra's floor is the oldest mlx-audio that loads every format it serves
+- `docs/decisions/20261212-snapshot-check-models-names-not-tensors.md`: The snapshot check models names and JSON shape, never tensors
+
 ## Issues & Solutions
 
 ### Issue 1: Snapshot check kept finding loader edge cases
