@@ -2508,9 +2508,14 @@ def test_smoke_supervised_stdout_reads_are_bounded(monkeypatch, tmp_path, shape,
     p, pidfile = _pipe_child(sup, tmp_path, shape)
     try:
         if reader == "read_events":
-            call = lambda: sup.read_events(p, lambda e: e.get("event") == "ready", timeout)
+
+            def call():
+                return sup.read_events(p, lambda e: e.get("event") == "ready", timeout)
         else:
-            call = lambda: sup.await_ready_timed(p, timeout)[:2]
+
+            def call():
+                return sup.await_ready_timed(p, timeout)[:2]
+
         (evs, got_bad), took = _bounded(call, timeout + _PIPE_GRACE_S)
     finally:
         _reap(p, pidfile)
@@ -2611,9 +2616,14 @@ def test_smoke_supervised_line_buffer_is_capped(monkeypatch, tmp_path, reader):
     try:
         if reader == "readline":
             lines = sup.stdout_lines(p)
-            call = lambda: pytest.raises(sup.LineTooLong, lines.readline, 30)
+
+            def call():
+                return pytest.raises(sup.LineTooLong, lines.readline, 30)
         else:
-            call = lambda: pytest.raises(sup.LineTooLong, sup.read_events, p, lambda e: False, 30)
+
+            def call():
+                return pytest.raises(sup.LineTooLong, sup.read_events, p, lambda e: False, 30)
+
         _raised, took = _bounded(call, 30)
         assert len(sup.stdout_lines(p)._buf) <= cap + 65536
         assert took < 10, f"took {took:.1f}s to notice an over-long line"
