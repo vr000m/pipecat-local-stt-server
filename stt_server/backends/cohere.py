@@ -57,8 +57,14 @@ COHERE_ARCHITECTURES = {"cohere_asr_v2": "cohere_asr_v2"}
 COHERE_CONFIG = ConfigIn("model_type", tuple(COHERE_ARCHITECTURES))
 #: Opened during load only when present: ``post_load_hook`` reads
 #: ``processor_config.json`` (both pinned checkpoints ship it), and mlx-audio's
-#: ``prepare_modelopt_weights`` reads an ``hf_quant_config.json`` sidecar.
-COHERE_OPTIONAL = UsableIfPresent(("processor_config.json", "hf_quant_config.json"))
+#: ``prepare_modelopt_weights`` reads an ``hf_quant_config.json`` sidecar. Both
+#: are parsed and then indexed (``.get``), so a present one must be a JSON
+#: object, and ``processor_config.json``'s ``feature_extractor`` too.
+COHERE_OPTIONAL = UsableIfPresent(
+    ("processor_config.json", "hf_quant_config.json"),
+    json_objects=("processor_config.json", "hf_quant_config.json"),
+    nested_objects=(("processor_config.json", "feature_extractor"),),
+)
 # What must be on disk before the model loads (checked by both ``prefetch`` and
 # ``_get_model``): a Cohere config, the weights its loader reads
 # (``model*.safetensors``, every shard when sharded), ``tokenizer.json``, usable

@@ -172,7 +172,8 @@ install may need a prefetch before it starts again:
 - `nemotron` and `cohere` load only their own architecture: `config.json` must
   be a JSON object whose `model_type` is one the backend serves
   (`nemotron_asr` or `nemotron_asr_streaming`; `cohere_asr_v2`). A Nemotron
-  override whose config names no `model_type` is refused.
+  override whose config names no `model_type` is refused. The streaming format
+  also needs `mlx-audio` 0.5.9 or later; older releases refuse it.
 - Both also load strictly: a checkpoint missing a parameter fails to load
   instead of running with that parameter at its random initial value.
 - `config.json` must be a JSON object for every backend that reads it.
@@ -182,6 +183,6 @@ install may need a prefetch before it starts again:
   name exists in the working directory.
 
 To see whether a model is ready before you restart an agent, run
-`uv run python -m stt_server prefetch --backend <backend> --check`. If it
+`uv run --no-sync python -m stt_server prefetch --backend <backend> --check`. If it
 reports the model as not cached, run the same command without `--check` to
 fetch it. The [CHANGELOG](../CHANGELOG.md) lists each change.

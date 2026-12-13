@@ -138,13 +138,16 @@ def _write_cell(
 
 def _loader_files(root: Path, pattern: str, npz: bool) -> list[Path]:
     """What the loader globs: Cohere's ``Path.glob`` for its ``model*`` pattern,
-    the generic loader's ``glob.glob`` (no hidden files) otherwise."""
+    the generic loader's ``glob.glob`` of the unescaped path (no hidden files)
+    otherwise."""
     if pattern.startswith("model"):
         files = sorted(root.glob(pattern))
     else:
-        files = [Path(f) for f in sorted(glob.glob(str(Path(glob.escape(str(root))) / pattern)))]
+        # ``glob.glob(str(model_path / pattern))``: the directory's own path is
+        # part of the pattern, so ``run[1]`` is searched as ``run1``.
+        files = [Path(f) for f in sorted(glob.glob(str(root / pattern)))]
     if not files and npz:
-        files = [Path(f) for f in sorted(glob.glob(str(Path(glob.escape(str(root))) / "*.npz")))]
+        files = [Path(f) for f in sorted(glob.glob(str(root / "*.npz")))]
     return files
 
 
@@ -530,9 +533,13 @@ def _config_reads(root: Path) -> tuple[str, ...] | None:
 @pytest.mark.parametrize(
     "present", [(), ("tokenizer.json",), ("processor_config.json",), EXTRA_FILES]
 )
-def test_streaming_files_are_required_exactly_when_the_loader_reads_them(config, present, tmp_path):
-    from stt_server.backends.nemotron import NEMOTRON_REQUIRED, STREAMING_FILES
+def test_streaming_files_are_required_exactly_when_the_loader_reads_them(
+    config, present, tmp_path, monkeypatch
+):
+    from stt_server.backends import nemotron
+    from stt_server.backends.nemotron import STREAMING_FILES, nemotron_required
 
+    monkeypatch.setattr(nemotron, "nemotron_streaming_loadable", lambda: True)
     assert STREAMING_FILES == RequiredIfConfig("model_type", STREAMING, EXTRA_FILES)
     root = tmp_path / "snap"
     root.mkdir()
@@ -543,7 +550,7 @@ def test_streaming_files_are_required_exactly_when_the_loader_reads_them(config,
         (root / name).write_text("{}")
     reads = _config_reads(root)
     conditional_unmet = reads is not None and not set(reads) <= set(present)
-    missing = missing_required(root, NEMOTRON_REQUIRED)
+    missing = missing_required(root, nemotron_required())
     streaming_missing = any("processor_config.json" in m for m in missing)
     assert streaming_missing is conditional_unmet, missing
     # config.json has its own entry, reported exactly when the loader fails on it.
@@ -723,3 +730,117 @@ def test_string_entries_match_one_top_level_name_only(tmp_path):
     (tmp_path / ".hidden.json").write_text("{}")
     assert missing_required(tmp_path, ("tokenizer.json",)) != []
     assert missing_required(tmp_path, (".hidden.json",)) == []
+
+
+# --- a glob character in the directory's own path ------------------------------------
+
+# The generic loader (Nemotron) globs ``str(model_path / "*.safetensors")``, so a
+# directory named ``run[1]`` is searched as ``run1``; Cohere's ``Path.glob`` lists
+# the directory itself and is unaffected. The predicate refuses every such path
+# for the generic loader, including ``a*b`` where the glob does find the files but
+# could as well match another directory's: it is never safe to guess.
+
+
+@pytest.mark.parametrize("dirname", ["plain", "run[1]", "a*b", "x?y", "[v2]", "run]1["])
+@pytest.mark.parametrize("backend", sorted(_REAL))
+def test_a_glob_character_in_the_directory_path_is_refused_for_the_generic_loader(
+    backend, dirname, tmp_path
+):
+    from stt_server.backends import import_backend
+    from stt_server.backends._mlx_loader import resolve_checked
+    from stt_server.prefetch import check_spec, local_specs_for
+
+    pattern, npz = _REAL[backend]
+    root = tmp_path / dirname
+    _write_cell(root, "absent", "W matches index", False, BACKEND_CONFIGS[backend])
+    loader_finds_files = _loader_verdict(root, pattern, npz)
+    expected = backend == "cohere" or not glob.has_magic(dirname)
+    if not expected:
+        # Refusing a path the loader happens to read is allowed; accepting one
+        # it does not read is the defect.
+        assert glob.has_magic(dirname)
+    else:
+        assert loader_finds_files
+    (local,) = local_specs_for(backend, str(root))
+    (serve_spec,) = import_backend(backend).module.prefetch_specs(str(root))
+    try:
+        resolve_checked(serve_spec, backend=backend)
+        served = True
+    except FileNotFoundError:
+        served = False
+    assert check_spec(local)["cached"] is served is expected
+    if backend == "nemotron" and dirname in ("run[1]", "[v2]"):
+        assert not loader_finds_files and not expected  # the case the entry exists for
+
+
+# --- what an optional JSON file holds ----------------------------------------------
+
+# The loaders open these files only when present, parse them and index the result:
+# Cohere ``post_load_hook`` does ``json.loads(text).get("feature_extractor", {})``
+# then ``.get("dither", ...)`` on that; ``prepare_modelopt_weights`` does
+# ``json.loads(text)`` then ``.get("producer")``. A readable file of the wrong JSON
+# shape therefore passes the open and fails the ``.get``.
+
+OPTIONAL_JSON = {
+    "empty object": "{}",
+    "object": '{"feature_extractor": {"dither": 0.0}}',
+    "list": "[]",
+    "string": '"x"',
+    "number": "1",
+    "null": "null",
+    "not json": "{broken",
+    "feature_extractor a list": '{"feature_extractor": []}',
+    "feature_extractor null": '{"feature_extractor": null}',
+    "feature_extractor an object": '{"feature_extractor": {}}',
+}
+
+
+def _processor_config_loads(text: str) -> bool:
+    try:
+        settings = json.loads(text).get("feature_extractor", {})
+        settings.get("dither", 1e-5)
+    except (ValueError, AttributeError):
+        return False
+    return True
+
+
+def _hf_quant_config_loads(text: str) -> bool:
+    try:
+        (json.loads(text).get("producer") or {}).get("name", "")
+    except (ValueError, AttributeError):
+        return False
+    return True
+
+
+@pytest.mark.parametrize("content", sorted(OPTIONAL_JSON))
+@pytest.mark.parametrize(
+    ("backend", "name"),
+    [
+        ("cohere", "processor_config.json"),
+        ("cohere", "hf_quant_config.json"),
+        ("nemotron", "hf_quant_config.json"),
+    ],
+)
+def test_an_optional_json_file_must_be_the_shape_the_loader_indexes(
+    backend, name, content, tmp_path
+):
+    from stt_server.backends import import_backend
+    from stt_server.backends._mlx_loader import resolve_checked
+    from stt_server.prefetch import check_spec, local_specs_for
+
+    pattern, npz = _REAL[backend]
+    root = tmp_path / "snap"
+    _write_cell(root, "absent", "W matches index", False, BACKEND_CONFIGS[backend])
+    text = OPTIONAL_JSON[content]
+    (root / name).write_text(text)
+    loads = _processor_config_loads if name == "processor_config.json" else _hf_quant_config_loads
+    expected = loads(text) and _loader_verdict(root, pattern, npz)
+    (serve_spec,) = import_backend(backend).module.prefetch_specs(str(root))
+    (local,) = local_specs_for(backend, str(root))
+    try:
+        resolve_checked(serve_spec, backend=backend)
+        served = True
+    except FileNotFoundError:
+        served = False
+    assert (missing_required(root, serve_spec.required) == []) is expected
+    assert check_spec(local)["cached"] is served is expected

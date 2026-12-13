@@ -65,16 +65,20 @@ def _normalize_language(language: str | None) -> str | None:
     return None if language.strip().lower() in ("", "auto") else language
 
 
+#: ``fp16`` passed to ``transcribe``; the model is loaded in the dtype it picks.
+_FP16 = True
+
+
 class _MLXStream(BufferedDecodeStream):
     thread_name = "mlx-decode"
 
-    # ``_load`` resolves the snapshot (the first decode may download it), so a
-    # cancel during that download skips the decode. ``mlx_whisper.transcribe``
-    # then loads (and caches) the model itself, and its loader
-    # (``load_models.load_model``) already evaluates the parameters, so nothing
-    # stays bound to the loading thread.
+    # ``_load`` resolves the snapshot (the first decode may download it) and
+    # loads the model into ``mlx_whisper``'s cache, so a cancel during either
+    # skips the decode: the audio is copied and converted only afterwards.
+    # ``mlx_whisper``'s loader (``load_models.load_model``) evaluates the
+    # parameters, so nothing stays bound to the loading thread.
     def _load(self) -> str:
-        return self._backend._model_path()
+        return self._backend._load_model()
 
     def _decode(self, model_path: str, pcm: bytes) -> str:
         import mlx_whisper  # type: ignore
@@ -115,7 +119,7 @@ class _MLXStream(BufferedDecodeStream):
             # "auto"/blank -> None so Whisper auto-detects instead of raising on
             # an unknown language token (see _normalize_language).
             language=_normalize_language(self._language),
-            fp16=True,
+            fp16=_FP16,
             verbose=False,
             condition_on_previous_text=condition_on_previous_text,
             compression_ratio_threshold=compression_ratio_threshold,
@@ -221,6 +225,18 @@ class MLXWhisperBackend(DecodeGuardMixin):
                 (spec,) = prefetch_specs(self._model)
                 self._resolved_path = str(resolve_checked(spec, backend=self.backend_name))
             return self._resolved_path
+
+    def _load_model(self) -> str:
+        """Resolve the snapshot and load the model into ``mlx_whisper``'s own
+        cache (``ModelHolder``, keyed on path), which ``transcribe`` then reuses.
+        Loading here, not inside ``transcribe``, puts the load before the audio
+        copy and the cancellation check. Called on the decode thread."""
+        path = self._model_path()
+        import mlx.core as mx  # type: ignore
+        from mlx_whisper.transcribe import ModelHolder  # type: ignore
+
+        ModelHolder.get_model(path, mx.float16 if _FP16 else mx.float32)
+        return path
 
     async def start(self) -> None:
         # Eager import; fail fast if the extra isn't installed. Re-raise a

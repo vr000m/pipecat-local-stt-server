@@ -72,8 +72,36 @@ def install(monkeypatch, root: Path, files=COMPLETE_FILES, config=CONFIG_TEXT) -
     monkeypatch.setattr(_hub, "snapshot_download", snapshot_download)
     core = types.ModuleType("mlx.core")
     core.eval = rec.evals.append  # type: ignore[attr-defined]
+    core.float16 = "float16"  # type: ignore[attr-defined]
+    core.float32 = "float32"  # type: ignore[attr-defined]
     mlx = types.ModuleType("mlx")
     mlx.core = core  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "mlx", mlx)
     monkeypatch.setitem(sys.modules, "mlx.core", core)
+    return rec
+
+
+class WhisperModelLoads:
+    """The ``mlx_whisper.transcribe.ModelHolder`` the Whisper backend fills before
+    it calls ``transcribe``: records each ``get_model(path, dtype)`` in ``loads``
+    and runs ``on_load()`` (a test's hook for acting mid-load)."""
+
+    def __init__(self) -> None:
+        self.loads: list[tuple[str, object]] = []
+        self.on_load = lambda: None
+
+
+def install_whisper_model_holder(monkeypatch) -> WhisperModelLoads:
+    rec = WhisperModelLoads()
+
+    class ModelHolder:
+        @classmethod
+        def get_model(cls, model_path: str, dtype: object) -> object:
+            rec.loads.append((model_path, dtype))
+            rec.on_load()
+            return object()
+
+    module = types.ModuleType("mlx_whisper.transcribe")
+    module.ModelHolder = ModelHolder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "mlx_whisper.transcribe", module)
     return rec

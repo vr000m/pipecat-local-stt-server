@@ -325,10 +325,14 @@ def err_tail(p, n=200):
 
     ``os.pread`` leaves the file offset alone: the child writes through the same
     open file description, so a ``seek`` here would move its write position and
-    its next line would overwrite the start of the log."""
+    its next line would overwrite the start of the log. Only the last ``4 * n``
+    bytes are read (a UTF-8 character is at most 4), so a poll costs the same
+    however long the log has grown."""
     try:
         fd = p.errlog.fileno()
-        return os.pread(fd, os.fstat(fd).st_size, 0).decode(errors="replace")[-n:]
+        size = os.fstat(fd).st_size
+        window = 4 * n
+        return os.pread(fd, min(size, window), max(0, size - window)).decode(errors="replace")[-n:]
     except (AttributeError, OSError, ValueError):
         return ""
 

@@ -87,10 +87,11 @@ class _FakeMLXWhisperModule(types.ModuleType):
 
 @pytest.fixture
 def fake_mlx(monkeypatch, tmp_path):
-    from _fake_mlx_loader import install
+    from _fake_mlx_loader import install, install_whisper_model_holder
 
     fake = _FakeMLXWhisperModule()
     monkeypatch.setitem(sys.modules, "mlx_whisper", fake)
+    fake.model_loads = install_whisper_model_holder(monkeypatch)
     # Every model id resolves (``_mlx_loader.resolve_checked``) to this complete
     # snapshot, with no network.
     fake.snapshot = install(
@@ -283,3 +284,19 @@ def test_other_models_are_not_pinned(fake_mlx):
     from stt_server.backends import mlx_whisper
 
     assert mlx_whisper.prefetch_specs("x/y")[0].revision is None
+
+
+async def test_cancel_during_the_first_model_load_keeps_no_audio_and_skips_inference(fake_mlx):
+    backend = MLXWhisperBackend(model="x/y")
+    stream = await backend.open_stream(language="en")
+    await stream.feed(_pcm_nonempty())
+    # The cancel lands while the model loads, before the audio is copied.
+    loop = asyncio.get_running_loop()
+    fake_mlx.model_loads.on_load = lambda: asyncio.run_coroutine_threadsafe(
+        stream.cancel(), loop
+    ).result()
+    await stream.end()
+    assert fake_mlx.model_loads.loads == [(str(fake_mlx.snapshot.root), "float16")]
+    assert fake_mlx.last_kwargs == {}  # transcribe never ran
+    assert not stream._buf
+    assert not [e async for e in stream.events()]

@@ -28,6 +28,7 @@ from typing import Any
 from .. import _hub
 from ..snapshot import (
     CONFIG,
+    ConfigIn,
     SnapshotSpec,
     download_phase,
     local_model_path,
@@ -97,7 +98,14 @@ def load_checked(spec: SnapshotSpec, *, backend: str, architectures: Mapping[str
     ``model_type`` is passed to ``load`` with no name hints, so neither the
     path's name nor mlx-audio's guessing picks another class, and a model whose
     class is not from that package is refused before any decode
-    (``ModelInvalidError``)."""
+    (``ModelInvalidError``). ``spec.required`` must hold the matching
+    ``ConfigIn("model_type", ...)``, so the cache check and this load serve the
+    same architectures (``ValueError`` otherwise)."""
+    if ConfigIn("model_type", tuple(architectures)) not in spec.required:
+        raise ValueError(
+            f"{backend}: spec.required has no ConfigIn('model_type', {tuple(architectures)!r}) "
+            "matching the architectures load_checked serves"
+        )
     path = resolve_checked(spec, backend=backend)
     config = read_json_object(path / CONFIG) or {}
     model_type = config.get("model_type")
@@ -112,8 +120,14 @@ def load_checked(spec: SnapshotSpec, *, backend: str, architectures: Mapping[str
     # from any fetch the model code still makes is reported as a download
     # failure. ``strict``: mlx-audio otherwise leaves a parameter the checkpoint
     # lacks at its random initial value.
-    with download_phase():
-        model = load(str(path), strict=True, model_type=model_type, model_name_parts=[])
+    try:
+        with download_phase():
+            model = load(str(path), strict=True, model_type=model_type, model_name_parts=[])
+    except ValueError as exc:
+        # ``strict`` raises ``ValueError`` for a parameter the checkpoint lacks:
+        # a fault of the snapshot, not of the backend.
+        mark_model_invalid(exc)
+        raise
     module = type(model).__module__
     if not module.startswith(f"{_MLX_AUDIO_MODELS}.{package}."):
         raise _invalid(f"{backend}: {path} loaded as {module}, not {_MLX_AUDIO_MODELS}.{package}")

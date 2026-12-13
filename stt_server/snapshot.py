@@ -33,6 +33,7 @@ from __future__ import annotations
 import contextlib
 import enum
 import fnmatch
+import glob
 import json
 import os
 import re
@@ -91,6 +92,13 @@ class SafetensorsWeights:
     index: str = "model.safetensors.index.json"
     pattern: str = "*.safetensors"
     npz_fallback: bool = False
+    #: The loader builds its glob from the directory's own path (``glob.glob(
+    #: str(dir / "*.safetensors"))``), so a ``*``, ``?`` or ``[`` in that path is
+    #: a pattern: ``/models/run[1]`` is searched as ``/models/run1``. Such a
+    #: directory is unmet, because the loader would read another directory or
+    #: none. A loader that globs relative to the directory (``Path.glob``) is
+    #: unaffected.
+    globbed_path: bool = False
 
 
 @dataclass(frozen=True)
@@ -137,9 +145,18 @@ class UsableIfPresent:
     sidecar). Absent is met; present in any form, it must be usable
     (:func:`file_state`): a directory, a FIFO, an unreadable file or a dangling
     link is unmet. The loaders skip a dangling link; it is refused anyway, as
-    one rule for every file the check reads, and no export ships one."""
+    one rule for every file the check reads, and no export ships one.
+
+    ``json_objects`` names the files among ``files`` the loader parses and then
+    indexes (``.get``), so a present one must also parse to a JSON object: a
+    readable ``[]`` passes the loader's open and then fails its ``.get``.
+    ``nested_objects`` lists ``(file, key)`` pairs the loader indexes one level
+    further: when that file holds an object with ``key``, the value must be an
+    object. The check goes no deeper than the loaders' own first indexing."""
 
     files: tuple[str, ...]
+    json_objects: tuple[str, ...] = ()
+    nested_objects: tuple[tuple[str, str], ...] = ()
 
 
 #: ``mlx_audio.stt.load`` loads a snapshot as Phonon (``is_phonon_model``),
@@ -343,8 +360,17 @@ def _check_required(required: tuple[RequiredEntry, ...], *, source: str) -> None
     for entry in required:
         if isinstance(entry, str):
             check_plain_filenames((entry,), source=source)
-        elif isinstance(entry, (RequiredIfConfig, UsableIfPresent)):
+        elif isinstance(entry, RequiredIfConfig):
             check_plain_filenames(entry.files, source=source)
+        elif isinstance(entry, UsableIfPresent):
+            check_plain_filenames(entry.files, source=source)
+            named = {f for f, _ in entry.nested_objects} | set(entry.json_objects)
+            if not named <= set(entry.files) or not {f for f, _ in entry.nested_objects} <= set(
+                entry.json_objects
+            ):
+                raise ValueError(
+                    f"{source}: UsableIfPresent json_objects/nested_objects must name its files"
+                )
         elif isinstance(entry, FirstExisting):
             check_plain_filenames(entry.names, source=source)
             if not entry.names:
@@ -361,11 +387,15 @@ def describe_required(entry: RequiredEntry) -> str:
     """``entry`` as the words an error message uses for it."""
     if isinstance(entry, SafetensorsWeights):
         npz = ", or *.npz" if entry.npz_fallback else ""
-        return f"{entry.pattern} weights (every shard of a sharded set, exactly the files {entry.index} names{npz})"
+        path = "; the directory path must not contain *, ? or [" if entry.globbed_path else ""
+        return f"{entry.pattern} weights (every shard of a sharded set, exactly the files {entry.index} names{npz}{path})"
     if isinstance(entry, FirstExisting):
         return " (or, when it does not exist, ".join(entry.names) + ")" * (len(entry.names) - 1)
     if isinstance(entry, UsableIfPresent):
-        return f"{' and '.join(entry.files)} (usable when present)"
+        objects = (
+            f"; {' and '.join(entry.json_objects)} a JSON object" if entry.json_objects else ""
+        )
+        return f"{' and '.join(entry.files)} (usable when present{objects})"
     if isinstance(entry, RequiredIfConfig):
         return f"{' and '.join(entry.files)} (config.json {entry.key} is {entry.equals!r})"
     if isinstance(entry, NotPhonon):
@@ -500,6 +530,8 @@ def _index_names(index: Path) -> set[str] | None:
 def _weights_present(root: Path, entries: list[Path], entry: SafetensorsWeights) -> bool:
     """Whether ``root`` (whose top-level ``entries`` are given) meets ``entry``.
     Total: never raises for any directory or index content."""
+    if entry.globbed_path and glob.has_magic(str(root)):
+        return False
     matched = [p for p in entries if p.name != entry.index and _glob_matches(p.name, entry.pattern)]
     if not all(_usable(p) for p in matched):
         return False
@@ -538,6 +570,19 @@ def _first_existing_usable(root: Path, names: tuple[str, ...]) -> bool:
     return False
 
 
+def _optional_files_met(root: Path, entry: UsableIfPresent) -> bool:
+    if any(file_state(root / f) is FileState.UNUSABLE for f in entry.files):
+        return False
+    for name in entry.json_objects:
+        if file_state(root / name) is FileState.USABLE and read_json_object(root / name) is None:
+            return False
+    for name, key in entry.nested_objects:
+        doc = read_json_object(root / name)
+        if doc is not None and key in doc and not isinstance(doc[key], dict):
+            return False
+    return True
+
+
 def _not_phonon(root: Path) -> bool:
     doc = read_json_object(root / CONFIG)
     if doc is not None and doc.get("config_schema") == PHONON_CONFIG_SCHEMA:
@@ -565,7 +610,7 @@ def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> l
             elif isinstance(entry, FirstExisting):
                 met = _first_existing_usable(root, entry.names)
             elif isinstance(entry, UsableIfPresent):
-                met = all(file_state(root / f) is not FileState.UNUSABLE for f in entry.files)
+                met = _optional_files_met(root, entry)
             elif isinstance(entry, RequiredIfConfig):
                 met = not _config_value_in(root, entry.key, (entry.equals,)) or all(
                     _usable(root / f) for f in entry.files

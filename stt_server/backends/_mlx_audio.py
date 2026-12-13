@@ -30,6 +30,9 @@ ALLOW_PATTERNS = (
 
 # First release carrying ``cohere_asr_v2``.
 COHERE_MIN_MLX_AUDIO = (0, 6, 10)
+# First release whose ``stt.load`` maps a ``nemotron_asr_streaming`` checkpoint
+# onto ``nemotron_asr`` (0.4.4, the Nemotron extra's floor, has no such mapping).
+NEMOTRON_STREAMING_MIN_MLX_AUDIO = (0, 5, 9)
 
 
 # PEP 440 public version (normalised to lower case, optional epoch), plus an
@@ -98,3 +101,12 @@ def cohere_floor_met() -> bool:
     """
     version = installed_version()
     return version is None or meets_floor(version, COHERE_MIN_MLX_AUDIO)
+
+
+def nemotron_streaming_loadable() -> bool:
+    """False only when an installed ``mlx-audio`` cannot load a
+    ``nemotron_asr_streaming`` checkpoint (older than the first release that maps
+    it). With no ``mlx-audio`` installed it is True: ``prefetch`` may run without
+    the extra, and the load then enforces the answer."""
+    version = installed_version()
+    return version is None or meets_floor(version, NEMOTRON_STREAMING_MIN_MLX_AUDIO)

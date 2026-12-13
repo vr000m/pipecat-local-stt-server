@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from _fake_mlx_loader import CONFIGS, mlx_audio_class, model_for
+from _fake_mlx_loader import CONFIGS, install_whisper_model_holder, mlx_audio_class, model_for
 
 from stt_server import backends, supervise
 from stt_server.backends import BACKENDS, PINNED_REVISIONS
@@ -37,7 +37,9 @@ def _load_checked(spec, backend):
     """``load_checked`` as ``backend``'s ``_get_model`` calls it."""
     from stt_server.backends._mlx_loader import load_checked
 
-    archs = getattr(_backend_module(backend), f"{backend.upper()}_ARCHITECTURES")
+    module = _backend_module(backend)
+    served = getattr(module, "served_architectures", None)
+    archs = served() if served else getattr(module, f"{backend.upper()}_ARCHITECTURES")
     return load_checked(spec, backend=backend, architectures=archs)
 
 
@@ -474,6 +476,7 @@ def hub_libraries(monkeypatch, fake_load):
         return mlx_audio_class(type(rec.model()), _ARCHITECTURES[kw["model_type"]])()
 
     monkeypatch.setitem(sys.modules, "mlx_whisper", types.SimpleNamespace(transcribe=transcribe))
+    install_whisper_model_holder(monkeypatch)
     monkeypatch.setitem(
         sys.modules, "parakeet_mlx", types.SimpleNamespace(from_pretrained=load_into)
     )
@@ -778,6 +781,79 @@ def test_nemotron_streaming_format_loads_as_nemotron_asr(tmp_path, fake_load):
     sys.modules["mlx_audio.stt"].load = lambda path, **kw: model_for(kw["model_type"])  # type: ignore[attr-defined]
     (serve_spec,) = _backend_module("nemotron").prefetch_specs(str(snap))
     _load_checked(serve_spec, "nemotron")
+
+
+def test_nemotron_streaming_format_is_unmet_on_an_mlx_audio_that_cannot_load_it(
+    tmp_path, fake_load, monkeypatch
+):
+    """mlx-audio 0.4.4 (the extra's floor) has no mapping for the streaming
+    export, so the check must not report it cached and the load must refuse it,
+    while the pinned ``nemotron_asr`` format still serves."""
+    from stt_server.prefetch import check_spec, local_specs_for
+
+    monkeypatch.setattr("stt_server.backends.nemotron.nemotron_streaming_loadable", lambda: False)
+    streaming = tmp_path / "streaming"
+    _write(
+        streaming,
+        {
+            "config.json": '{"model_type": "nemotron_asr_streaming"}',
+            "tokenizer.json": "{}",
+            "processor_config.json": "{}",
+            "model.safetensors": "x",
+        },
+    )
+    (spec,) = local_specs_for("nemotron", str(streaming))
+    assert check_spec(spec)["cached"] is False
+    (serve_spec,) = _backend_module("nemotron").prefetch_specs(str(streaming))
+    with pytest.raises(FileNotFoundError, match="model_type") as exc:
+        _load_checked(serve_spec, "nemotron")
+    assert supervise.classify_startup_error(exc.value)[0] == "ModelInvalidError"
+    assert fake_load.loads == []
+    plain = tmp_path / "plain"
+    _write(plain, {"config.json": '{"model_type": "nemotron_asr"}', "model.safetensors": "x"})
+    (plain_spec,) = _backend_module("nemotron").prefetch_specs(str(plain))
+    _load_checked(plain_spec, "nemotron")
+
+
+@pytest.mark.parametrize(
+    ("installed", "loadable"),
+    [(None, True), ("0.4.4", False), ("0.5.8", False), ("0.5.9", True), ("0.6.10", True)],
+)
+def test_streaming_loadable_follows_the_installed_mlx_audio(installed, loadable, monkeypatch):
+    from stt_server.backends import _mlx_audio
+
+    monkeypatch.setattr(_mlx_audio, "installed_version", lambda: installed)
+    assert _mlx_audio.nemotron_streaming_loadable() is loadable
+
+
+@pytest.mark.parametrize("backend", sorted(_MLX_AUDIO_BACKENDS))
+def test_load_checked_refuses_architectures_the_spec_does_not_check(backend, tmp_path, fake_load):
+    """The cache check and the load serve one list of ``model_type`` values."""
+    from stt_server.backends._mlx_loader import load_checked
+
+    snap = tmp_path / "snap"
+    _write(snap, _hub_files(backend))
+    (spec,) = _backend_module(backend).prefetch_specs(str(snap))
+    with pytest.raises(ValueError, match="ConfigIn"):
+        load_checked(spec, backend=backend, architectures={"another_type": "another_type"})
+    assert fake_load.loads == []
+
+
+@pytest.mark.parametrize("backend", sorted(_MLX_AUDIO_BACKENDS))
+def test_a_strict_load_failure_is_a_model_invalid_error(backend, tmp_path, fake_load):
+    """``load_weights(strict=True)`` raises ``ValueError`` for a parameter the
+    checkpoint lacks: a fault of the snapshot, so ``ModelInvalidError``."""
+
+    def strict_failure(path, **kw):
+        raise ValueError("Missing 1 parameters: encoder.weight")
+
+    sys.modules["mlx_audio.stt"].load = strict_failure  # type: ignore[attr-defined]
+    snap = tmp_path / "snap"
+    _write(snap, _hub_files(backend))
+    (spec,) = _backend_module(backend).prefetch_specs(str(snap))
+    with pytest.raises(ValueError, match="Missing 1 parameters") as exc:
+        _load_checked(spec, backend)
+    assert supervise.classify_startup_error(exc.value)[0] == "ModelInvalidError"
 
 
 # --- one Hub seam -------------------------------------------------------------------

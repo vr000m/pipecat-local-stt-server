@@ -103,8 +103,8 @@ uses more memory as clip length grows, which is why it has a 60 s limit. See the
 ### Cohere
 
 Cohere Transcribe 2 (Apache-2.0) requires `mlx-audio>=0.6.10`. The backend
-decodes once per commit and keeps the utterance in memory throughout.
-mlx-audio splits audio longer than 35 s into windows. The server's
+decodes once per commit and keeps the utterance in memory throughout: the
+audio is a float32 array and is never written to a temporary file. mlx-audio splits audio longer than 35 s into windows. The server's
 [default uncommitted audio limit](protocol.md#audio-buffer-limit) is 300 s.
 
 - **Languages:** `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`,
@@ -131,16 +131,21 @@ mlx-audio splits audio longer than 35 s into windows. The server's
   nothing loads. Every file the check reads must be a regular file, or a
   symlink to one, that the server can read. A directory, a FIFO, a dangling
   symlink or an unreadable file fails the check, and is never opened. That
-  includes `processor_config.json` when it is present: the loader reads it
-  only if it exists, so it may be absent. Nemotron
+  includes `processor_config.json` and `hf_quant_config.json` when present: the
+  loader reads them only if they exist, so they may be absent, but a present one
+  must be a JSON object (`[]` loads and then fails). Nemotron
   applies the same rule to any top-level `*.safetensors`, with a `config.json`
   whose `model_type` is `nemotron_asr` or `nemotron_asr_streaming`, the two
-  formats its decode paths serve. Any other `model_type`, or none, fails the
+  formats its decode paths serve (the streaming format needs `mlx-audio` 0.5.9
+  or later; the extra's floor, 0.4.4, cannot load it, so the check refuses it
+  there). Any other `model_type`, or none, fails the
   check: mlx-audio would otherwise load whatever architecture the config names,
   including ones that run code from the model repository, under the Nemotron
   backend. It accepts top-level `*.npz` weights when there
   is no safetensors file, as mlx-audio's loader does, and their shard sets must
-  be complete too. A Nemotron checkpoint whose
+  be complete too. That loader treats the directory's own path as a glob, so a
+  Nemotron model directory whose path contains `*`, `?` or `[` fails the check
+  (`/models/run[1]` would be read as `/models/run1`); rename it. A Nemotron checkpoint whose
   `config.json` has `model_type: nemotron_asr_streaming` also needs
   `tokenizer.json` and `processor_config.json`, which mlx-audio reads for that
   format only. For both backends the server then tells mlx-audio which
@@ -333,7 +338,7 @@ level of the snapshot directory counts:
   one, that this user can read. A directory, a FIFO, a broken link or an
   unreadable file at that name fails the check, even for a file the loader
   opens only when it is present (Cohere's `processor_config.json`, the
-  `hf_quant_config.json` sidecar).
+  `hf_quant_config.json` sidecar), which must also parse to a JSON object.
 - Weights: when the loader merges several files, a set of Hugging Face shards
   (`model-00001-of-00002.safetensors` and so on) must be complete, and a
   weight index, when present, must name exactly the weight files on disk.
