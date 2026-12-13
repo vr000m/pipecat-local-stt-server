@@ -9,6 +9,7 @@ usage, see the [README](../README.md); for model configuration, see
 - [Set up a checkout](#development-setup)
 - [Find the relevant code](#source-map)
 - [Add a backend](#implementation-checklist)
+- [Update or review docs](#documentation-changes)
 - [Check your changes](#verification)
 
 ## Development setup
@@ -129,9 +130,52 @@ Mark an unusable fetched snapshot with `snapshot.mark_model_invalid()`.
 
 ## Documentation changes
 
-Keep the README focused on setup and navigation. Put detailed commands and
-contracts in the guide that owns the topic, and link to it from other pages.
-Preserve old anchors when moving a section so existing links still work.
+### Where to put an update
+
+Update the existing section that owns the topic. Keep the README focused on
+first-run setup and navigation. Summarize changes in related guides and link to
+the owning section for the complete procedure or contract.
+
+| Topic | Owning guide |
+|---|---|
+| Choose a backend, set model or language options, check model files | [Backends and models](backends.md) |
+| Install, configure, or inspect a LaunchAgent | [Operations](operations.md) |
+| Authentication, endpoint access, and transport restrictions | [Transport security](security.md) |
+| Run checks and interpret pass, fail, and skip outcomes | [Testing](testing.md) |
+| Smoke runner internals, timeouts, process identity, and cleanup | [Smoke harness reference](smoke-harness.md) |
+| Benchmark procedures and recorded latency or quality measurements | [Benchmarks](benchmarks.md) |
+| Server lifecycle, wire events, and client usage | [Architecture](architecture.md), [Protocol](protocol.md), and [Integration](integration.md), respectively |
+| Version-specific upgrade actions | [Migration](migration.md) |
+
+Keep backend selection rows short. Put shared model-cache rules under
+[Prefetching and cache checks](backends.md#prefetching-and-cache-checks), and
+describe backend-specific requirements under that backend. Keep a smoke
+command, its prerequisites, and its outcomes together in Testing. Put
+implementation details in the harness reference and dated test evidence in the
+relevant [development plan](dev_plans/). When recording benchmark results, state
+the model revision, runtime versions, hardware, inputs, and measured interval
+when known. Distinguish process RSS from allocator figures and mark the scope
+of any unverified result.
+
+### How to review an update
+
+1. Check the worktree, exact HEAD, and branch diff against its merge base.
+   Trace changed defaults, limits, commands, and errors to code or tests.
+   Check the registry and dependency metadata for models and extras, the
+   installer and justfile for agent settings, and the CLI or smoke scripts for
+   flags and exit statuses.
+2. Compare the owning section with its summaries and examples in the README,
+   neighbouring guides, changelog, and migration guide. For commands, verify
+   the environment, inputs, side effects, and what success establishes. For
+   recorded results, verify which revision ran and which cases passed or
+   skipped.
+3. When moving a section, preserve its public anchor with a forwarding link
+   and point in-repo links to the new destination. Compare the moved text with
+   the original for lost defaults, caveats, and limits. Keep completed plans as
+   dated records and append a correction only when a decision is superseded.
+4. Run the [focused documentation checks](#verification). Report each finding
+   with a file and line, the reader-visible consequence, and the source that
+   establishes the correction. State which examples or live paths you exercised.
 
 Keep `CHANGELOG.md` bullets to about 40 words: say what changed and what a user
 must do. Put mechanisms, rationale, and error cases in the relevant guide or
@@ -145,6 +189,19 @@ before opening a pull request.
 For documentation changes, the suite checks relative links, heading anchors,
 README size, and the port table against the installer. Check the rendered prose
 and examples too. Describe the change and validation in the pull request.
+
+To check links and documentation contracts while editing:
+
+```bash
+uv run --no-sync python -m pytest -q \
+  tests/test_docs_navigation.py tests/test_docs_port_caveats.py
+```
+
+For port or label edits, also check the table against the installer and justfile:
+
+```bash
+uv run --no-sync python -m pytest -q tests/test_justfile_recipes.py -k port_table
+```
 
 For a production backend, run a live decode and `prefetch --check` against the
 exact revision before changing `PINNED_REVISIONS`. See
