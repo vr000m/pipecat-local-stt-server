@@ -638,15 +638,20 @@ def test_an_unavailable_error_during_a_decode_does_not_disable_one_shot(backend_
 
 
 @pytest.mark.parametrize("language", [123, ["en"], {"x": 1}, 1.5, True])
-def test_a_non_string_language_goes_to_generate_and_leaves_one_shot_on(backend_env, language):
-    """The server stores whatever JSON the client sent as ``language``."""
+def test_a_non_string_language_raises_type_error_and_leaves_one_shot_on(backend_env, language):
+    """The server rejects a non-string ``language`` with ``INVALID_CONFIG`` first; a
+    direct ``open_stream`` caller gets stage 1's ``TypeError`` before either decode path."""
+    # Old: the value reached generate() and the decode returned "from generate".
+    # New: TypeError at stage 1, neither one-shot nor generate() runs.
     backend = backend_env.nemotron.NemotronBackend(model="fake")
     try:
-        bad = _run(_decode(backend, _pcm_seconds(1.0), language=language))
+        with pytest.raises(TypeError):
+            _run(_decode(backend, _pcm_seconds(1.0), language=language))
+        assert backend_env.model.generate_calls == 0
         good = _run(_decode(backend, _pcm_seconds(1.0), language="en"))
     finally:
         backend.abort()
-    assert (bad, good) == ("from generate", "from oneshot")
+    assert good == "from oneshot"
     assert backend._oneshot_enabled is True
     assert [c[1] for c in backend_env.oneshot_calls] == ["en"], "one-shot must not see it"
 
@@ -866,9 +871,11 @@ def test_decision_space(
 ):
     """The one-shot path is enabled iff the model applies at the wire rate and the
     fixed probe passes; it runs iff enabled, the stream is live, the language is a str
-    and the length is in band; ``generate()`` runs iff the stream is live and one-shot
-    did not produce the text; and nothing per utterance changes whether the path is
-    enabled. (Cancellation here lands after the model load, before either decode.)"""
+    and the length is in band; ``generate()`` runs iff the stream is live, the language
+    is a str and one-shot did not produce the text; a non-str language raises
+    ``TypeError`` (stage 1, after the model load); and nothing per utterance changes
+    whether the path is enabled. (Cancellation here lands after the model load, before
+    either decode.)"""
     model = backend_env.model
     model.buffered = buffered
     model.preprocessor_config = (
@@ -888,8 +895,11 @@ def test_decision_space(
 
     applies = not buffered and rate == _RATE
     enabled = applies and probe_ok
-    attempted = enabled and not cancelled and isinstance(language, str) and 0.05 <= seconds <= 60.0
-    generated = not cancelled and (not attempted or raises)
+    # Old: a non-str language went to generate() (generated unless cancelled). New: it
+    # raises TypeError at stage 1 in every cell, cancelled or not, so nothing decodes.
+    rejected = not isinstance(language, str)
+    attempted = enabled and not cancelled and not rejected and 0.05 <= seconds <= 60.0
+    generated = not cancelled and not rejected and (not attempted or raises)
 
     backend = backend_env.nemotron.NemotronBackend(model="fake")
 
@@ -905,20 +915,27 @@ def test_decision_space(
                 return loaded
 
             backend._get_model = get_model_then_cancel
-        await stream.end()
-        events = [e async for e in stream.events()]
-        backend.__dict__.pop("_get_model", None)
-        return events
+        try:
+            await stream.end()
+            return [e async for e in stream.events()]
+        finally:
+            backend.__dict__.pop("_get_model", None)
 
     try:
         with caplog.at_level("WARNING", logger="stt_server.backends.nemotron"):
-            events = _run(run())
+            if rejected:
+                with pytest.raises(TypeError):
+                    _run(run())
+            else:
+                events = _run(run())
         assert backend._oneshot_enabled is enabled
         assert backend_env.probe_calls == (["auto"] if applies else [])
         assert len(backend_env.oneshot_calls) == int(attempted)
         assert model.generate_calls == int(generated)
         assert len(wavs) == int(generated), "only generate() may write the audio to disk"
-        if cancelled:
+        if rejected:
+            assert model.generate_calls == 0 and backend_env.oneshot_calls == []
+        elif cancelled:
             assert events == []
         else:
             expected = "from oneshot" if attempted and not raises else "from generate"

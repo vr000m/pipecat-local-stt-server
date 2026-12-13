@@ -11,6 +11,34 @@
 - `session.close`
 - `session.cancel`
 
+### Session language
+
+`session.update` takes `language` under `input_audio_transcription` (or the
+legacy `audio.input.language`). It must be a string or null; any other JSON
+value fails with `invalid_config` and leaves the session unchanged. Blank,
+missing or `auto` mean detect. The `session.updated` echo returns the value the
+client sent. The backend resolves any other value against its own code set, and
+an unsupported one fails that decode with
+`conversation.item.input_audio_transcription.failed` (`backend_error`), whose
+message never quotes the client's value. See the
+[per-backend table](backends.md#language-handling-by-backend).
+
+### Backend options
+
+`session.update` may carry `session.backend_options`, an object of
+backend-specific settings. The active backend declares the keys it accepts and
+each key's JSON type; validation is strict (`"true"` is not `true`). A
+non-object, an unknown key or a wrong type fails with `invalid_config`, whose
+message lists the accepted keys, and nothing in that update is applied. A
+backend that declares no options accepts only an empty object. Each update
+replaces the previous object (send `{}` to clear it). The `session.updated`
+echo includes `backend_options` only once the session has set it, so a client
+that never sends it sees the same echo as before.
+
+| Backend | Key | Type | Default | Effect |
+|---|---|---|---|---|
+| `moonshine` | `language_fallback` | boolean | `false` | An unserved explicit `language` falls back to the default language (logged) instead of failing the decode. |
+
 ### Audio buffer limit
 
 By default, a session can buffer up to 300 s of uncommitted 16 kHz mono PCM16
@@ -42,6 +70,7 @@ Compared with the transcription snapshot used by this implementation (2026-04-20
   disabled)
 - custom events: `server.hello`, `server.status`, `session.close`,
   `session.cancel`, `session.closed`
+- custom session field: `backend_options`
 
 ## Connection rejection (pre-handshake)
 

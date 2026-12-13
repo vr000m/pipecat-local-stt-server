@@ -31,6 +31,16 @@ OpenAI compatibility notes:
 - ``input_audio_buffer.clear`` drops uncommitted audio without closing
   the session (paired with an ``input_audio_buffer.cleared`` ack);
   ``session.cancel`` remains the coarser extension that also closes.
+- ``language`` (``input_audio_transcription.language`` or the legacy
+  ``audio.input.language``) is a string or null; anything else is
+  ``INVALID_CONFIG``. Blank and ``"auto"`` mean detect; the backend resolves
+  any other value against its own code set, and an unsupported one fails that
+  decode with ``BACKEND_ERROR`` (see ``stt_server.backends._language``).
+- ``session.backend_options`` (custom, optional): an object of
+  backend-specific keys, validated against the active backend's
+  ``option_schema`` (unknown key, wrong type or non-object:
+  ``INVALID_CONFIG``, no state change). Each update replaces it; the
+  ``session.updated`` echo carries it only once the session set it.
 - Backend decode failures emit
   ``conversation.item.input_audio_transcription.failed`` with an
   ``item_id``; session-level errors use the generic ``error`` event.

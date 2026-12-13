@@ -33,6 +33,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MLX Whisper's check follows its loader: `weights.npz` counts only when
   `weights.safetensors` does not exist. Cohere's `processor_config.json` and
   `hf_quant_config.json`, when present, must be JSON objects.
+- One `language` contract for every backend. The server trims the value and
+  treats blank, missing or `auto` as detect; a non-string `language` now fails
+  `session.update` with `INVALID_CONFIG`. Each backend that uses the language
+  matches it against its own code set with one shared ladder (exact,
+  case-insensitive, region cut or unique prefix where the backend allows it); an
+  unsupported code fails that decode with `BACKEND_ERROR`, whose message never
+  quotes the client's value. The `session.updated` echo still returns the
+  client's value. See [language handling](docs/backends.md#language-handling-by-backend).
+- `session.backend_options`: an optional object of backend-specific settings,
+  validated strictly against the keys the active backend declares. A
+  non-object, an unknown key or a wrong type fails with `INVALID_CONFIG` and
+  changes nothing; each update replaces the object, and the echo includes it
+  only once set. The first key is Moonshine's `language_fallback`. See
+  [backend options](docs/protocol.md#backend-options).
 
 ### Fixed
 
@@ -63,6 +77,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [smoke harness reference](docs/smoke-harness.md). The
   [backend guide](docs/backends.md) puts selection options and model
   trade-offs up front.
+- Moonshine fails the decode with `BACKEND_ERROR` for an explicit language it
+  does not serve, instead of logging it and falling back to the default
+  language. Send `backend_options: {"language_fallback": true}` to keep the old
+  behaviour. `auto`, blank and missing still select `en` when served, else the
+  first listed language.
+- Nemotron accepts a language code in any case (`EN` is `en`); before, codes
+  were case-sensitive and `EN` failed. MLX Whisper now accepts a region tag
+  (`en-US` is `en`), which failed before.
 - Sped up the stubbed `scripts/smoke_launchd.py` tests: the test wrapper
   shortens the 60 s agent-answer timeout to 5 s, so five tests take about 12 s
   each instead of 122 s. Production code is unchanged.

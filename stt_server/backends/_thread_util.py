@@ -19,7 +19,7 @@ import asyncio
 import contextlib
 import logging
 import threading
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Iterator, Mapping
 from typing import Any, TypeVar
 
 from ..backend import TranscriptEvent
@@ -245,9 +245,17 @@ class BufferedDecodeStream:
     #: empty text, no model load).
     min_audio_bytes: int = 1
 
-    def __init__(self, language: str | None, backend: DecodeGuardMixin) -> None:
+    def __init__(
+        self,
+        language: str | None,
+        backend: DecodeGuardMixin,
+        options: Mapping[str, Any] | None = None,
+    ) -> None:
         self._language = language
         self._backend = backend
+        # The session's validated ``backend_options`` (``OptionsBackend``), copied
+        # so a later ``session.update`` cannot change this decode's values.
+        self._options: dict[str, Any] = dict(options or {})
         self._buf = bytearray()
         self._ended = False
         self._cancel_event = threading.Event()

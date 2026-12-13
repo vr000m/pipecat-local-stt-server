@@ -12,9 +12,9 @@ decode, ``events()`` may yield a single large ``delta`` followed by
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 
 @dataclass
@@ -85,6 +85,60 @@ class TranscriptionBackend(Protocol):
 #   Hugging Face snapshots ``python -m stt_server prefetch`` fetches/checks so
 #   the backend can start ``model`` (``None`` = its default) offline. See
 #   ``stt_server.snapshot.SnapshotSpec``.
+# - ``option_schema`` (class attribute, :class:`OptionsBackend`): the
+#   ``backend_options`` keys the backend accepts, each mapped to its exact JSON
+#   type (``bool``, ``int``, ``float``, ``str``). The server validates the
+#   session's ``backend_options`` against it (:func:`check_backend_options`,
+#   strict: no coercion) and passes the object to ``open_stream(..., options=)``
+#   only for a backend that declares it. A backend without it accepts no keys.
+
+
+@runtime_checkable
+class OptionsBackend(Protocol):
+    """A backend that declares ``backend_options`` (contract above)."""
+
+    option_schema: Mapping[str, type]
+
+    async def open_stream(
+        self, *, language: str | None = None, options: Mapping[str, Any] | None = None
+    ) -> BackendStream: ...
+
+
+def option_schema_of(backend: object) -> Mapping[str, type]:
+    """The backend's ``option_schema``, or an empty one when it declares none."""
+    if isinstance(backend, OptionsBackend):
+        return backend.option_schema
+    return {}
+
+
+def check_backend_options(value: object, schema: Mapping[str, type], backend: str) -> dict:
+    """Validate a client ``backend_options`` value against ``schema``.
+
+    Returns a copy of the object. Raises ``TypeError`` for a non-object and
+    ``ValueError`` for an unknown key or a value whose JSON type is not exactly
+    the declared one: ``"true"`` is not ``true``, and a boolean is not an
+    integer. The server turns either into ``INVALID_CONFIG``. The non-object and
+    unknown-key messages list the accepted keys; the wrong-type message names the
+    declared key (one the backend accepts) and its type. None quotes a client
+    key or value.
+    """
+    accepted = ", ".join(f"{k} ({t.__name__})" for k, t in sorted(schema.items())) or "none"
+    if not isinstance(value, dict):
+        raise TypeError(
+            f"backend_options must be an object (the {backend} backend accepts: {accepted})"
+        )
+    for key, item in value.items():
+        expected = schema.get(key)
+        if expected is None:
+            raise ValueError(
+                f"backend_options has a key the {backend} backend does not accept "
+                f"(accepted: {accepted})"
+            )
+        if type(item) is not expected:
+            raise ValueError(
+                f"backend_options.{key} must be a {expected.__name__} for the {backend} backend"
+            )
+    return dict(value)
 
 
 @runtime_checkable
@@ -98,7 +152,7 @@ class AbortableBackend(Protocol):
 class IdleAwareBackend(Protocol):
     """A backend implementing the optional ``idle()`` hook (contract above)."""
 
-    def idle(self) -> "asyncio.Future[None]": ...
+    def idle(self) -> asyncio.Future[None]: ...
 
 
 def abort_backend(backend: object, log) -> None:

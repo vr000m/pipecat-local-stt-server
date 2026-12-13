@@ -60,8 +60,8 @@ def _backend(mod, spec: str = "medium-streaming@en"):
     return mod.MoonshineBackend(model=spec)
 
 
-async def _drive(backend, *, language="en", audio=None):
-    stream = await backend.open_stream(language=language)
+async def _drive(backend, *, language="en", audio=None, options=None):
+    stream = await backend.open_stream(language=language, options=options)
     await stream.feed(pcm(SAMPLE_RATE_HZ) if audio is None else audio)
     await stream.end()
     events = [ev async for ev in stream.events()]
@@ -506,19 +506,43 @@ def test_resolve_language_strips_region(mod, lang):
     assert not note
 
 
-@pytest.mark.parametrize("lang", ["xx", "ko", "uk", "fr", "ja", "es", 123, 1.5, b"en", ["en"]])
-def test_resolve_language_outside_served_set_falls_back_with_a_note(mod, lang):
-    code, note = mod.resolve_language(lang, ["en"])
+@pytest.mark.parametrize("lang", ["xx", "ko", "uk", "fr", "ja", "es"])
+def test_resolve_language_outside_served_set_raises(mod, lang):
+    # Old: an unserved code returned ("en", note). New: it raises UnsupportedLanguageError
+    # unless ``fallback`` (backend_options.language_fallback) is set.
+    from stt_server.backends._language import UnsupportedLanguageError
+
+    with pytest.raises(UnsupportedLanguageError):
+        mod.resolve_language(lang, ["en"])
+
+
+@pytest.mark.parametrize("lang", ["xx", "ko", "uk", "fr", "ja", "es"])
+def test_resolve_language_outside_served_set_falls_back_with_a_note_when_opted_in(mod, lang):
+    code, note = mod.resolve_language(lang, ["en"], fallback=True)
     assert code == "en"
-    assert note, "an unlisted or invalid language must return an error note"
+    assert note, "an opted-in fallback must still return an error note"
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("lang", [123, 1.5, b"en", ["en"]])
+def test_resolve_language_non_string_raises_type_error(mod, lang, fallback):
+    # Old: a non-string returned ("en", note). New: stage 1 raises TypeError, and
+    # ``fallback`` never covers it (the server rejects it with INVALID_CONFIG first).
+    with pytest.raises(TypeError):
+        mod.resolve_language(lang, ["en"], fallback=fallback)
 
 
 def test_resolve_language_fallback_is_first_listed_when_en_not_served(mod):
-    code, note = mod.resolve_language("xx", ["es", "de"])
+    # Old: fallback without opting in. New: the same fallback, but only with fallback=True.
+    from stt_server.backends._language import UnsupportedLanguageError
+
+    code, note = mod.resolve_language("xx", ["es", "de"], fallback=True)
     assert code == "es" and note
     # an explicit ``en`` that is not served is an error note and falls back too
-    code, note = mod.resolve_language("en", ["de", "es"])
+    code, note = mod.resolve_language("en", ["de", "es"], fallback=True)
     assert code == "de" and note
+    with pytest.raises(UnsupportedLanguageError):
+        mod.resolve_language("en", ["de", "es"])
 
 
 @pytest.mark.parametrize("lang", [None, "", "  ", "auto", "AUTO", " auto "])
@@ -531,7 +555,8 @@ def test_resolve_language_default_maps_to_the_fallback_without_a_note(mod, lang)
 
 
 def test_resolve_language_prefers_en_over_first_listed(mod):
-    code, note = mod.resolve_language("xx", ["es", "en"])
+    # Old: no opt-in needed. New: the fallback needs fallback=True; it still prefers en.
+    code, note = mod.resolve_language("xx", ["es", "en"], fallback=True)
     assert code == "en" and note
 
 
@@ -541,7 +566,12 @@ def test_resolve_language_served_language_has_no_note(mod):
 
 
 def test_resolve_language_is_pure(mod, fake):
-    mod.resolve_language("xx", ["en"])
+    # Old: "xx" returned a fallback. New: it raises without fallback; neither path touches the library.
+    from stt_server.backends._language import UnsupportedLanguageError
+
+    with pytest.raises(UnsupportedLanguageError):
+        mod.resolve_language("xx", ["en"])
+    mod.resolve_language("xx", ["en"], fallback=True)
     assert fake.downloads == [] and fake.loads == []
 
 
@@ -1085,25 +1115,48 @@ async def test_omitted_arch_uses_each_languages_catalog_default(mod, fake):
     ]
 
 
-@pytest.mark.parametrize("language", ["xx", "ko", "uk", "fr", "ja", 123])
-async def test_unlisted_language_logs_error_falls_back_and_never_downloads(
+@pytest.mark.parametrize("language", ["xx", "ko", "uk", "fr", "ja"])
+async def test_unlisted_language_fails_the_decode_and_never_downloads(mod, fake, language):
+    # Old: logged, fell back to en and completed. New: the decode raises
+    # UnsupportedLanguageError (BACKEND_ERROR on the wire) and nothing is downloaded.
+    from stt_server.backends._language import UnsupportedLanguageError
+
+    backend = _backend(mod, "small-streaming@en,es")
+    await backend.start()
+    with pytest.raises(UnsupportedLanguageError):
+        await _drive(backend, language=language)
+    assert fake.downloads == []
+
+
+@pytest.mark.parametrize("language", ["xx", "ko", "uk", "fr", "ja"])
+async def test_unlisted_language_with_language_fallback_logs_error_falls_back_and_never_downloads(
     mod, fake, caplog, language
 ):
     backend = _backend(mod, "small-streaming@en,es")
     await backend.start()
     with caplog.at_level(logging.ERROR):
-        _s, events = await _drive(backend, language=language)
+        _s, events = await _drive(backend, language=language, options={"language_fallback": True})
     assert any(r.levelno == logging.ERROR for r in caplog.records), "logger.error at the call site"
     assert events[-1].kind == "completed", "the decode proceeds; nothing is raised"
     assert fake.downloads == [("en", "small-streaming")]
-    assert [lang for lang, _a in fake.downloads] == ["en"]
+
+
+async def test_language_fallback_false_is_the_default_and_fails(mod, fake):
+    from stt_server.backends._language import UnsupportedLanguageError
+
+    backend = _backend(mod, "small-streaming@en,es")
+    await backend.start()
+    with pytest.raises(UnsupportedLanguageError):
+        await _drive(backend, language="xx", options={"language_fallback": False})
+    assert fake.downloads == []
 
 
 async def test_unlisted_language_falls_back_to_first_listed_when_en_not_served(mod, fake, caplog):
+    # Old: fell back without opting in. New: falls back only with language_fallback.
     backend = _backend(mod, "small-streaming@es,de")
     await backend.start()
     with caplog.at_level(logging.ERROR):
-        await _drive(backend, language="xx")
+        await _drive(backend, language="xx", options={"language_fallback": True})
     assert fake.downloads == [("es", "small-streaming")]
     assert any(r.levelno == logging.ERROR for r in caplog.records)
 
@@ -1193,6 +1246,82 @@ async def _wire_commit(backend) -> list[dict]:
     finally:
         await c.close()
         await srv.shutdown()
+
+
+async def _wire_commit_with(backend, session: dict) -> tuple[dict, list[dict]]:
+    """A raw ``session.update`` (its echo or error), then one append + commit."""
+    import json
+
+    from stt_server import protocol as P
+
+    srv, c = await _serve(backend)
+    try:
+        await c._ws.send(json.dumps({"type": P.EVT_SESSION_UPDATE, "session": session}))
+        ack = await _next_of_types(c, {P.EVT_SESSION_UPDATED, P.EVT_ERROR})
+        await c.send_audio(pcm(SAMPLE_RATE_HZ))
+        await c.commit()
+        seen: list[dict] = []
+        async for ev in c.events():
+            seen.append(ev)
+            if ev["type"] in (P.EVT_TRANSCRIPT_COMPLETED, P.EVT_TRANSCRIPT_FAILED):
+                break
+        return ack, seen
+    finally:
+        await c.close()
+        await srv.shutdown()
+
+
+async def test_wire_level_unserved_language_is_backend_error(mod, fake):
+    from stt_server import protocol as P
+
+    backend = _backend(mod, "small-streaming@en,es")
+    await backend.start()
+    ack, seen = await _wire_commit_with(backend, {"input_audio_transcription": {"language": "fr"}})
+    assert ack["type"] == P.EVT_SESSION_UPDATED
+    assert seen[-1]["type"] == P.EVT_TRANSCRIPT_FAILED
+    assert seen[-1]["error"]["code"] == P.ErrorCode.BACKEND_ERROR.value
+    assert fake.downloads == []
+
+
+async def test_wire_level_language_fallback_restores_the_fallback(mod, fake):
+    from stt_server import protocol as P
+
+    fake.lines = ["fallback text"]
+    backend = _backend(mod, "small-streaming@en,es")
+    await backend.start()
+    ack, seen = await _wire_commit_with(
+        backend,
+        {
+            "input_audio_transcription": {"language": "fr"},
+            "backend_options": {"language_fallback": True},
+        },
+    )
+    assert ack["session"]["backend_options"] == {"language_fallback": True}
+    assert seen[-1]["type"] == P.EVT_TRANSCRIPT_COMPLETED
+    assert seen[-1]["transcript"] == "fallback text"
+    assert fake.downloads == [("en", "small-streaming")]
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, {"language_fallback": "yes"}])
+async def test_wire_level_language_fallback_must_be_a_boolean(mod, fake, value):
+    from stt_server import protocol as P
+
+    options = value if isinstance(value, dict) else {"language_fallback": value}
+    backend = _backend(mod, "small-streaming@en,es")
+    await backend.start()
+    srv, c = await _serve(backend)
+    try:
+        import json
+
+        await c._ws.send(
+            json.dumps({"type": P.EVT_SESSION_UPDATE, "session": {"backend_options": options}})
+        )
+        err = await _next_of_types(c, {P.EVT_SESSION_UPDATED, P.EVT_ERROR})
+    finally:
+        await c.close()
+        await srv.shutdown()
+    assert err["type"] == P.EVT_ERROR
+    assert err["error"]["code"] == P.ErrorCode.INVALID_CONFIG.value
 
 
 async def test_wire_level_one_delta_equal_to_completed(mod, fake):

@@ -69,22 +69,41 @@ call in the other backends runs to completion.
 
 ### Language handling by backend
 
-A client `language` of `auto`, blank or missing is accepted by every backend.
-Other values differ, as seen with synthetic English and French clips on mlx
-0.32.5 and mlx-audio 0.6.10 (2026-12-11):
+Every backend follows one contract for `language`, in two steps.
 
-| Backend | A valid code | An invalid code (`xx`) | Notes |
-|---|---|---|---|
-| `mlx` | Forces that language | `BACKEND_ERROR` | `EN` is accepted. `en` on French audio returns an English translation. |
-| `parakeet` | Ignored | Ignored | Always detects; French audio decodes with any value. |
-| `nemotron` | Used as a prompt | `BACKEND_ERROR` | Codes are case-sensitive: `EN` fails. A code that does not match the audio (`fr` on English) returns an empty transcript, not an error. |
-| `cohere` | A hint | `BACKEND_ERROR` | `EN` is accepted, and a region tag is reduced to its language (`en-US` is `en`). A wrong hint still decoded French audio correctly on Nano. |
-| `kyutai` | Ignored | Ignored | The model handles English and French itself. |
-| `moonshine` | Selects that language's model | Falls back, logged | With `--model medium-streaming@en,es`, `es` selects the Spanish model. `auto`, blank and an unserved code select `en` if served, else the first listed language; see [Language fallback](#language-fallback). An English model turns French audio into plausible but wrong English. |
+1. **The server.** `language` must be a string or null; any other JSON value
+   fails `session.update` with `INVALID_CONFIG` and changes nothing. The value
+   is trimmed, and blank, missing or `auto` (any case) mean detect. The
+   `session.updated` echo keeps the value the client sent.
+2. **The backend.** A backend that uses the language matches the trimmed value
+   against its own code set with one ladder: an exact code or name, else the
+   unique case-insensitive match, else (if the backend cuts regions) the
+   primary subtag before the first `-` or `_`, else (if the backend allows
+   prefixes) the unique code that starts `<value>-`. No match, or more than one
+   at a step, fails that decode with `BACKEND_ERROR`; the error names the
+   backend and its codes, never the client's value, and the session stays open.
 
-Offer clients only the codes the active backend supports, and use `auto` when
-the language is unknown. The inconsistency is known; a shared language contract
-is a follow-up.
+`language` is a hint: the server does not check it against the audio, and what
+a backend does with a code that does not match the audio is backend-defined
+(last column). Observed with synthetic English and French clips on mlx 0.32.5
+and mlx-audio 0.6.10 (2026-12-11):
+
+| Backend | Code set | Region cut | Prefix match | Mismatched language |
+|---|---|---|---|---|
+| `mlx` | mlx-whisper's 100 codes, plus its language names (`english`) | Yes (`en-US` is `en`) | No | Forces that language: `en` on French audio returns an English translation. |
+| `parakeet` | Ignores `language` | | | Always detects; French audio decodes with any value. |
+| `nemotron` | The model's `prompt_dictionary` keys (121 on the pinned default) | No: `en-GB` and `en-US` are different prompts | Yes (`de` is `de-DE`; `ja` matches `ja-JA` and `ja-JP`, so it fails) | Used as a prompt: `fr` on English audio returns an empty transcript, not an error. |
+| `cohere` | The 14 codes [below](#cohere) | Yes (`zh-TW` is `zh`) | No | A hint: a wrong one still decoded French audio correctly on Nano. |
+| `kyutai` | Ignores `language` | | | The model handles English and French itself. |
+| `moonshine` | The served languages | Yes | No | Selects that language's model: an English model turns French audio into plausible but wrong English. |
+
+Case never matters: `EN` is `en` on every backend that uses the language.
+Moonshine cannot detect a language; see [Language fallback](#language-fallback).
+
+Backend-specific behaviour is set through `session.backend_options`, an object
+validated against the keys the active backend declares; see
+[the protocol](protocol.md#client-to-server-events). Only Moonshine declares one
+(`language_fallback`).
 
 ### Nemotron
 
@@ -124,7 +143,8 @@ audio is a float32 array and is never written to a temporary file. mlx-audio spl
   mlx-audio returns no detected-language label. A BCP-47 tag is reduced to its
   primary language, case-insensitively, with `-` or `_` as the separator:
   `en-US` is `en`, `pt-BR` is `pt`, and `zh-CN`, `zh-TW` and `zh-Hant` are all
-  `zh`, the model's only Chinese code. An unsupported language, with or without a
+  `zh`, the model's only Chinese code (the shared
+  [language contract](#language-handling-by-backend)). An unsupported language, with or without a
   region (`hi`, `hi-IN`), fails the decode with `BACKEND_ERROR`. Cohere recommends passing the language for clips
   under 4 s. On both models, `auto` decoded the 2.2 s English test clip correctly.
 - **Snapshot check.** Cohere requires `config.json` with
@@ -205,12 +225,16 @@ your use is your call.
 
 #### Language fallback
 
-Moonshine has no language identification, so a client `auto`, blank
-or missing `language` silently means `en` if served, else the first listed
-language. This departs from the uniform "auto means detect" contract of the
-other backends. A region suffix is stripped (`en-US` is `en`). An unserved
-language is logged as an error and falls back the same way; it never fails the
-request. `ja` and `zh` models are downloadable and servable with
+Moonshine has no language identification, so a client `auto`, blank or missing
+`language` means `en` if served, else the first listed language. This is the one
+exception to "auto means detect". Any other value is matched against the served
+languages (`EN` and `en-US` are `en`). An explicit language outside the served
+set fails the decode with `BACKEND_ERROR`, unless the session sets
+`backend_options: {"language_fallback": true}`: then it is logged as an error
+and the same default language is used, as every unserved code did before 0.7.0.
+Nothing is downloaded for an unserved language either way.
+
+`ja` and `zh` models are downloadable and servable with
 `--model <arch>@ja`, but carry no verified-support claim, and line texts are
 joined with a space, so their output reads with spaces (known limitation).
 

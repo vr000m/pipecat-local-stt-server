@@ -17,14 +17,15 @@ Licence guard: only MIT models are served. Streaming archs are MIT for every
 language; non-streaming archs only for ``en`` (the upstream LICENSE enumerates
 the non-MIT models: legacy non-streaming non-English ones).
 
-Language contract: the server does no validation; each backend decides.
-Moonshine has no language identification, so ``None``/blank/``"auto"`` means
-the fallback language, silently: ``en`` if served, else the first listed (a
-documented departure from the uniform "auto means detect" contract). Otherwise
-the value is lowercased and its region stripped (``en-US`` -> ``en``,
-``zh_CN`` -> ``zh``). An explicit language outside the served set (or an
-invalid value) is logged with ``logger.error`` and falls back the same way; it
-never raises and nothing is downloaded for it.
+Language contract: the shared one (``backends/_language.py``). Moonshine has no
+language identification, so ``None``/blank/``"auto"`` select the default
+language: ``en`` if served, else the first listed (a documented departure from
+"auto means detect"). Otherwise the value is matched against the served set with
+a region cut (``en-US`` -> ``en``, ``zh_CN`` -> ``zh``, any case). An explicit
+language outside the served set raises ``UnsupportedLanguageError`` (the decode
+fails with ``BACKEND_ERROR``), unless the session's ``backend_options`` set
+``language_fallback: true``: then it is logged with ``logger.error`` and the
+default language is used. Nothing is ever downloaded for an unserved language.
 
 Pin policy: HF SHAs do not apply. The pin is the exact ``moonshine-voice``
 version, which fixes the model URLs; per-model directory names come from the
@@ -38,6 +39,7 @@ import functools
 import logging
 import os
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -45,12 +47,18 @@ from ..errors import ConfigError
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
 from ..snapshot import SnapshotSpec, download_phase, mark_model_invalid, tag_prefetch_repo
 from . import DEFAULT_MOONSHINE_MODEL
+from ._language import LanguageSet, UnsupportedLanguageError, match_language, normalize_language
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.moonshine")
 
 #: Preferred fallback language (used for ``None``/blank/``"auto"`` when served).
 DEFAULT_MOONSHINE_LANGUAGE = "en"
+
+#: The ``backend_options`` Moonshine accepts (``stt_server.backend.OptionsBackend``).
+#: ``language_fallback``: an unserved explicit language falls back to the default
+#: language (logged) instead of failing the decode.
+MOONSHINE_OPTION_SCHEMA: dict[str, type] = {"language_fallback": bool}
 
 #: The ``moonshine-voice`` version pinned in ``pyproject.toml`` (the model pin).
 MOONSHINE_VOICE_VERSION = "0.1.6"
@@ -137,38 +145,39 @@ def resolve_arch(code: str, requested: str | None, catalog: dict) -> Any:
     raise ConfigError(f"moonshine: no {wanted!r} model for language {code!r} (available: {listed})")
 
 
-def resolve_language(lang: Any, served: Any) -> tuple[str, str | None]:
+def resolve_language(lang: Any, served: Any, *, fallback: bool = False) -> tuple[str, str | None]:
     """Map a client ``language`` onto a served code: ``(code, note)``.
 
-    ``None``/blank/``"auto"`` -> the fallback (``en`` if served, else the first
-    listed) with no note: it is the normal default, not an error. Otherwise
-    lowercase and strip the region (``-`` or ``_`` suffix). A code outside
-    ``served`` (or a non-string value) returns the same fallback plus an error
-    ``note`` for the caller to ``logger.error``; ``note`` is ``None`` when the
-    language is served or defaulted. Never raises.
+    ``None``/blank/``"auto"`` -> the default (``en`` if served, else the first
+    listed) with no note: Moonshine cannot detect a language. Otherwise the
+    shared matcher resolves it against ``served`` (any case, region cut). A code
+    outside ``served`` raises ``UnsupportedLanguageError``; with ``fallback``
+    (``backend_options.language_fallback``) it returns the default plus an error
+    ``note`` for the caller to ``logger.error`` instead. ``note`` is ``None`` when
+    the language is served or defaulted.
     """
     served_list = list(served)
     if DEFAULT_MOONSHINE_LANGUAGE in served_list or not served_list:
-        fallback = DEFAULT_MOONSHINE_LANGUAGE
+        default = DEFAULT_MOONSHINE_LANGUAGE
     else:
-        fallback = served_list[0]
-    if lang is None:
-        return fallback, None
-    if isinstance(lang, str):
-        text = lang.strip().lower()
-        if not text or text == "auto":
-            return fallback, None
-        code = text.replace("_", "-").split("-", 1)[0]
-    else:
-        code = ""
-    if code in served_list:
-        return code, None
-    shown = repr(lang if isinstance(lang, str) else type(lang).__name__)[:48]
+        default = served_list[0]
+    code = normalize_language(lang)
+    if code is None:
+        return default, None
+    try:
+        return (
+            match_language(code, LanguageSet("moonshine", frozenset(served_list), cut_region=True)),
+            None,
+        )
+    except UnsupportedLanguageError:
+        if not fallback:
+            raise
+    # Only logged, and never with the client's string.
     note = (
-        f"language {shown} is not served (served: {', '.join(served_list) or 'none'}); "
-        f"falling back to {fallback!r}"
+        f"the requested language is not served (served: {', '.join(served_list) or 'none'}); "
+        f"falling back to {default!r}"
     )
-    return fallback, note
+    return default, note
 
 
 def build_served(langs: tuple[str, ...], arch: str | None, catalog: dict) -> dict[str, Any]:
@@ -231,7 +240,9 @@ class _MoonshineStream(BufferedDecodeStream):
         # Language resolution and the lazy model load run in the slot, like the
         # decode: concurrent runs gave no speedup and, with two transcribers,
         # differing output.
-        return self._backend._transcriber_for(self._language)
+        return self._backend._transcriber_for(
+            self._language, fallback=self._options.get("language_fallback", False)
+        )
 
     def _decode(self, transcriber: Any, pcm: bytes) -> str:
         import numpy as np
@@ -282,6 +293,7 @@ class MoonshineBackend(DecodeGuardMixin):
     """ASR backend backed by the ``moonshine-voice`` package (one-shot stream decode)."""
 
     backend_name = "moonshine"
+    option_schema = MOONSHINE_OPTION_SCHEMA
 
     def __init__(self, *, model: str = DEFAULT_MOONSHINE_MODEL) -> None:
         # Stored verbatim: no import and no validation here (the registry and
@@ -313,15 +325,15 @@ class MoonshineBackend(DecodeGuardMixin):
                 ", ".join(f"{code}={_arch_name(a)}" for code, a in served.items()),
             )
 
-    def _transcriber_for(self, language: Any) -> Any:
+    def _transcriber_for(self, language: Any, *, fallback: bool = False) -> Any:
         """The cached transcriber for ``language`` (loaded on first use).
 
         Called from the decode thread while holding ``_thread_lock``. A language
-        outside the served set is logged and falls back; the downloader is only
-        ever called for a served (language, arch).
+        outside the served set raises, or with ``fallback`` is logged and falls
+        back; the downloader is only ever called for a served (language, arch).
         """
         self._configure()
-        code, note = resolve_language(language, self._served)
+        code, note = resolve_language(language, self._served, fallback=fallback)
         if note:
             logger.error("moonshine: %s", note)
         arch = self._served[code]
@@ -344,8 +356,10 @@ class MoonshineBackend(DecodeGuardMixin):
         # models are NOT loaded here (lazy on first decode, like nemotron).
         self._configure()
 
-    async def open_stream(self, *, language: str | None = None) -> _MoonshineStream:
-        return _MoonshineStream(language, self)
+    async def open_stream(
+        self, *, language: str | None = None, options: Mapping[str, Any] | None = None
+    ) -> _MoonshineStream:
+        return _MoonshineStream(language, self, options)
 
     def abort(self) -> None:
         """Synchronous, non-blocking cleanup for a hard exit. Moonshine keeps no

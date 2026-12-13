@@ -471,6 +471,43 @@ async def test_client_language_is_forwarded_to_generate(nemotron_mod, fake_nemot
     assert fake_nemotron.model.last_language == "es-ES"
 
 
+async def test_language_resolves_against_the_model_prompt_dictionary(nemotron_mod, fake_nemotron):
+    """With the real ``prompt_dictionary`` keys on the loaded model, a code is matched
+    (any case, unique ``<code>-`` prefix, no region cut) and the resolved key reaches
+    ``generate()``."""
+    from _nemotron_prompt_keys import NEMOTRON_PROMPT_DICTIONARY
+
+    fake_nemotron.model.prompt_dictionary = dict(NEMOTRON_PROMPT_DICTIONARY)
+    backend = nemotron_mod.NemotronBackend(model="fake-nemotron")
+    await backend.start()
+    for client, key in [("EN", "en"), ("es-ES", "es-ES"), (" th ", "th-TH"), ("auto", "auto")]:
+        await _drive(backend, language=client)
+        assert fake_nemotron.model.last_language == key
+
+
+@pytest.mark.parametrize("language", ["ja", "zh", "en_US", "xx"])
+async def test_unsupported_language_raises_before_generate(nemotron_mod, fake_nemotron, language):
+    from _nemotron_prompt_keys import NEMOTRON_PROMPT_DICTIONARY
+
+    from stt_server.backends._language import UnsupportedLanguageError
+
+    fake_nemotron.model.prompt_dictionary = dict(NEMOTRON_PROMPT_DICTIONARY)
+    backend = nemotron_mod.NemotronBackend(model="fake-nemotron")
+    await backend.start()
+    with pytest.raises(UnsupportedLanguageError):
+        await _drive(backend, language=language)
+    assert fake_nemotron.model.generate_calls == 0
+
+
+async def test_language_without_prompt_dictionary_is_trimmed_and_passed_through(
+    nemotron_mod, fake_nemotron
+):
+    backend = nemotron_mod.NemotronBackend(model="fake-nemotron")
+    await backend.start()
+    await _drive(backend, language=" xx-anything ")
+    assert fake_nemotron.model.last_language == "xx-anything"
+
+
 async def test_none_language_falls_back_to_default(nemotron_mod, fake_nemotron):
     """(b) None-default (gated on the constant): with the client sending None,
     generate() receives exactly ``DEFAULT_NEMOTRON_LANGUAGE``."""
