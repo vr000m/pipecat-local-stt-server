@@ -37,7 +37,6 @@ effect across all three is that a uniform client ``"auto"`` (or ``None``) means
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import os
@@ -46,20 +45,65 @@ import tempfile
 import threading
 import time
 import wave
-from collections.abc import AsyncGenerator
 
-from ..backend import TranscriptEvent
 from ..protocol import (
     AUDIO_CHANNELS,
     AUDIO_SAMPLE_RATE_HZ,
     AUDIO_SAMPLE_WIDTH_BYTES,
 )
-from ..snapshot import SnapshotSpec, download_phase
+from ..snapshot import (
+    ConfigIn,
+    NotPhonon,
+    RequiredIfConfig,
+    SafetensorsWeights,
+    SnapshotSpec,
+    UsableIfPresent,
+)
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
-from ._thread_util import DecodeGuardMixin
+from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
+from ._mlx_loader import load_checked
+from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.nemotron")
+
+#: The weights ``mlx_audio``'s generic loader (``utils.load_weights``) reads:
+#: every top-level ``*.safetensors``, else every top-level ``*.npz``. No
+#: exclusion: that loader reads any ``*.safetensors`` as weights. It globs the
+#: directory's path as a string, so the path must hold no glob character.
+MLX_AUDIO_WEIGHTS = SafetensorsWeights(npz_fallback=True, globbed_path=True)
+#: ``ModelConfig._from_hf`` opens these two files while building the config of
+#: the ``nemotron_asr_streaming`` (Hugging Face export) format only; the pinned
+#: default is ``nemotron_asr`` and does not ship them.
+STREAMING_FILES = RequiredIfConfig(
+    "model_type", "nemotron_asr_streaming", ("tokenizer.json", "processor_config.json")
+)
+#: The ``config.json`` ``model_type`` values this backend serves -> the
+#: mlx-audio package that implements them (``stt.load`` maps the streaming
+#: format onto ``nemotron_asr``; the extra's floor, 0.5.9, is the first release
+#: that does). Anything else would load another architecture's code under this
+#: backend, which decodes only through ``nemotron_asr``'s ``generate()`` and
+#: one-shot encoder.
+NEMOTRON_ARCHITECTURES = {"nemotron_asr": "nemotron_asr", "nemotron_asr_streaming": "nemotron_asr"}
+#: mlx-audio's ``prepare_modelopt_weights`` reads this sidecar when present, and
+#: indexes it (``.get``), so a present one must be a JSON object.
+NEMOTRON_OPTIONAL = UsableIfPresent(
+    ("hf_quant_config.json",), json_objects=("hf_quant_config.json",)
+)
+
+
+# What must be on disk before the model loads (checked by both ``prefetch`` and
+# ``_get_model``): a ``config.json`` object of a Nemotron ``model_type``, and the
+# weights. The pinned checkpoint ships one ``model.safetensors``; a ``--model``
+# override may be sharded, and then every shard is required, or hold ``*.npz``
+# weights, which mlx-audio's loader reads when no safetensors exist.
+NEMOTRON_REQUIRED = (
+    ConfigIn("model_type", tuple(NEMOTRON_ARCHITECTURES)),
+    MLX_AUDIO_WEIGHTS,
+    STREAMING_FILES,
+    NEMOTRON_OPTIONAL,
+    NotPhonon(),
+)
 
 # Default model for ``--backend nemotron``: defined once in the backend
 # registry (``backends/__init__.py``) and re-exported here.
@@ -73,111 +117,43 @@ DEFAULT_NEMOTRON_LANGUAGE = "auto"
 _BYTES_PER_SECOND = AUDIO_SAMPLE_RATE_HZ * AUDIO_SAMPLE_WIDTH_BYTES * AUDIO_CHANNELS
 
 
-class _NemotronStream:
-    def __init__(
-        self,
-        language: str | None,
-        decode_lock: asyncio.Lock,
-        thread_lock: threading.Lock,
-        backend: NemotronBackend,
-    ) -> None:
-        # ``language`` IS forwarded to the decoder (unlike Parakeet, which
-        # accepts-and-ignores it). Nemotron 3.5 ASR does per-call language
-        # selection / identification, so the client-supplied value is honoured.
-        # ``None`` means "client did not specify" -> at decode time we fall back
-        # to ``DEFAULT_NEMOTRON_LANGUAGE`` ("auto") rather than passing ``None``,
-        # keeping the model's LID default explicit at the call site.
-        self._language = language
-        self._buf = bytearray()
-        self._ended = False
-        self._cancelled = False
-        self._result: str | None = None
-        self._decode_lock = decode_lock
-        self._thread_lock = thread_lock
-        self._backend = backend
+class _NemotronStream(BufferedDecodeStream):
+    # ``language`` IS forwarded to the decoder (unlike Parakeet, which
+    # accepts-and-ignores it). Nemotron 3.5 ASR does per-call language
+    # selection / identification, so the client-supplied value is honoured.
+    # ``None`` means "client did not specify" -> at decode time we fall back to
+    # ``DEFAULT_NEMOTRON_LANGUAGE`` ("auto") rather than passing ``None``,
+    # keeping the model's LID default explicit at the call site.
+    thread_name = "nemotron-decode"
 
-    async def feed(self, chunk: bytes) -> None:
-        if self._cancelled:
-            return
-        self._buf.extend(chunk)
+    def _load(self):
+        return self._backend._get_model()
 
-    async def end(self) -> None:
-        if self._ended or self._cancelled:
-            return
-        self._ended = True
-        # Serialize decodes across all sessions: mlx-audio holds one cached
-        # model and MLX/Metal is not safe for concurrent calls against it. The
-        # asyncio lock orders decodes event-loop side; the threading lock held
-        # inside ``_decode_sync`` keeps a second decode thread blocked even
-        # when the awaiter here is cancelled. Same pattern as ``_ParakeetStream``.
-        async with self._decode_lock:
-            if self._cancelled:
-                return
-            # ``_run_guarded_decode`` marks in-flight BEFORE spawning the
-            # daemon thread so ``backend.close()`` observes it immediately; the
-            # daemon thread owns the decrement in a finally block.
-            self._result = await self._backend._run_guarded_decode(
-                self._decode_sync, thread_name="nemotron-decode"
-            )
-
-    async def cancel(self) -> None:
-        self._cancelled = True
-        self._ended = True
-
-    def _decode_sync(self) -> str:
-        # Decrement the backend-scope in-flight counter in a finally so the
-        # ``close()`` drain wait is correct across every exit path (normal
-        # return, decode raising, cancellation).
-        try:
-            # First-decode model-load failure and per-utterance decode failure
-            # both raise from inside this function; the exception is marshalled
-            # back through the Future and propagates out of ``end()`` /
-            # ``events()``. The backend never invents a ``failed`` event kind —
-            # the server's ``except`` arm synthesises the wire
-            # ``transcript.failed`` + ``BACKEND_ERROR``.
-            pcm = bytes(self._buf)
-            if not pcm:
+    def _decode(self, model, pcm: bytes) -> str:
+        lang = self._language if self._language is not None else DEFAULT_NEMOTRON_LANGUAGE
+        seconds = len(pcm) / _BYTES_PER_SECOND
+        # Timed after the load so a first-decode model load is excluded.
+        started = time.perf_counter()
+        path = "oneshot"
+        text = self._decode_oneshot(model, pcm, lang, seconds)
+        if text is None:
+            if self._is_cancelled():
+                # Nobody will read the result; a second decode would only hold
+                # the shared lock and write the audio to disk.
                 return ""
-            # Effective language: forward the client value, falling back to the
-            # named "auto" default when the client did not specify one.
-            lang = self._language if self._language is not None else DEFAULT_NEMOTRON_LANGUAGE
-            # Hold the backend-scope threading lock for the entire decode so a
-            # second decode thread started after this stream's asyncio awaiter
-            # was cancelled still blocks until this one completes.
-            # ``_get_model()`` is acquired INSIDE the lock: a first-ever ``load``
-            # does Metal work, and loading under the lock keeps it from racing
-            # another thread's decode on the Metal device.
-            with self._thread_lock:
-                model = self._backend._get_model()  # lazy load; may raise
-                if self._cancelled:
-                    # Cancelled while waiting for the lock: nobody will read the
-                    # result, so start no decode (one-shot or generate()).
-                    return ""
-                seconds = len(pcm) / _BYTES_PER_SECOND
-                # Timed after the load so a first-decode model load is excluded.
-                started = time.perf_counter()
-                path = "oneshot"
-                text = self._decode_oneshot(model, pcm, lang, seconds)
-                if text is None:
-                    if self._cancelled:
-                        # Nobody will read the result; a second decode would only
-                        # hold the shared lock and write the audio to disk.
-                        return ""
-                    path = "generate"
-                    # Restarted so a failed one-shot attempt is not charged to generate().
-                    started = time.perf_counter()
-                    text = self._decode_via_generate(model, pcm, lang)
-                # Utterance length and decode time only: no text (PII) and no
-                # client-supplied language. Shows the real length distribution.
-                logger.debug(
-                    "nemotron decode: audio_s=%.2f decode_s=%.3f path=%s",
-                    seconds,
-                    time.perf_counter() - started,
-                    path,
-                )
-            return text.strip()
-        finally:
-            self._backend._mark_inflight_end()
+            path = "generate"
+            # Restarted so a failed one-shot attempt is not charged to generate().
+            started = time.perf_counter()
+            text = self._decode_via_generate(model, pcm, lang)
+        # Utterance length and decode time only: no text (PII) and no
+        # client-supplied language. Shows the real length distribution.
+        logger.debug(
+            "nemotron decode: audio_s=%.2f decode_s=%.3f path=%s",
+            seconds,
+            time.perf_counter() - started,
+            path,
+        )
+        return text.strip()
 
     def _decode_oneshot(self, model, pcm: bytes, lang: str, seconds: float) -> str | None:
         """Whole-utterance decode in one encoder pass, or ``None`` to use ``generate()``.
@@ -208,7 +184,7 @@ class _NemotronStream:
         except Exception as exc:  # noqa: BLE001 -- includes a bad client ``language``
             # The type name only: mlx-audio's messages (and so any traceback) can
             # quote the client's ``language``.
-            if not self._cancelled:
+            if not self._is_cancelled():
                 logger.warning(
                     "nemotron: one-shot decode failed (%s); falling back to generate()",
                     type(exc).__name__,
@@ -240,17 +216,6 @@ class _NemotronStream:
             with contextlib.suppress(OSError):
                 os.unlink(wav_path)
         return getattr(result, "text", "") or ""
-
-    async def events(self) -> AsyncGenerator[TranscriptEvent, None]:
-        if self._cancelled or self._result is None:
-            return
-        text = self._result
-        # Match the empty-decode contract: ``delta`` only when the transcript
-        # text is non-empty (Nemotron on near-silence can produce empty text);
-        # ``completed`` always.
-        if text:
-            yield TranscriptEvent(kind="delta", text=text)
-        yield TranscriptEvent(kind="completed", text=text)
 
 
 class NemotronBackend(DecodeGuardMixin):
@@ -296,14 +261,13 @@ class NemotronBackend(DecodeGuardMixin):
         """
         with self._model_lock:
             if self._model is None:
-                from mlx_audio.stt import load  # type: ignore
-
-                # Fetch-and-load only (not the decode): a bare network error
-                # here is a model download failure.
-                with download_phase():
-                    # ``revision=None`` is mlx_audio's own default (the repo's
-                    # ``main``); a pinned default loads its recorded commit.
-                    self._model = load(self._model_id, revision=pinned_revision(self._model_id))
+                # The spec prefetch checks: a pinned default at its commit, any
+                # other id at ``main``. ``load_checked`` refuses an incomplete
+                # snapshot before any weights load.
+                (spec,) = prefetch_specs(self._model_id)
+                self._model = load_checked(
+                    spec, backend=self.backend_name, architectures=NEMOTRON_ARCHITECTURES
+                )
                 self._oneshot_enabled = self._probe_oneshot(self._model)
             return self._model
 
@@ -359,7 +323,7 @@ class NemotronBackend(DecodeGuardMixin):
             ) from exc
 
     async def open_stream(self, *, language: str | None = None) -> _NemotronStream:
-        return _NemotronStream(language, self._decode_lock, self._thread_lock, self)
+        return _NemotronStream(language, self)
 
     def abort(self) -> None:
         """Synchronous, non-blocking cleanup for a hard process exit (no thread
@@ -380,23 +344,6 @@ class NemotronBackend(DecodeGuardMixin):
         self.abort()
 
 
-# The file patterns ``mlx_audio``'s ``load()`` downloads (``mlx_audio.utils.
-# DEFAULT_ALLOW_PATTERNS``), so prefetch fetches exactly what a decode would.
-_MLX_AUDIO_ALLOW_PATTERNS = (
-    "*.json",
-    "*.safetensors",
-    "*.py",
-    "*.model",
-    "*.tiktoken",
-    "*.txt",
-    "*.jinja",
-    "*.jsonl",
-    "*.yaml",
-    "*.npz",
-    "*.pth",
-)
-
-
 def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
     """Snapshots ``python -m stt_server prefetch --backend nemotron`` fetches."""
     return [
@@ -404,6 +351,6 @@ def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
             model or DEFAULT_NEMOTRON_MODEL,
             revision=pinned_revision(model or DEFAULT_NEMOTRON_MODEL),
             allow_patterns=_MLX_AUDIO_ALLOW_PATTERNS,
-            required=("config.json", "*.safetensors"),
+            required=NEMOTRON_REQUIRED,
         )
     ]

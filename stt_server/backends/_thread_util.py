@@ -1,21 +1,65 @@
-"""Shared daemon-thread → asyncio.Future bridge for decode backends.
+"""Decode lifecycle shared by every model backend.
 
-Extracted from the per-backend copies (``MLXWhisperBackend`` and
-``ParakeetBackend``) so the daemon-thread invariant lives in exactly one
-place: a future fix to the bridge cannot silently drift between backends.
+- :func:`run_in_daemon_thread`: the daemon-thread -> asyncio.Future bridge.
+- :class:`DecodeGuardMixin`: the backend half (decode-lock pair, in-flight
+  counter, ``close()`` drain).
+- :class:`BufferedDecodeStream`: the stream half (buffer, one cancellation
+  flag, ``feed``/``end``/``cancel``/``events`` and the decode skeleton). A
+  backend's stream supplies only its decode body.
+- :func:`materialize_parameters`: the MLX thread-affinity rule. Every decode
+  runs on a fresh thread (``run_in_daemon_thread``), so a model must hold no
+  lazy array bound to the thread that loaded it.
+
+Each invariant lives here once, so a fix cannot drift between backends.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
-from typing import Callable, TypeVar
+from collections.abc import AsyncGenerator, Callable, Iterator
+from typing import Any, TypeVar
+
+from ..backend import TranscriptEvent
 
 _T = TypeVar("_T")
 
+# How long a queued decode thread waits on the lock between cancellation checks:
+# the bound on how long a cancelled stream's thread outlives its cancel.
+_CANCEL_POLL_S = 0.05
 
-def run_in_daemon_thread(func: Callable[[], _T], *, thread_name: str) -> "asyncio.Future[_T]":
+
+@contextlib.contextmanager
+def decode_slot(
+    lock: threading.Lock, cancelled: Callable[[], bool], *, poll_s: float = _CANCEL_POLL_S
+) -> Iterator[bool]:
+    """Hold ``lock`` for one decode, unless the stream is cancelled first.
+
+    Yields True with ``lock`` held, or False (lock not held) once ``cancelled()``
+    is true, whether before the wait, during it or on acquiring. A decode thread
+    outlives a cancelled awaiter, so cancelling releases the asyncio lock and the
+    next stream starts its own thread: a thread that waited unconditionally here
+    would queue behind the running decode and keep its stream's audio alive the
+    whole time. Callers read their audio only inside a granted slot.
+    """
+    granted = False
+    while not cancelled():
+        if lock.acquire(timeout=poll_s):
+            if cancelled():
+                lock.release()
+            else:
+                granted = True
+            break
+    try:
+        yield granted
+    finally:
+        if granted:
+            lock.release()
+
+
+def run_in_daemon_thread(func: Callable[[], _T], *, thread_name: str) -> asyncio.Future[_T]:
     """Run ``func`` on a fresh daemon thread and return an asyncio Future.
 
     Unlike ``loop.run_in_executor`` with ``ThreadPoolExecutor``, the thread is
@@ -43,19 +87,19 @@ def run_in_daemon_thread(func: Callable[[], _T], *, thread_name: str) -> "asynci
     return fut
 
 
-def _set_result_safe(fut: "asyncio.Future", value) -> None:
+def _set_result_safe(fut: asyncio.Future, value) -> None:
     if not fut.done():
         fut.set_result(value)
 
 
-def _set_exception_safe(fut: "asyncio.Future", exc: BaseException) -> None:
+def _set_exception_safe(fut: asyncio.Future, exc: BaseException) -> None:
     if not fut.done():
         fut.set_exception(exc)
 
 
 class DecodeGuardMixin:
     """Decode-lock pair, in-flight counter and ``close()`` drain, shared by the
-    decode backends (mlx_whisper, parakeet, nemotron, kyutai on MLX/Metal;
+    decode backends (mlx_whisper, parakeet, nemotron, cohere, kyutai on MLX/Metal;
     moonshine on ONNX Runtime/CPU).
 
     ``_decode_lock`` (asyncio) serialises decodes across sessions on the event
@@ -88,7 +132,7 @@ class DecodeGuardMixin:
 
     def _run_guarded_decode(
         self, func: Callable[[], _T], *, thread_name: str
-    ) -> "asyncio.Future[_T]":
+    ) -> asyncio.Future[_T]:
         """Mark a decode in flight, then run ``func`` on a daemon thread.
 
         ``func`` must call ``_mark_inflight_end()`` in a ``finally``. If the
@@ -111,7 +155,7 @@ class DecodeGuardMixin:
                 timeout=timeout_s,
             )
 
-    def idle(self) -> "asyncio.Future[None]":
+    def idle(self) -> asyncio.Future[None]:
         """A future that completes once no decode daemon thread is in flight.
 
         The optional ``idle()`` hook (``stt_server.backend.IdleAwareBackend``):
@@ -155,3 +199,117 @@ class DecodeGuardMixin:
                 label,
                 timeout_s,
             )
+
+
+def materialize_parameters(model: Any) -> None:
+    """Evaluate every parameter of a freshly loaded MLX model, on the loading thread.
+
+    MLX loaders may leave weights lazy, bound to the loading thread's stream.
+    Supervised startup loads the model in the warm-up decode and every later
+    decode runs on a new thread (``run_in_daemon_thread``), which then fails
+    with "There is no Stream(...) in current thread" on the first lazy array it
+    touches. Evaluating here leaves nothing bound to a thread. Call it right
+    after the load, before the model is published to other threads.
+    """
+    import mlx.core as mx  # type: ignore
+
+    mx.eval(model.parameters())
+
+
+class BufferedDecodeStream:
+    """The commit-oriented stream every model backend uses: buffer PCM16LE until
+    ``end()``, run one decode on a daemon thread, emit one ``delta`` (non-empty
+    text only) and one ``completed``.
+
+    Cancellation has one source of truth, ``_cancel_event``: ``cancel()`` sets
+    it and drops the buffer (the decode thread references this stream until it
+    exits, so the audio would otherwise live as long as the thread), and every
+    check (``_is_cancelled()``, ``decode_slot``, a per-frame check inside a
+    decode) reads it.
+
+    ``_decode_sync`` is the skeleton: wait for the backend's slot
+    (``decode_slot``; a stream cancelled while queued leaves without touching
+    its audio), run ``_load()`` (lazy model load), copy the audio (only inside
+    the slot), re-check cancellation, then ``_decode(loaded, pcm)``.
+    The in-flight count is released on every exit path. Load and decode
+    failures raise and are turned into ``transcript.failed`` by the server.
+
+    Subclasses set ``thread_name`` and implement ``_decode``; ``_load`` and
+    ``min_audio_bytes`` are optional hooks. A ``_decode`` with several
+    expensive stages checks ``self._is_cancelled()`` between them.
+    """
+
+    #: Names the decode daemon thread, so a hung decode shows in a stack dump.
+    thread_name: str = "decode"
+    #: Buffered bytes below which there is nothing to decode (``completed`` with
+    #: empty text, no model load).
+    min_audio_bytes: int = 1
+
+    def __init__(self, language: str | None, backend: DecodeGuardMixin) -> None:
+        self._language = language
+        self._backend = backend
+        self._buf = bytearray()
+        self._ended = False
+        self._cancel_event = threading.Event()
+        self._result: str | None = None
+
+    def _is_cancelled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    async def feed(self, chunk: bytes) -> None:
+        if self._is_cancelled():
+            return
+        self._buf.extend(chunk)
+
+    async def end(self) -> None:
+        if self._ended or self._is_cancelled():
+            return
+        self._ended = True
+        # The asyncio lock orders decodes on the loop; cancelling this awaiter
+        # releases it while the daemon thread keeps running, so the thread also
+        # holds the backend's threading lock (``decode_slot``) for the decode.
+        async with self._backend._decode_lock:
+            if self._is_cancelled():
+                return
+            self._result = await self._backend._run_guarded_decode(
+                self._decode_sync, thread_name=self.thread_name
+            )
+
+    async def cancel(self) -> None:
+        self._cancel_event.set()
+        self._ended = True
+        self._buf = bytearray()
+
+    def _decode_sync(self) -> str:
+        try:
+            with decode_slot(self._backend._thread_lock, self._is_cancelled) as granted:
+                if not granted or len(self._buf) < self.min_audio_bytes:
+                    return ""
+                loaded = self._load()
+                # ``cancel()`` empties the buffer, so a cancel during the load
+                # leaves nothing to copy; one check after the copy covers both.
+                pcm = bytes(self._buf)
+                if self._is_cancelled():
+                    return ""
+                return self._decode(loaded, pcm)
+        finally:
+            self._backend._mark_inflight_end()
+
+    def _load(self) -> Any:
+        """Load what ``_decode`` needs (runs in the slot, before the audio is
+        copied). Returns ``None`` by default."""
+        return None
+
+    def _decode(self, loaded: Any, pcm: bytes) -> str:
+        """Decode ``pcm`` (PCM16LE mono 16 kHz) to text. Runs in the slot."""
+        raise NotImplementedError
+
+    async def events(self) -> AsyncGenerator[TranscriptEvent, None]:
+        if self._is_cancelled() or self._result is None:
+            return
+        text = self._result
+        # Empty-decode contract: ``delta`` only on non-empty text, ``completed``
+        # always.
+        if text:
+            yield TranscriptEvent(kind="delta", text=text)
+        yield TranscriptEvent(kind="completed", text=text)

@@ -45,6 +45,7 @@ import pytest
 # expected value to the literal here would let a backend rename pass both the
 # script and this regression against a stale id. nemotron.py imports mlx_audio
 # only lazily, so this top-level import does not pull the optional package.
+from stt_server.backends import DEFAULT_COHERE_MODEL as COHERE_MODEL
 from stt_server.backends.nemotron import DEFAULT_NEMOTRON_MODEL as NEMOTRON_MODEL
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -467,6 +468,60 @@ def test_nemotron_backend_install_uses_nemotron_default_model(tmp_path: Path):
     )
 
 
+def test_cohere_backend_install_uses_cohere_default_model(tmp_path: Path):
+    """The installer's hardcoded cohere default must agree with DEFAULT_COHERE_MODEL."""
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    r = _run_install(tmp_path, stub_dir, env_overrides={"PIPECAT_STT_BACKEND": "cohere"})
+    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    args = _rendered(tmp_path / "home")["ProgramArguments"]
+    assert _flag(args, "--model") == COHERE_MODEL
+
+
+# The installer forwards PIPECAT_STT_COHERE_TRANSCRIPT_MODE into the plist for the
+# cohere backend only, because launchd gives the agent no other environment.
+# Invariant: plist EnvironmentVariables carries it iff backend=cohere and the value
+# is non-blank; an invalid value fails the install before any plist is written.
+# State space: backend {cohere, mlx} x value {unset, blank, verbatim, padded, invalid}.
+_MODE_VAR = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
+
+
+@pytest.mark.parametrize(
+    ("backend", "value", "expected"),
+    [
+        ("cohere", None, None),
+        ("cohere", "", None),
+        ("cohere", "verbatim", "verbatim"),
+        ("cohere", " Clean ", "clean"),
+        ("mlx", "verbatim", None),
+        ("mlx", "verbose", None),
+    ],
+)
+def test_installer_forwards_cohere_transcript_mode(
+    tmp_path: Path, backend: str, value: str | None, expected: str | None
+):
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    env = {"PIPECAT_STT_BACKEND": backend}
+    if value is not None:
+        env[_MODE_VAR] = value
+    r = _run_install(tmp_path, stub_dir, env_overrides=env)
+    assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    got = _rendered(tmp_path / "home")["EnvironmentVariables"].get(_MODE_VAR)
+    assert got == expected
+
+
+def test_installer_refuses_invalid_cohere_transcript_mode(tmp_path: Path):
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    r = _run_install(
+        tmp_path,
+        stub_dir,
+        env_overrides={"PIPECAT_STT_BACKEND": "cohere", _MODE_VAR: "verbose"},
+    )
+    assert r.returncode != 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    assert _MODE_VAR in r.stderr
+    assert not (_agents(tmp_path / "home") / f"{NEW_LABEL}.plist").exists()
+    assert not any("bootstrap" in ln for ln in _argv_lines(argv_log))
+
+
 # ---------------------------------------------------------------------------
 # (7) Socket-path validation runs BEFORE any filesystem mutation. A custom
 #     PIPECAT_STT_SOCKET the server would reject (outside $HOME, or with a
@@ -556,6 +611,7 @@ CANONICAL_PORTS = {
     "mlx": 9565,
     "parakeet": 9765,
     "nemotron": 9865,
+    "cohere": 10065,
     "kyutai": 9665,
     "moonshine": 9965,
 }
@@ -1795,16 +1851,43 @@ def test_token_path_the_renderer_would_refuse_is_refused_by_the_preflight(tmp_pa
 
 
 # ---------------------------------------------------------------------------
-# Installer <-> renderer backend contract: the installer accepts exactly the
-# renderer's _BACKEND_RE names and rejects anything else before any mkdir.
+# Registry <-> renderer <-> installer backend contract: the renderer's
+# _BACKEND_RE accepts exactly the names in ``stt_server.backends.BACKENDS``, and
+# the installer accepts exactly those and rejects anything else before any mkdir.
 # ---------------------------------------------------------------------------
 
 
 def _renderer_backends() -> set[str]:
-    src = (REPO_ROOT / "scripts" / "render_stt_plist.py").read_text()
-    m = re.search(r'_BACKEND_RE = re\.compile\(r"\^\(([^)]*)\)\$"\)', src)
-    assert m, "could not parse _BACKEND_RE"
-    return set(m.group(1).split("|"))
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "render_stt_plist_under_test", REPO_ROOT / "scripts" / "render_stt_plist.py"
+    )
+    renderer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(renderer)
+    from stt_server.backends import BACKENDS
+
+    candidates = set(BACKENDS) | {"whisper", "bogus", "MLX", "echo\n", "", "mlx|echo", ".*"}
+    accepted = {name for name in candidates if renderer._BACKEND_RE.fullmatch(name)}
+    assert accepted == set(BACKENDS), accepted ^ set(BACKENDS)
+    return accepted
+
+
+def _installer_backends() -> set[str]:
+    """The names in the installer's own allowlist ``case`` and its error message."""
+    src = (REPO_ROOT / "scripts" / "install_stt_agent.sh").read_text()
+    case = re.search(r"^\s*(echo \| mlx[^)]*)\) : ;;", src, re.MULTILINE)
+    hint = re.search(r"unknown backend '\$BACKEND' \(valid: ([^)]*)\)", src)
+    assert case and hint, "could not parse the installer's backend allowlist"
+    names = {n.strip() for n in case.group(1).split("|")}
+    assert names == set(hint.group(1).split("|")), "installer allowlist and its message differ"
+    return names
+
+
+def test_registry_renderer_and_installer_name_the_same_backends():
+    from stt_server.backends import BACKENDS
+
+    assert _renderer_backends() == _installer_backends() == set(BACKENDS)
 
 
 @pytest.mark.parametrize("backend", sorted(_renderer_backends() | {"whisper", "bogus", "MLX"}))

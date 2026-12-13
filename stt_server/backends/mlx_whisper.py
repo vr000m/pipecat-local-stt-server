@@ -14,20 +14,18 @@ ignores / mlx_whisper recasts-then-forwards / nemotron forwards-with-default).
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import threading
-from collections.abc import AsyncGenerator
 
 import numpy as np
 
 from stt_server.env import env_bool_first, env_float_first
 from stt_server.text_quality import dominant_unigram_ratio, is_degenerate
 
-from ..backend import TranscriptEvent
-from ..snapshot import SnapshotSpec, download_phase
+from ..snapshot import ConfigObject, FirstExisting, SnapshotSpec
 from . import DEFAULT_MLX_MODEL, pinned_revision
-from ._thread_util import DecodeGuardMixin
+from ._mlx_loader import resolve_checked
+from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.mlx")
 
@@ -67,193 +65,135 @@ def _normalize_language(language: str | None) -> str | None:
     return None if language.strip().lower() in ("", "auto") else language
 
 
-class _MLXStream:
-    def __init__(
-        self,
-        model: str,
-        language: str | None,
-        decode_lock: asyncio.Lock,
-        thread_lock: threading.Lock,
-        backend: MLXWhisperBackend,
-    ) -> None:
-        self._model = model
-        self._language = language
-        self._buf = bytearray()
-        self._ended = False
-        self._cancelled = False
-        self._result: str | None = None
-        self._decode_lock = decode_lock
-        self._thread_lock = thread_lock
-        self._backend = backend
+#: ``fp16`` passed to ``transcribe``; the model is loaded in the dtype it picks.
+_FP16 = True
 
-    async def feed(self, chunk: bytes) -> None:
-        if self._cancelled:
-            return
-        self._buf.extend(chunk)
 
-    async def end(self) -> None:
-        if self._ended or self._cancelled:
-            return
-        self._ended = True
-        # Serialize decodes across all sessions: MLX/Metal is not safe for
-        # concurrent calls against the same cached model. The asyncio lock
-        # orders decodes on the event-loop side, but cancelling the awaiter
-        # releases it immediately while the daemon thread keeps running —
-        # so we *also* hold a ``threading.Lock`` inside ``_decode_sync``.
-        # That way a second decode thread will block until the first truly
-        # finishes, even across cancel/reconnect/shutdown boundaries.
-        async with self._decode_lock:
-            if self._cancelled:
-                return
-            # ``_run_guarded_decode`` marks the decode in-flight BEFORE
-            # spawning the daemon thread so ``backend.close()`` can observe it
-            # immediately (and undoes the mark if the thread cannot start).
-            # The daemon thread (``_decode_sync``) owns the decrement in a
-            # finally block, so the marker survives asyncio cancellation
-            # of this awaiter — the daemon thread is what shutdown must
-            # actually drain, not this coroutine.
-            # If the caller's task is cancelled mid-decode, the await here
-            # raises CancelledError and unwinds; the daemon thread keeps
-            # running (but holds ``_thread_lock`` until it finishes) and is
-            # reaped by the OS at process exit. Shutdown is bounded
-            # regardless of MLX decode duration.
-            self._result = await self._backend._run_guarded_decode(
-                self._decode_sync, thread_name="mlx-decode"
-            )
+class _MLXStream(BufferedDecodeStream):
+    thread_name = "mlx-decode"
 
-    async def cancel(self) -> None:
-        self._cancelled = True
-        self._ended = True
+    # ``_load`` resolves the snapshot (the first decode may download it) and
+    # loads the model into ``mlx_whisper``'s cache, so a cancel during either
+    # skips the decode: the audio is copied and converted only afterwards.
+    # ``mlx_whisper``'s loader (``load_models.load_model``) evaluates the
+    # parameters, so nothing stays bound to the loading thread.
+    def _load(self) -> str:
+        return self._backend._load_model()
 
-    def _decode_sync(self) -> str:
-        # Decrement the backend-scope in-flight counter in a finally so
-        # ``backend.close()``'s drain wait is correct across every exit
-        # path (normal return, transcribe() raising, cancellation).
-        try:
-            import mlx_whisper  # type: ignore
+    def _decode(self, model_path: str, pcm: bytes) -> str:
+        import mlx_whisper  # type: ignore
 
-            audio = np.frombuffer(bytes(self._buf), dtype=np.int16).astype(np.float32) / 32768.0
-            if audio.size == 0:
-                return ""
-            # Hold the backend-scope threading lock for the entire transcribe()
-            # call so a second decode thread started after our asyncio awaiter
-            # was cancelled still blocks until this one completes. Without this,
-            # cancel-then-reopen can put two mlx-decode threads live at once.
-            with self._thread_lock:
-                # mlx_whisper.transcribe resamples internally using its own
-                # constant; audio must already be at AUDIO_SAMPLE_RATE_HZ
-                # (16 kHz), which the protocol enforces on the wire. Do not
-                # pass sample_rate — it's not a valid DecodingOptions kwarg.
-                # Resolve suppression knobs at call time so tests / operators
-                # can monkeypatch env vars without re-importing the module.
-                # Canonical PIPECAT_STT_* name wins; the legacy KODA_STT_*
-                # name is still honoured as a deprecated alias.
-                condition_on_previous_text = env_bool_first(
-                    "PIPECAT_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
-                    "KODA_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
-                    default=_BOOL_DEFAULT_CONDITION,
-                )
-                compression_ratio_threshold = env_float_first(
-                    "PIPECAT_STT_WHISPER_COMPRESSION_RATIO_THRESHOLD",
-                    "KODA_STT_WHISPER_COMPRESSION_RATIO_THRESHOLD",
-                    default=_FLOAT_DEFAULT_COMPRESSION,
-                )
-                logprob_threshold = env_float_first(
-                    "PIPECAT_STT_WHISPER_LOGPROB_THRESHOLD",
-                    "KODA_STT_WHISPER_LOGPROB_THRESHOLD",
-                    default=_FLOAT_DEFAULT_LOGPROB,
-                )
-                no_speech_threshold = env_float_first(
-                    "PIPECAT_STT_WHISPER_NO_SPEECH_THRESHOLD",
-                    "KODA_STT_WHISPER_NO_SPEECH_THRESHOLD",
-                    default=_FLOAT_DEFAULT_NO_SPEECH,
-                )
-                result = mlx_whisper.transcribe(
-                    audio,
-                    path_or_hf_repo=self._backend._model_path(),
-                    # "auto"/blank -> None so Whisper auto-detects instead of
-                    # raising on an unknown language token (see _normalize_language).
-                    language=_normalize_language(self._language),
-                    fp16=True,
-                    verbose=False,
-                    condition_on_previous_text=condition_on_previous_text,
-                    compression_ratio_threshold=compression_ratio_threshold,
-                    logprob_threshold=logprob_threshold,
-                    no_speech_threshold=no_speech_threshold,
-                )
-            # Post-decode degenerate-output filter. Whisper occasionally
-            # emits a single segment that is one token repeated dozens of
-            # times (e.g. "subscription subscription ...") even with the
-            # decode-time suppression knobs in place. We catch those at the
-            # segment level and replace the text with empty so the rest of
-            # the pipeline treats the segment as silence.
-            segments = result.get("segments") or []
-            if segments:
-                kept: list[str] = []
-                for seg in segments:
-                    seg_text = seg.get("text") or ""
-                    if seg_text and is_degenerate(seg_text):
-                        ratio, token, total = dominant_unigram_ratio(seg_text)
-                        logger.warning(
-                            "mlx_whisper.degenerate_dropped tokens=%d dominant=%r ratio=%.2f",
-                            total,
-                            token,
-                            ratio,
-                        )
-                        continue
-                    kept.append(seg_text)
-                # Build the on-wire return value AND the safety-net check
-                # text from the same ``kept`` list, side-by-side, so a future
-                # refactor of the segment loop cannot let them diverge.
-                #
-                # ``joined_kept`` is the on-wire return value — unmodified
-                # ``"".join(kept)`` so downstream readers see exactly what
-                # mlx_whisper produced (segments carry a leading space).
-                #
-                # ``check_text`` is a whitespace-normalised view used only
-                # by the post-join safety net below. Whisper sometimes splits
-                # a wall into multiple short segments (5-8 tokens each),
-                # each below MIN_TOKENS and individually passing the per-
-                # segment check; re-running ``is_degenerate`` on the joined
-                # survivors catches the reconstructed wall. Normalised
-                # separately so the safety net is robust if a future backend
-                # ships space-trimmed segments.
-                joined_kept = "".join(kept).strip()
-                check_text = " ".join(s.strip() for s in kept if s.strip()).strip()
-                if check_text and is_degenerate(check_text):
-                    ratio, token, total = dominant_unigram_ratio(check_text)
-                    logger.warning(
-                        "mlx_whisper.degenerate_dropped post-join tokens=%d dominant=%r ratio=%.2f",
-                        total,
-                        token,
-                        ratio,
-                    )
-                    return ""
-                return joined_kept
-            # Fallback: backend returned no segments (older mlx_whisper, or
-            # no-speech path). Apply the filter to the joined text directly
-            # so a wholly-degenerate decode is still suppressed.
-            joined = result.get("text") or ""
-            if joined and is_degenerate(joined):
-                ratio, token, total = dominant_unigram_ratio(joined)
+        audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        if audio.size == 0:
+            return ""
+        # mlx_whisper.transcribe resamples internally using its own constant;
+        # audio must already be at AUDIO_SAMPLE_RATE_HZ (16 kHz), which the
+        # protocol enforces on the wire. Do not pass sample_rate — it's not a
+        # valid DecodingOptions kwarg. Resolve suppression knobs at call time so
+        # tests / operators can monkeypatch env vars without re-importing the
+        # module. Canonical PIPECAT_STT_* name wins; the legacy KODA_STT_* name
+        # is still honoured as a deprecated alias.
+        condition_on_previous_text = env_bool_first(
+            "PIPECAT_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
+            "KODA_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
+            default=_BOOL_DEFAULT_CONDITION,
+        )
+        compression_ratio_threshold = env_float_first(
+            "PIPECAT_STT_WHISPER_COMPRESSION_RATIO_THRESHOLD",
+            "KODA_STT_WHISPER_COMPRESSION_RATIO_THRESHOLD",
+            default=_FLOAT_DEFAULT_COMPRESSION,
+        )
+        logprob_threshold = env_float_first(
+            "PIPECAT_STT_WHISPER_LOGPROB_THRESHOLD",
+            "KODA_STT_WHISPER_LOGPROB_THRESHOLD",
+            default=_FLOAT_DEFAULT_LOGPROB,
+        )
+        no_speech_threshold = env_float_first(
+            "PIPECAT_STT_WHISPER_NO_SPEECH_THRESHOLD",
+            "KODA_STT_WHISPER_NO_SPEECH_THRESHOLD",
+            default=_FLOAT_DEFAULT_NO_SPEECH,
+        )
+        result = mlx_whisper.transcribe(
+            audio,
+            path_or_hf_repo=model_path,
+            # "auto"/blank -> None so Whisper auto-detects instead of raising on
+            # an unknown language token (see _normalize_language).
+            language=_normalize_language(self._language),
+            fp16=_FP16,
+            verbose=False,
+            condition_on_previous_text=condition_on_previous_text,
+            compression_ratio_threshold=compression_ratio_threshold,
+            logprob_threshold=logprob_threshold,
+            no_speech_threshold=no_speech_threshold,
+        )
+        return _filter_degenerate(result)
+
+
+def _filter_degenerate(result: dict) -> str:
+    """The transcript of ``result`` with degenerate (one-token wall) output dropped."""
+    # Post-decode degenerate-output filter. Whisper occasionally
+    # emits a single segment that is one token repeated dozens of
+    # times (e.g. "subscription subscription ...") even with the
+    # decode-time suppression knobs in place. We catch those at the
+    # segment level and replace the text with empty so the rest of
+    # the pipeline treats the segment as silence.
+    segments = result.get("segments") or []
+    if segments:
+        kept: list[str] = []
+        for seg in segments:
+            seg_text = seg.get("text") or ""
+            if seg_text and is_degenerate(seg_text):
+                ratio, token, total = dominant_unigram_ratio(seg_text)
                 logger.warning(
                     "mlx_whisper.degenerate_dropped tokens=%d dominant=%r ratio=%.2f",
                     total,
                     token,
                     ratio,
                 )
-                return ""
-            return joined.strip()
-        finally:
-            self._backend._mark_inflight_end()
-
-    async def events(self) -> AsyncGenerator[TranscriptEvent, None]:
-        if self._cancelled or self._result is None:
-            return
-        text = self._result
-        if text:
-            yield TranscriptEvent(kind="delta", text=text)
-        yield TranscriptEvent(kind="completed", text=text)
+                continue
+            kept.append(seg_text)
+        # Build the on-wire return value AND the safety-net check
+        # text from the same ``kept`` list, side-by-side, so a future
+        # refactor of the segment loop cannot let them diverge.
+        #
+        # ``joined_kept`` is the on-wire return value — unmodified
+        # ``"".join(kept)`` so downstream readers see exactly what
+        # mlx_whisper produced (segments carry a leading space).
+        #
+        # ``check_text`` is a whitespace-normalised view used only
+        # by the post-join safety net below. Whisper sometimes splits
+        # a wall into multiple short segments (5-8 tokens each),
+        # each below MIN_TOKENS and individually passing the per-
+        # segment check; re-running ``is_degenerate`` on the joined
+        # survivors catches the reconstructed wall. Normalised
+        # separately so the safety net is robust if a future backend
+        # ships space-trimmed segments.
+        joined_kept = "".join(kept).strip()
+        check_text = " ".join(s.strip() for s in kept if s.strip()).strip()
+        if check_text and is_degenerate(check_text):
+            ratio, token, total = dominant_unigram_ratio(check_text)
+            logger.warning(
+                "mlx_whisper.degenerate_dropped post-join tokens=%d dominant=%r ratio=%.2f",
+                total,
+                token,
+                ratio,
+            )
+            return ""
+        return joined_kept
+    # Fallback: backend returned no segments (older mlx_whisper, or
+    # no-speech path). Apply the filter to the joined text directly
+    # so a wholly-degenerate decode is still suppressed.
+    joined = result.get("text") or ""
+    if joined and is_degenerate(joined):
+        ratio, token, total = dominant_unigram_ratio(joined)
+        logger.warning(
+            "mlx_whisper.degenerate_dropped tokens=%d dominant=%r ratio=%.2f",
+            total,
+            token,
+            ratio,
+        )
+        return ""
+    return joined.strip()
 
 
 class MLXWhisperBackend(DecodeGuardMixin):
@@ -264,6 +204,7 @@ class MLXWhisperBackend(DecodeGuardMixin):
         # Public identity for the server.hello / server.status `backend` field.
         self.model = model
         self._resolved_path: str | None = None
+        self._resolve_lock = threading.Lock()
         # Decode-lock pair + in-flight counter (see ``DecodeGuardMixin``).
         # The counter is incremented BEFORE the decode thread is spawned (in
         # the coroutine's event-loop context) and decremented by the stream in
@@ -273,19 +214,29 @@ class MLXWhisperBackend(DecodeGuardMixin):
         self._init_decode_guards()
 
     def _model_path(self) -> str:
-        """What ``mlx_whisper`` is told to load. ``mlx_whisper`` downloads a bare
-        repo id from the repo's ``main``, so a pinned default is resolved here to
-        its snapshot directory (a local path, which it opens as-is). Any other
-        model id is passed through unchanged. Called on the decode thread."""
-        revision = pinned_revision(self._model)
-        if revision is None:
-            return self._model
-        if self._resolved_path is None:
-            from huggingface_hub import snapshot_download  # type: ignore
+        """The directory ``mlx_whisper`` is told to load, resolved once with the
+        rule ``prefetch`` uses (``_mlx_loader.resolve_checked``): a local model
+        as itself, any other id as its Hub snapshot (the whole repo, as
+        ``mlx_whisper`` itself downloads; a pinned default at its pin), and
+        checked against ``prefetch_specs``' ``required``. Called on the decode
+        thread."""
+        with self._resolve_lock:
+            if self._resolved_path is None:
+                (spec,) = prefetch_specs(self._model)
+                self._resolved_path = str(resolve_checked(spec, backend=self.backend_name))
+            return self._resolved_path
 
-            with download_phase():
-                self._resolved_path = snapshot_download(self._model, revision=revision)
-        return self._resolved_path
+    def _load_model(self) -> str:
+        """Resolve the snapshot and load the model into ``mlx_whisper``'s own
+        cache (``ModelHolder``, keyed on path), which ``transcribe`` then reuses.
+        Loading here, not inside ``transcribe``, puts the load before the audio
+        copy and the cancellation check. Called on the decode thread."""
+        path = self._model_path()
+        import mlx.core as mx  # type: ignore
+        from mlx_whisper.transcribe import ModelHolder  # type: ignore
+
+        ModelHolder.get_model(path, mx.float16 if _FP16 else mx.float32)
+        return path
 
     async def start(self) -> None:
         # Eager import; fail fast if the extra isn't installed. Re-raise a
@@ -306,7 +257,7 @@ class MLXWhisperBackend(DecodeGuardMixin):
             ) from exc
 
     async def open_stream(self, *, language: str | None = None) -> _MLXStream:
-        return _MLXStream(self._model, language, self._decode_lock, self._thread_lock, self)
+        return _MLXStream(language, self)
 
     async def close(self) -> None:
         # Give any in-flight MLX decode a bounded window to finish flushing
@@ -326,13 +277,13 @@ class MLXWhisperBackend(DecodeGuardMixin):
 def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
     """Snapshots ``python -m stt_server prefetch --backend mlx`` fetches:
     ``mlx_whisper`` loads with an unfiltered ``snapshot_download``, so the whole
-    repo. Complete means the exact files its loader opens: ``config.json`` and
-    ``weights.safetensors``, else ``weights.npz`` (``load_models.load_model``);
-    a ``weights.*`` glob would also accept a file the loader never reads."""
+    repo. Complete means the exact files its loader opens: ``config.json``, which
+    it parses as an object, and ``weights.safetensors`` whenever that exists,
+    else ``weights.npz`` (``load_models.load_model``)."""
     return [
         SnapshotSpec(
             model or DEFAULT_MLX_MODEL,
             revision=pinned_revision(model or DEFAULT_MLX_MODEL),
-            required=("config.json", ("weights.safetensors", "weights.npz")),
+            required=(ConfigObject(), FirstExisting(("weights.safetensors", "weights.npz"))),
         )
     ]

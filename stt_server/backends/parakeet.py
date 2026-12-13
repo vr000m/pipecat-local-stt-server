@@ -14,7 +14,6 @@ text, ``completed`` always).
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import os
@@ -22,17 +21,16 @@ import shutil
 import tempfile
 import threading
 import wave
-from typing import AsyncGenerator
 
-from ..backend import TranscriptEvent
 from ..protocol import (
     AUDIO_CHANNELS,
     AUDIO_SAMPLE_RATE_HZ,
     AUDIO_SAMPLE_WIDTH_BYTES,
 )
-from ..snapshot import SnapshotSpec, download_phase
+from ..snapshot import ConfigObject, SnapshotSpec, download_phase
 from . import DEFAULT_PARAKEET_MODEL, pinned_revision
-from ._thread_util import DecodeGuardMixin
+from ._mlx_loader import resolve_checked
+from ._thread_util import BufferedDecodeStream, DecodeGuardMixin, materialize_parameters
 
 logger = logging.getLogger("stt_server.backends.parakeet")
 
@@ -54,126 +52,55 @@ _OVERLAP_DURATION_S = 15.0
 # The two files ``parakeet_mlx.from_pretrained`` reads; prefetch and the pinned
 # snapshot resolution fetch exactly these.
 _WEIGHT_FILES = ("config.json", "model.safetensors")
+#: ``from_pretrained`` parses ``config.json`` with ``json.load`` and builds from
+#: the mapping, so a config that is not a JSON object is incomplete.
+_REQUIRED = (ConfigObject(), "model.safetensors")
 
 
-class _ParakeetStream:
-    def __init__(
-        self,
-        language: str | None,
-        decode_lock: asyncio.Lock,
-        thread_lock: threading.Lock,
-        backend: "ParakeetBackend",
-    ) -> None:
-        # ``language`` is accepted to satisfy the structural protocol but is
-        # NOT forwarded to the decoder: Parakeet TDT models are language-pinned
-        # by the model id (e.g. the multilingual ``-v3`` checkpoint), and
-        # ``parakeet_mlx.transcribe`` exposes no per-call language kwarg. The
-        # client-supplied ``language`` is therefore accepted and ignored — the
-        # documented behaviour, recorded so the protocol match does not hide a
-        # semantic mismatch.
-        self._language = language
-        self._buf = bytearray()
-        self._ended = False
-        self._cancelled = False
-        self._result: str | None = None
-        self._decode_lock = decode_lock
-        self._thread_lock = thread_lock
-        self._backend = backend
+class _ParakeetStream(BufferedDecodeStream):
+    # ``language`` is accepted to satisfy the structural protocol but is NOT
+    # forwarded to the decoder: Parakeet TDT models are language-pinned by the
+    # model id (e.g. the multilingual ``-v3`` checkpoint), and
+    # ``parakeet_mlx.transcribe`` exposes no per-call language kwarg. The
+    # client-supplied ``language`` is therefore accepted and ignored — the
+    # documented behaviour, recorded so the protocol match does not hide a
+    # semantic mismatch.
+    thread_name = "parakeet-decode"
 
-    async def feed(self, chunk: bytes) -> None:
-        if self._cancelled:
-            return
-        self._buf.extend(chunk)
+    def _load(self):
+        return self._backend._get_model()
 
-    async def end(self) -> None:
-        if self._ended or self._cancelled:
-            return
-        self._ended = True
-        # Serialize decodes across all sessions: parakeet-mlx holds one cached
-        # model and MLX/Metal is not safe for concurrent calls against it. The
-        # asyncio lock orders decodes event-loop side; the threading lock held
-        # inside ``_decode_sync`` keeps a second decode thread blocked even
-        # when the awaiter here is cancelled. Same pattern as ``_MLXStream``.
-        async with self._decode_lock:
-            if self._cancelled:
-                return
-            # ``_run_guarded_decode`` marks in-flight BEFORE spawning the
-            # daemon thread so ``backend.close()`` observes it immediately; the
-            # daemon thread owns the decrement in a finally block.
-            self._result = await self._backend._run_guarded_decode(
-                self._decode_sync, thread_name="parakeet-decode"
-            )
-
-    async def cancel(self) -> None:
-        self._cancelled = True
-        self._ended = True
-
-    def _decode_sync(self) -> str:
-        # Decrement the backend-scope in-flight counter in a finally so the
-        # ``close()`` drain wait is correct across every exit path (normal
-        # return, decode raising, cancellation).
+    def _decode(self, model, pcm: bytes) -> str:
+        # ``parakeet_mlx``'s ``transcribe()`` takes a file *path* (it runs
+        # ``load_audio`` internally) — unlike ``mlx_whisper.transcribe`` it does
+        # NOT accept a raw audio array. Materialise the buffered PCM16LE audio as
+        # a temp WAV and hand transcribe() the path. The wire protocol pins
+        # channels / sample width / rate upstream, so the WAV header is fully
+        # determined by the protocol constants. The WAV holds raw utterance audio
+        # (PII); it is written inside the backend's private 0o700 temp dir, never
+        # the world-listable system temp dir — see ``ParakeetBackend.__init__``.
+        fd, wav_path = tempfile.mkstemp(suffix=".wav", dir=self._backend._tmpdir)
+        os.close(fd)
         try:
-            # First-decode model-load failure and per-utterance decode failure
-            # both raise from inside this function; the exception is marshalled
-            # back through the Future and propagates out of ``end()`` /
-            # ``events()``. The backend never invents a ``failed`` event kind —
-            # the server's ``except`` arm synthesises the wire
-            # ``transcript.failed`` + ``BACKEND_ERROR``.
-            pcm = bytes(self._buf)
-            if not pcm:
+            with wave.open(wav_path, "wb") as wav:
+                wav.setnchannels(AUDIO_CHANNELS)
+                wav.setsampwidth(AUDIO_SAMPLE_WIDTH_BYTES)
+                wav.setframerate(AUDIO_SAMPLE_RATE_HZ)
+                wav.writeframes(pcm)
+            if self._is_cancelled():
                 return ""
-            # ``parakeet_mlx``'s ``transcribe()`` takes a file *path* (it runs
-            # ``load_audio`` internally) — unlike ``mlx_whisper.transcribe`` it
-            # does NOT accept a raw audio array. Materialise the buffered
-            # PCM16LE audio as a temp WAV and hand transcribe() the path. The
-            # wire protocol pins channels / sample width / rate upstream, so
-            # the WAV header is fully determined by the protocol constants.
-            # The WAV holds raw utterance audio (PII); it is written inside the
-            # backend's private 0o700 temp dir, never the world-listable system
-            # temp dir — see ``ParakeetBackend.__init__``.
-            fd, wav_path = tempfile.mkstemp(suffix=".wav", dir=self._backend._tmpdir)
-            os.close(fd)
-            try:
-                with wave.open(wav_path, "wb") as wav:
-                    wav.setnchannels(AUDIO_CHANNELS)
-                    wav.setsampwidth(AUDIO_SAMPLE_WIDTH_BYTES)
-                    wav.setframerate(AUDIO_SAMPLE_RATE_HZ)
-                    wav.writeframes(pcm)
-                # Hold the backend-scope threading lock for the entire decode
-                # so a second decode thread started after this stream's
-                # asyncio awaiter was cancelled still blocks until this one
-                # completes. ``_get_model()`` is acquired INSIDE the lock: a
-                # first-ever ``from_pretrained`` does Metal work, and loading
-                # under the lock keeps it from racing another thread's
-                # ``transcribe()`` on the Metal device.
-                with self._thread_lock:
-                    model = self._backend._get_model()  # lazy load; may raise
-                    # ``chunk_duration`` hands parakeet-mlx its
-                    # chunk-and-concatenate path (cross-chunk token merge) so a
-                    # 24-300 s utterance is chunked, never truncated.
-                    result = model.transcribe(
-                        wav_path,
-                        chunk_duration=_CHUNK_DURATION_S,
-                        overlap_duration=_OVERLAP_DURATION_S,
-                    )
-            finally:
-                with contextlib.suppress(OSError):
-                    os.unlink(wav_path)
-            text = getattr(result, "text", "") or ""
-            return text.strip()
+            # ``chunk_duration`` hands parakeet-mlx its chunk-and-concatenate
+            # path (cross-chunk token merge) so a 24-300 s utterance is chunked,
+            # never truncated.
+            result = model.transcribe(
+                wav_path,
+                chunk_duration=_CHUNK_DURATION_S,
+                overlap_duration=_OVERLAP_DURATION_S,
+            )
         finally:
-            self._backend._mark_inflight_end()
-
-    async def events(self) -> AsyncGenerator[TranscriptEvent, None]:
-        if self._cancelled or self._result is None:
-            return
-        text = self._result
-        # Match the MLX empty-decode contract: ``delta`` only when the
-        # transcript text is non-empty (Parakeet on near-silence frequently
-        # produces empty text); ``completed`` always.
-        if text:
-            yield TranscriptEvent(kind="delta", text=text)
-        yield TranscriptEvent(kind="completed", text=text)
+            with contextlib.suppress(OSError):
+                os.unlink(wav_path)
+        return (getattr(result, "text", "") or "").strip()
 
 
 class ParakeetBackend(DecodeGuardMixin):
@@ -217,23 +144,27 @@ class ParakeetBackend(DecodeGuardMixin):
             if self._model is None:
                 from parakeet_mlx import from_pretrained  # type: ignore
 
-                # Fetch-and-load only (not the decode): a bare network error
-                # here is a model download failure.
+                path = self._model_path()
+                # Load only (not the decode): given a directory it fetches
+                # nothing, but a bare network error here is still a model
+                # download failure, not a backend one.
                 with download_phase():
-                    self._model = from_pretrained(self._model_path())
+                    model = from_pretrained(path)
+                # ``from_pretrained`` leaves some arrays lazy, bound to this
+                # thread (see ``materialize_parameters``).
+                materialize_parameters(model)
+                self._model = model
             return self._model
 
     def _model_path(self) -> str:
-        """What ``from_pretrained`` loads. It has no revision argument and
-        fetches a bare repo id from ``main``, so a pinned default is resolved to
-        its snapshot directory (``from_pretrained`` reads a local directory when
-        the id is not a Hub repo). Any other model id passes through unchanged."""
-        revision = pinned_revision(self._model_id)
-        if revision is None:
-            return self._model_id
-        from huggingface_hub import snapshot_download  # type: ignore
-
-        return snapshot_download(self._model_id, revision=revision, allow_patterns=_WEIGHT_FILES)
+        """The directory ``from_pretrained`` loads, resolved with the rule
+        ``prefetch`` uses (``_mlx_loader.resolve_checked``): a local model as
+        itself, any other id as its Hub snapshot (the two files
+        ``from_pretrained`` reads; a pinned default at its pin, since
+        ``from_pretrained`` has no revision argument), checked against
+        ``prefetch_specs``' ``required``."""
+        (spec,) = prefetch_specs(self._model_id)
+        return str(resolve_checked(spec, backend=self.backend_name))
 
     async def start(self) -> None:
         # ``abort()`` (run by the server when an earlier ``start()`` failed)
@@ -258,8 +189,8 @@ class ParakeetBackend(DecodeGuardMixin):
                 f"({missing}) — run: uv sync --extra parakeet --inexact"
             ) from exc
 
-    async def open_stream(self, *, language: str | None = None) -> "_ParakeetStream":
-        return _ParakeetStream(language, self._decode_lock, self._thread_lock, self)
+    async def open_stream(self, *, language: str | None = None) -> _ParakeetStream:
+        return _ParakeetStream(language, self)
 
     def abort(self) -> None:
         """Synchronous, non-blocking cleanup for a hard process exit (no thread
@@ -288,6 +219,6 @@ def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
             repo,
             revision=pinned_revision(repo),
             allow_patterns=_WEIGHT_FILES,
-            required=_WEIGHT_FILES,
+            required=_REQUIRED,
         )
     ]

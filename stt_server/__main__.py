@@ -54,13 +54,16 @@ def _make_backend(name: str, model: str | None):
     imported only inside ``start()``/``_get_model``), so a missing extra
     surfaces fast in ``start()``, not at construction.
     """
+    # An unknown name, or a constructor refusing its configuration (Cohere's
+    # transcript mode), is the CLI's exit message: a ``ConfigError`` event under
+    # ``--supervised``, never a backend-start traceback.
     try:
         cls = import_backend(name).cls
-    except ConfigError as exc:  # unknown name: the CLI's exit message
+        if cls is None:
+            return EchoBackend()
+        return cls(model=model)
+    except ConfigError as exc:
         raise SystemExit(str(exc)) from None
-    if cls is None:
-        return EchoBackend()
-    return cls(model=model)
 
 
 # Every ``--backend`` name; shared by ``serve`` and ``prefetch``.
@@ -260,7 +263,7 @@ def _preflight_listener(args: argparse.Namespace) -> None:
 
 async def _warm(backend) -> None:
     """Decode 1 s of silence so the first real commit doesn't pay for a lazy
-    model load (``mlx``/``parakeet``/``nemotron`` load on first decode)."""
+    model load (``mlx``/``parakeet``/``nemotron``/``cohere`` load on first decode)."""
     stream = await backend.open_stream(language=None)
     await stream.feed(b"\x00\x00" * 16000)
     await stream.end()

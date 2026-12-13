@@ -3670,3 +3670,17 @@ def test_wrapper_requires_a_script_after_its_options(tmp_path):
 def test_wrapper_exits_97_when_the_override_cannot_be_applied(tmp_path, source):
     r = _run_wrapper(tmp_path, source, "--up-timeout", "5")
     assert r.returncode == 97, (r.stdout, r.stderr)
+
+
+def test_smoke_harness_doc_states_the_budgets_the_code_computes(smoke):
+    """``docs/smoke-harness.md`` quotes ``run_budget`` and ``teardown_budget``
+    (base and per-agent increment); the figures are computed here, not copied."""
+    doc = " ".join((REPO_ROOT / "docs" / "smoke-harness.md").read_text().split())
+    run0, td0 = smoke.run_budget(0), smoke.teardown_budget(0)
+    per_run = smoke.run_budget(1) - run0
+    per_td = smoke.teardown_budget(1) - td0
+    assert (
+        f"about {round(run0 / 60)} minutes with none, plus about {round(per_run)} s per agent"
+        in doc
+    )
+    assert f"about {round(td0 / 60)} minutes plus {round(per_td)} s per agent" in doc

@@ -9,6 +9,7 @@ usage, see the [README](../README.md); for model configuration, see
 - [Set up a checkout](#development-setup)
 - [Find the relevant code](#source-map)
 - [Add a backend](#implementation-checklist)
+- [Update or review docs](#documentation-changes)
 - [Check your changes](#verification)
 
 ## Development setup
@@ -59,6 +60,23 @@ Import optional dependencies inside `start()` or lazy model loading. Re-raise
 a missing extra as `ModuleNotFoundError` with the remedy
 `uv sync --extra <name> --inexact`.
 
+The stream must subclass `BufferedDecodeStream` from
+`stt_server/backends/_thread_util.py`, set a `thread_name` ending in `-decode`,
+and override only `_load` and `_decode`. Load the model in `_load`, which runs
+before the audio is copied, so a cancel during the load drops the audio.
+`tests/test_decode_guard.py` checks this for every registered backend.
+
+An MLX backend must evaluate its loaded weights on the loading thread with
+`materialize_parameters` (`load_checked` does it for mlx-audio). Add the
+backend to `_MATERIALISED_BY` in `tests/test_decode_guard.py`; the test fails
+for a registered backend with no entry.
+
+A backend that loads a Hugging Face snapshot resolves it with
+`_mlx_loader.resolve_checked(spec, backend=...)`, or `load_checked` for
+mlx-audio, passing its own `prefetch_specs(model)` entry. Add it to
+`_HUB_BACKENDS` in `tests/test_mlx_loader.py`, whose tables require serving to
+load exactly what `prefetch --check` reports.
+
 For MLX/Metal decode threads, reuse `DecodeGuardMixin` from
 `stt_server/backends/_thread_util.py`. Add synchronous, idempotent `abort()`
 when cleanup must survive a failed start or hard exit. It must remain safe
@@ -69,8 +87,22 @@ until worker threads finish. The full contracts are in `stt_server/backend.py`.
 ### Define prefetch and errors
 
 Add module-level `prefetch_specs(model) -> list[SnapshotSpec]`.
-Each `SnapshotSpec.required` value is a glob relative to the snapshot root;
-a tuple means any one of its alternatives is sufficient.
+Each `SnapshotSpec.required` entry is checked against the top level of the
+snapshot only. A plain string is one literal file name, never a glob or a path.
+Use `SafetensorsWeights` for weights a loader globs, `FirstExisting` when the
+loader opens the first of several names that exists, `UsableIfPresent` for
+files the loader opens only when they are there, and `RequiredIfConfig` for
+files only one `config.json` format reads. If the loader parses `config.json`,
+require `ConfigObject()`; if it picks the model class from the config, require
+`ConfigIn("model_type", ...)` so another architecture is refused, and pass the
+same `model_type` values to `load_checked`. A backend that loads through
+`mlx_audio.stt.load` also requires `NotPhonon()`. `SnapshotSpec` refuses a
+`RequiredIfConfig` or `NotPhonon` entry without a config entry beside it.
+
+Every path the check reads goes through `snapshot.file_state`. A regular file,
+or a symlink to one, is usable. Anything else that exists counts as present but
+unusable, so it fails the check and is never opened. Do not add a check
+that reads a snapshot file another way.
 
 For weights outside the Hugging Face Hub, as in Moonshine, set both `check`
 and `fetch` callables. Setting only one raises `ValueError`. Prefetch invokes
@@ -98,9 +130,52 @@ Mark an unusable fetched snapshot with `snapshot.mark_model_invalid()`.
 
 ## Documentation changes
 
-Keep the README focused on setup and navigation. Put detailed commands and
-contracts in the guide that owns the topic, and link to it from other pages.
-Preserve old anchors when moving a section so existing links still work.
+### Where to put an update
+
+Update the existing section that owns the topic. Keep the README focused on
+first-run setup and navigation. Summarize changes in related guides and link to
+the owning section for the complete procedure or contract.
+
+| Topic | Owning guide |
+|---|---|
+| Choose a backend, set model or language options, check model files | [Backends and models](backends.md) |
+| Install, configure, or inspect a LaunchAgent | [Operations](operations.md) |
+| Authentication, endpoint access, and transport restrictions | [Transport security](security.md) |
+| Run checks and interpret pass, fail, and skip outcomes | [Testing](testing.md) |
+| Smoke runner internals, timeouts, process identity, and cleanup | [Smoke harness reference](smoke-harness.md) |
+| Benchmark procedures and recorded latency or quality measurements | [Benchmarks](benchmarks.md) |
+| Server lifecycle, wire events, and client usage | [Architecture](architecture.md), [Protocol](protocol.md), and [Integration](integration.md), respectively |
+| Version-specific upgrade actions | [Migration](migration.md) |
+
+Keep backend selection rows short. Put shared model-cache rules under
+[Prefetching and cache checks](backends.md#prefetching-and-cache-checks), and
+describe backend-specific requirements under that backend. Keep a smoke
+command, its prerequisites, and its outcomes together in Testing. Put
+implementation details in the harness reference and dated test evidence in the
+relevant [development plan](dev_plans/). When recording benchmark results, state
+the model revision, runtime versions, hardware, inputs, and measured interval
+when known. Distinguish process RSS from allocator figures and mark the scope
+of any unverified result.
+
+### How to review an update
+
+1. Check the worktree, exact HEAD, and branch diff against its merge base.
+   Trace changed defaults, limits, commands, and errors to code or tests.
+   Check the registry and dependency metadata for models and extras, the
+   installer and justfile for agent settings, and the CLI or smoke scripts for
+   flags and exit statuses.
+2. Compare the owning section with its summaries and examples in the README,
+   neighbouring guides, changelog, and migration guide. For commands, verify
+   the environment, inputs, side effects, and what success establishes. For
+   recorded results, verify which revision ran and which cases passed or
+   skipped.
+3. When moving a section, preserve its public anchor with a forwarding link
+   and point in-repo links to the new destination. Compare the moved text with
+   the original for lost defaults, caveats, and limits. Keep completed plans as
+   dated records and append a correction only when a decision is superseded.
+4. Run the [focused documentation checks](#verification). Report each finding
+   with a file and line, the reader-visible consequence, and the source that
+   establishes the correction. State which examples or live paths you exercised.
 
 Keep `CHANGELOG.md` bullets to about 40 words: say what changed and what a user
 must do. Put mechanisms, rationale, and error cases in the relevant guide or
@@ -108,18 +183,26 @@ dev plan, and link to them. GitHub release notes repeat the changelog section.
 
 ## Verification
 
-Run formatting, linting, and the full suite before opening a pull request:
-
-```bash
-uv run --no-sync ruff format
-uv run --no-sync ruff check
-uv run --no-sync python -m pytest -q
-```
+Run [formatting, linting, and the full test suite](testing.md#automated-checks)
+before opening a pull request.
 
 For documentation changes, the suite checks relative links, heading anchors,
 README size, and the port table against the installer. Check the rendered prose
 and examples too. Describe the change and validation in the pull request.
 
+To check links and documentation contracts while editing:
+
+```bash
+uv run --no-sync python -m pytest -q \
+  tests/test_docs_navigation.py tests/test_docs_port_caveats.py
+```
+
+For port or label edits, also check the table against the installer and justfile:
+
+```bash
+uv run --no-sync python -m pytest -q tests/test_justfile_recipes.py -k port_table
+```
+
 For a production backend, run a live decode and `prefetch --check` against the
 exact revision before changing `PINNED_REVISIONS`. See
-[Testing and benchmarks](testing.md) for smoke-test commands and coverage limits.
+[Testing](testing.md) for smoke-test commands and coverage limits.

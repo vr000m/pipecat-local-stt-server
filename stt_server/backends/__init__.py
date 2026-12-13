@@ -14,6 +14,7 @@ module-level ``prefetch_specs(model) -> list[SnapshotSpec]`` (see
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from types import ModuleType
 
 from ..errors import ConfigError
@@ -28,6 +29,9 @@ DEFAULT_KYUTAI_MODEL = "kyutai/stt-1b-en_fr-mlx"
 # Moonshine's ``--model`` is a spec, not a repo id: ``[<arch>][@<lang>[,<lang>...]]``
 # (see ``backends.moonshine.parse_model_spec``).
 DEFAULT_MOONSHINE_MODEL = "medium-streaming@en"
+# Cohere Transcribe 2 (2B). ``cohere-transcribe-2.0-nano`` (450M) is the small variant.
+DEFAULT_COHERE_MODEL = "CohereLabs/cohere-transcribe-2.0"
+COHERE_NANO_MODEL = "CohereLabs/cohere-transcribe-2.0-nano"
 
 # Hub commit each pinned default loads, so a push to the repo's ``main`` cannot
 # change the weights under a released server. Keyed by the exact repo id: any
@@ -41,7 +45,36 @@ PINNED_REVISIONS: dict[str, str] = {
     DEFAULT_KYUTAI_MODEL: "2b995724eef1e964b7ccb6a762b35a665c4abe0d",
     DEFAULT_PARAKEET_MODEL: "ed2b7e8c15f9aaa0b5772e2efb986255eaef7e15",
     DEFAULT_NEMOTRON_MODEL: "e550040c0478027ed679b2b6b0d055502c103663",
+    # Both Cohere checkpoints were live-decoded (2B and Nano, auto and en) on
+    # mlx-audio 0.6.10; Nano is pinned too because it is the documented small variant.
+    DEFAULT_COHERE_MODEL: "e317dfd3fbb332e2478a9d8f6672a5a73731ce6b",
+    COHERE_NANO_MODEL: "bb5db01cc62986c11ea68c7e141ca95a262cc35b",
 }
+
+
+# Cohere ``transcript_mode`` values: "clean" drops fillers and most stutters,
+# "verbatim" keeps them. Here, not in ``backends.cohere``, so the plist renderer
+# validates ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE`` with the backend's own rule
+# without importing the backend.
+COHERE_TRANSCRIPT_MODES = ("clean", "verbatim")
+DEFAULT_COHERE_TRANSCRIPT_MODE = "clean"
+
+
+def normalize_cohere_transcript_mode(raw: str | None) -> str:
+    """``raw`` stripped and lower-cased; blank or ``None`` is the default mode.
+
+    Raises :class:`~stt_server.errors.ConfigError` for anything else, so a bad
+    value is reported as configuration, not as a backend failure.
+    """
+    if raw is not None and not isinstance(raw, str):
+        raise ConfigError(f"cohere transcript mode must be a string, not {type(raw).__name__}")
+    mode = (raw or "").strip().lower() or DEFAULT_COHERE_TRANSCRIPT_MODE
+    if mode not in COHERE_TRANSCRIPT_MODES:
+        raise ConfigError(
+            f"cohere transcript mode must be one of {', '.join(COHERE_TRANSCRIPT_MODES)}, "
+            f"not {raw!r} (PIPECAT_STT_COHERE_TRANSCRIPT_MODE)"
+        )
+    return mode
 
 
 def pinned_revision(model: str | None) -> str | None:
@@ -72,6 +105,7 @@ BACKENDS: dict[str, BackendEntry] = {
     "nemotron": BackendEntry(
         "stt_server.backends.nemotron", "NemotronBackend", DEFAULT_NEMOTRON_MODEL
     ),
+    "cohere": BackendEntry("stt_server.backends.cohere", "CohereBackend", DEFAULT_COHERE_MODEL),
     # The kyutai loader fetches by Hub repo id (``hf_hub_download``) only.
     "kyutai": BackendEntry(
         "stt_server.backends.kyutai",
@@ -88,6 +122,38 @@ BACKENDS: dict[str, BackendEntry] = {
         local_model_paths=False,
     ),
 }
+
+
+_EXPLICIT_PATH_PREFIXES = ("/", "./", "../", "~")
+
+
+def model_is_local(model: str, backend: str | None = None) -> bool:
+    """True when ``model`` names a local directory rather than a Hub repo id, for
+    ``backend`` (``None``: a backend that takes local paths). The one
+    local-or-Hub decision, for ``prefetch`` and every backend that resolves a
+    Hub snapshot (``snapshot.local_model_path`` turns a local one into a path):
+
+    - An explicit path form (``/``, ``./``, ``../``, ``~``) is always local.
+    - A pinned default is always a Hub id, even when a directory of that name
+      exists in the working directory: the pin is what the release was tested
+      against, and a stray directory must not replace it.
+    - A backend that takes no local paths (``local_model_paths=False``:
+      moonshine, kyutai) takes a name, never a bare path.
+    - Otherwise a bare name is local when it exists.
+    """
+    if model.startswith(_EXPLICIT_PATH_PREFIXES):
+        return True
+    entry = BACKENDS.get(backend) if backend is not None else None
+    if model in PINNED_REVISIONS or (entry is not None and not entry.local_model_paths):
+        return False
+    return Path(model).exists()
+
+
+def local_paths_refused(backend: str) -> ConfigError:
+    """The one refusal of a local ``--model`` path by a backend that takes none
+    (``local_model_paths=False``), raised by ``prefetch`` and by the backend
+    itself, so both report the same ``ConfigError``."""
+    return ConfigError(f"the {backend} backend does not support local model paths")
 
 
 @dataclass(frozen=True)

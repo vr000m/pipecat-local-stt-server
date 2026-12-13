@@ -1,8 +1,8 @@
 """``python -m stt_server prefetch`` (lean).
 
 Nothing touches the network or the real Hugging Face cache: the download seam
-``stt_server.prefetch._snapshot_download`` builds fake snapshot folders under
-``tmp_path``, and the progress seams (``_remote_files``, ``_repo_cache_dir``)
+``stt_server._hub.snapshot_download`` (the seam serve-time resolution shares)
+builds fake snapshot folders under ``tmp_path``, and the progress seams (``_remote_files``, ``_repo_cache_dir``)
 are stubbed.
 """
 
@@ -16,14 +16,17 @@ from pathlib import Path
 import pytest
 
 from stt_server import __main__ as M
+from stt_server import _hub
 from stt_server import prefetch as PF
 from stt_server.backends import PINNED_REVISIONS
 
 # The files each fake snapshot gets (enough to satisfy every backend's ``required``).
 _FILES = {
     # Kyutai's loader reads these names from config.json (moshi_name defaults to
-    # model.safetensors); the other backends ignore the content.
-    "config.json": b'{"mimi_name": "mimi-x@1.safetensors", "tokenizer_name": "tokenizer.model"}',
+    # model.safetensors); Nemotron requires its own model_type; mlx and parakeet
+    # need only a JSON object.
+    "config.json": b'{"model_type": "nemotron_asr", "mimi_name": "mimi-x@1.safetensors", '
+    b'"tokenizer_name": "tokenizer.model"}',
     "weights.safetensors": b"w" * 100,
     "model.safetensors": b"m" * 200,
     "mimi-x@1.safetensors": b"i" * 50,
@@ -60,7 +63,7 @@ def fake_hub(tmp_path, monkeypatch):
             cached.add(spec.repo_id)
         return str(snap)
 
-    monkeypatch.setattr(PF, "_snapshot_download", fake)
+    monkeypatch.setattr(_hub, "snapshot_download", fake)
     monkeypatch.setattr(
         PF, "_remote_files", lambda spec: [(n, len(d), f"blob-{n}") for n, d in _FILES.items()]
     )
@@ -160,7 +163,7 @@ def _quantized_kyutai_hub(tmp_path, monkeypatch):
                 (snap / name).write_bytes(data)
         return str(snap)
 
-    monkeypatch.setattr(PF, "_snapshot_download", fake)
+    monkeypatch.setattr(_hub, "snapshot_download", fake)
     monkeypatch.setattr(
         PF,
         "_remote_files",
@@ -286,11 +289,11 @@ def test_fetch_progress_counts_only_uncached_and_reaches_total(tmp_path, monkeyp
         (blobs / "blob-model.safetensors").write_bytes(b"m" * 200)
         snap = tmp_path / "hub" / "p"
         snap.mkdir(parents=True, exist_ok=True)
-        for name in ("config.json", "model.safetensors"):
-            (snap / name).write_bytes(b"x")
+        (snap / "config.json").write_bytes(b"{}")
+        (snap / "model.safetensors").write_bytes(b"x")
         return str(snap)
 
-    monkeypatch.setattr(PF, "_snapshot_download", fake)
+    monkeypatch.setattr(_hub, "snapshot_download", fake)
     code, events, _ = _run(monkeypatch, capsys, "--backend", "parakeet", "--json")
     assert code == 0
     progress = [e for e in events if e["event"] == "progress"]
@@ -321,7 +324,7 @@ def test_fetch_failure_is_error_event(monkeypatch, capsys):
     def broken(spec, *, local_files_only):
         raise _HubError("503 Service Unavailable")
 
-    monkeypatch.setattr(PF, "_snapshot_download", broken)
+    monkeypatch.setattr(_hub, "snapshot_download", broken)
     monkeypatch.setattr(PF, "_remote_files", lambda spec: [])
     monkeypatch.setattr(PF, "_repo_cache_dir", lambda repo: Path("/nonexistent"))
     code, events, _ = _run(monkeypatch, capsys, "--backend", "mlx", "--json")
@@ -337,7 +340,7 @@ def test_fetch_builtin_connection_error_is_download_error(monkeypatch, capsys):
     def reset(spec, *, local_files_only):
         raise ConnectionResetError("peer reset")
 
-    monkeypatch.setattr(PF, "_snapshot_download", reset)
+    monkeypatch.setattr(_hub, "snapshot_download", reset)
     monkeypatch.setattr(PF, "_remote_files", lambda spec: [])
     monkeypatch.setattr(PF, "_repo_cache_dir", lambda repo: Path("/nonexistent"))
     code, events, _ = _run(monkeypatch, capsys, "--backend", "mlx", "--json")
@@ -348,7 +351,7 @@ def test_missing_huggingface_hub_is_clean_error(monkeypatch, capsys):
     def no_hub(spec, *, local_files_only):
         raise ModuleNotFoundError("No module named 'huggingface_hub'", name="huggingface_hub")
 
-    monkeypatch.setattr(PF, "_snapshot_download", no_hub)
+    monkeypatch.setattr(_hub, "snapshot_download", no_hub)
     code, events, _ = _run(monkeypatch, capsys, "--backend", "kyutai", "--check", "--json")
     assert code == 1
     assert events[-1]["event"] == "error" and events[-1]["code"] == "ModuleNotFoundError"
@@ -367,7 +370,7 @@ def test_malformed_repo_id_is_config_error_in_check_and_fetch(monkeypatch, capsy
     def invalid(spec, *, local_files_only):
         raise HFValidationError("Repo id must be in the form 'repo_name'")
 
-    monkeypatch.setattr(PF, "_snapshot_download", invalid)
+    monkeypatch.setattr(_hub, "snapshot_download", invalid)
     monkeypatch.setattr(PF, "_remote_files", lambda spec: [])
     monkeypatch.setattr(PF, "_repo_cache_dir", lambda repo: Path("/nonexistent"))
     args = ["--backend", "mlx", "--model", "bad repo", "--json"] + (["--check"] if check else [])
@@ -511,7 +514,7 @@ def _fake_hub_with_config(tmp_path, monkeypatch, config: bytes | None, drop: str
             (snap / name).write_bytes(data)
         return str(snap)
 
-    monkeypatch.setattr(PF, "_snapshot_download", fake)
+    monkeypatch.setattr(_hub, "snapshot_download", fake)
     monkeypatch.setattr(PF, "_remote_files", lambda spec: [])
     monkeypatch.setattr(PF, "_repo_cache_dir", lambda repo: tmp_path / "cache")
 
@@ -586,7 +589,7 @@ def test_kyutai_glob_config_never_reads_as_cached(tmp_path, monkeypatch, capsys)
     )
     (snap / "model.safetensors").write_bytes(b"m")
     (snap / "tokenizer.model").write_bytes(b"t")
-    monkeypatch.setattr(PF, "_snapshot_download", lambda spec, *, local_files_only: str(snap))
+    monkeypatch.setattr(_hub, "snapshot_download", lambda spec, *, local_files_only: str(snap))
     code, events, _ = _run(monkeypatch, capsys, "--backend", "kyutai", "--check", "--json")
     assert code == 0 and events[-1]["cached"] is False
 
@@ -623,18 +626,22 @@ def test_kyutai_pipe_name_never_reads_as_cached(tmp_path, monkeypatch, capsys):
     )
     (snap / "mimi.safetensors").write_bytes(b"i")
     (snap / "tokenizer.model").write_bytes(b"t")
-    monkeypatch.setattr(PF, "_snapshot_download", lambda spec, *, local_files_only: str(snap))
+    monkeypatch.setattr(_hub, "snapshot_download", lambda spec, *, local_files_only: str(snap))
     code, events, _ = _run(monkeypatch, capsys, "--backend", "kyutai", "--check", "--json")
     assert code == 0 and events[-1]["cached"] is False
     code, events, _ = _run(monkeypatch, capsys, "--backend", "kyutai", "--json")
     assert code == 1 and events[-1]["code"] == "ModelInvalidError"
 
 
-def test_required_string_entry_is_one_literal_glob(tmp_path):
-    """A plain string entry is never split: alternatives are a tuple."""
+def test_required_string_entry_is_one_literal_name(tmp_path):
+    """A plain string entry is one literal name, never split; ordered
+    alternatives are a ``FirstExisting`` entry."""
+    from stt_server.snapshot import FirstExisting, SnapshotSpec, snapshot_complete
+
     (tmp_path / "config.json").write_text("{}")
-    assert PF._complete(tmp_path, ("x|config.json",)) is False
-    assert PF._complete(tmp_path, (("x", "config.json"),)) is True
+    with pytest.raises(ValueError):
+        SnapshotSpec("org/x", required=("x|config.json",))
+    assert snapshot_complete(tmp_path, (FirstExisting(("x", "config.json")),)) is True
 
 
 def _mlx_hub(tmp_path, monkeypatch, weights: str):
@@ -651,7 +658,7 @@ def _mlx_hub(tmp_path, monkeypatch, weights: str):
             raise FileNotFoundError("not cached")
         return str(snap)
 
-    monkeypatch.setattr(PF, "_snapshot_download", fake)
+    monkeypatch.setattr(_hub, "snapshot_download", fake)
     monkeypatch.setattr(
         PF, "_remote_files", lambda spec: [(n, len(d), f"blob-{n}") for n, d in files.items()]
     )
@@ -686,7 +693,10 @@ def test_mlx_weight_alternatives_through_local_fetch(tmp_path, monkeypatch, caps
         assert code == 0 and events[-1]["event"] == "complete"
     else:
         assert code == 1 and events[-1]["code"] == "ModelInvalidError"
-        assert "weights.safetensors or weights.npz" in events[-1]["message"]
+        assert (
+            "weights.safetensors (or, when it does not exist, weights.npz)"
+            in (events[-1]["message"])
+        )
 
 
 @pytest.mark.parametrize("config", [b"null", b"[]", b'"x"', b"3"])
@@ -697,7 +707,7 @@ def test_kyutai_check_non_object_config_is_not_cached(tmp_path, monkeypatch, cap
     snap = tmp_path / "snap"
     snap.mkdir()
     (snap / "config.json").write_bytes(config)
-    monkeypatch.setattr(PF, "_snapshot_download", lambda spec, *, local_files_only: str(snap))
+    monkeypatch.setattr(_hub, "snapshot_download", lambda spec, *, local_files_only: str(snap))
     code, events, _ = _run(monkeypatch, capsys, "--backend", "kyutai", "--check", "--json")
     assert code == 0 and events[-1]["event"] == "summary" and events[-1]["cached"] is False
 
@@ -984,7 +994,7 @@ def test_hf_missing_transitive_dependency_keeps_the_hub_hint(monkeypatch, capsys
     def no_filelock(spec, *, local_files_only):
         raise ModuleNotFoundError("No module named 'filelock'", name="filelock")
 
-    monkeypatch.setattr(PF, "_snapshot_download", no_filelock)
+    monkeypatch.setattr(_hub, "snapshot_download", no_filelock)
     argv = ("--backend", "kyutai", "--json") + (("--check",) if check else ())
     code, events, _ = _run(monkeypatch, capsys, *argv)
     assert code == 1 and events[-1]["code"] == "ModuleNotFoundError"
@@ -999,7 +1009,7 @@ def test_missing_huggingface_hub_hint_is_kept_for_hf_backends(monkeypatch, capsy
     def no_hub(spec, *, local_files_only):
         raise ModuleNotFoundError("No module named 'huggingface_hub'", name="huggingface_hub")
 
-    monkeypatch.setattr(PF, "_snapshot_download", no_hub)
+    monkeypatch.setattr(_hub, "snapshot_download", no_hub)
     code, events, _ = _run(monkeypatch, capsys, "--backend", "kyutai", "--check", "--json")
     assert code == 1 and "huggingface_hub" in events[-1]["message"]
 
@@ -1109,16 +1119,46 @@ def test_same_named_cwd_dir_is_a_model_name_for_a_backend_without_local_paths(
     assert seen == [("moonshine", "base")]
 
 
-def test_is_local_model_ignores_cwd_names_only_for_backends_without_local_paths(
+def test_model_is_local_ignores_cwd_names_only_for_backends_without_local_paths(
     tmp_path, monkeypatch
 ):
+    from stt_server.backends import model_is_local
+
     (tmp_path / "base").mkdir()
     monkeypatch.chdir(tmp_path)
-    assert PF.is_local_model("base") is True
-    assert PF.is_local_model("base", backend="mlx") is True
-    assert PF.is_local_model("base", backend="moonshine") is False
-    assert PF.is_local_model("base", backend="kyutai") is False
-    assert PF.is_local_model("./base", backend="moonshine") is True
+    assert model_is_local("base") is True
+    assert model_is_local("base", "mlx") is True
+    assert model_is_local("base", "moonshine") is False
+    assert model_is_local("base", "kyutai") is False
+    assert model_is_local("./base", "moonshine") is True
+
+
+def test_one_local_or_hub_rule_and_one_path_conversion():
+    """``backends.model_is_local`` is the only local-or-Hub decision and
+    ``snapshot.local_model_path`` the only local-reference-to-path conversion:
+    no other module defines either or calls ``expanduser`` on a model."""
+    import ast
+
+    from stt_server import snapshot
+
+    root = Path(snapshot.__file__).parent
+    deciders, expanders = [], []
+    for path in sorted(root.rglob("*.py")):
+        tree = ast.parse(path.read_text())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and (
+                "is_local" in node.name or "local_model" in node.name
+            ):
+                deciders.append(f"{path.relative_to(root)}:{node.name}")
+            if isinstance(node, ast.Attribute) and node.attr == "expanduser":
+                expanders.append(str(path.relative_to(root)))
+    assert sorted(deciders) == [
+        "backends/__init__.py:model_is_local",
+        "snapshot.py:local_model_path",
+    ]
+    # ``__main__`` and ``client`` expand socket paths, not model references.
+    assert sorted(expanders) == ["__main__.py", "client.py", "snapshot.py"], expanders
+    assert not hasattr(PF, "is_local_model")
 
 
 # --- the prefetch-repo tag: one named attribute, set through one helper -------------

@@ -7,13 +7,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+### Added
+
+- Cohere Transcribe 2 backend: `--backend cohere`, installed with
+  `uv sync --extra cohere --inexact` (mlx-audio 0.6.10 or later). The pinned 2B
+  model is the default; `--model CohereLabs/cohere-transcribe-2.0-nano` selects
+  Nano. Port 10065. See [Cohere](docs/backends.md#cohere).
+- MLX Whisper, Parakeet, Cohere and Nemotron check the model snapshot with the
+  `prefetch --check` rule before loading. An incomplete one, such as a missing
+  or stale weight shard, fails with `ModelInvalidError`. See
+  [Cohere](docs/backends.md#cohere) and
+  [prefetching](docs/backends.md#prefetching-and-cache-checks).
+- The snapshot check requires a `config.json` that parses to a JSON object for
+  MLX Whisper, Parakeet and Nemotron. For Cohere it must also have
+  `model_type: cohere_asr_v2`, so another architecture is never served as Cohere.
+- Nemotron accepts only `model_type` `nemotron_asr` or `nemotron_asr_streaming`.
+  Nemotron and Cohere name that architecture to mlx-audio, load strictly, and
+  refuse a checkpoint mlx-audio would load as Phonon.
+- The `nemotron` extra now requires mlx-audio 0.5.9, the first release that
+  loads the streaming checkpoint format. Run `uv sync --extra nemotron --inexact`.
+- Nemotron refuses a model directory whose path contains `*`, `?` or `[`:
+  mlx-audio reads that path as a glob and would load other files.
+- MLX Whisper's check follows its loader: `weights.npz` counts only when
+  `weights.safetensors` does not exist. Cohere's `processor_config.json` and
+  `hf_quant_config.json`, when present, must be JSON objects.
+
+### Fixed
+
+- A cancelled decode no longer holds a copy of its audio while it waits for a
+  running decode or for the first model load. All six backends now share one
+  stream implementation, so cancellation works the same everywhere.
+- A directory in the working directory named like a pinned default
+  (`CohereLabs/cohere-transcribe-2.0`, the Nemotron default) no longer replaces
+  the pinned snapshot. Use `./<dir>` to load such a directory.
+- Parakeet failed every decode under `serve --supervised` with `There is no
+  Stream(cpu, 1) in current thread`. Every MLX backend now evaluates its weights
+  on the loading thread. Non-supervised LaunchAgents were not affected.
+- `scripts/smoke_supervised.py` S9 now stops the server only after it reports
+  warm-up, and no smoke scenario can block on a server's output past its
+  deadline. A stdout line over 1 MiB fails the scenario instead of growing
+  memory. See [Testing](docs/testing.md).
+- The snapshot check no longer hangs on a FIFO and no longer treats a dangling
+  symlink as an absent file. A lone `*.npz` shard now fails the check.
+- Cohere and Nemotron failed with `IndexError` on a local checkpoint whose path
+  ends in a directory named `hub`; it now loads.
+- Kyutai `serve` rejects a local `--model` path with the same `ConfigError`
+  as `prefetch`.
+
 ### Changed
 
-- Sped up the stubbed `scripts/smoke_launchd.py` tests. The stubbed `launchctl`
-  never starts an agent, so five tests each waited out two 60 s agent-answer
-  timeouts (about 122 s apiece). The test wrapper now shortens that timeout to
-  5 s, so each takes about 12 s (measured locally). Production code is
-  unchanged.
+- Reorganized the operator docs around [testing](docs/testing.md) and
+  [benchmarks](docs/benchmarks.md), with a separate
+  [smoke harness reference](docs/smoke-harness.md). The
+  [backend guide](docs/backends.md) puts selection options and model
+  trade-offs up front.
+- Sped up the stubbed `scripts/smoke_launchd.py` tests: the test wrapper
+  shortens the 60 s agent-answer timeout to 5 s, so five tests take about 12 s
+  each instead of 122 s. Production code is unchanged.
 
 ## [0.6.1] - 2026-12-10
 
@@ -878,6 +930,7 @@ import name `stt_server`.
 - Wire protocol is unchanged: `PROTOCOL_VERSION == "0.1"`; the `server.hello`
   and `server.status` shapes are stable.
 
+[0.7.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.0
 [0.6.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.1
 [0.6.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.0
 [0.5.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.5.1

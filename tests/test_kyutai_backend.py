@@ -54,11 +54,14 @@ def test_resample_16k_to_24k_preserves_a_tone():
 def test_stream_contract(monkeypatch, text, kinds):
     backend = K.KyutaiBackend(model="fake")
     seen: list[bytes] = []
+    loaded = {"model": "fake"}
 
-    def fake_transcribe(pcm: bytes, **_kw) -> str:
+    def fake_transcribe(pcm: bytes, *, cancel=None, model=None) -> str:
+        assert model is loaded, "the stream must hand _transcribe the model its _load loaded"
         seen.append(pcm)
         return text
 
+    monkeypatch.setattr(backend, "_get_model", lambda: loaded)
     monkeypatch.setattr(backend, "_transcribe", fake_transcribe)
 
     async def run():
@@ -185,7 +188,7 @@ def test_cancel_during_decode_frees_the_decode_lock_for_the_next_stream(monkeypa
     started, release = threading.Event(), threading.Event()
     received: list = []
 
-    def blocking_transcribe(pcm, cancel=None):
+    def blocking_transcribe(pcm, cancel=None, model=None):
         received.append(cancel)
         started.set()
         if cancel is None:
@@ -195,6 +198,7 @@ def test_cancel_during_decode_frees_the_decode_lock_for_the_next_stream(monkeypa
             release.wait(0.01)
         return ""
 
+    monkeypatch.setattr(backend, "_get_model", dict)
     monkeypatch.setattr(backend, "_transcribe", blocking_transcribe)
 
     async def run():
@@ -266,3 +270,62 @@ def test_prefetch_spec_carries_the_pin():
     (spec,) = K.prefetch_specs(None)
     assert spec.revision == backends.PINNED_REVISIONS[backends.DEFAULT_KYUTAI_MODEL]
     assert K.prefetch_specs("x/y")[0].revision is None
+
+
+def test_cancel_during_the_first_model_load_never_resamples_the_audio(monkeypatch):
+    """The model loads in the stream's ``_load`` hook, before the audio is copied,
+    like every other backend: a cancel landing during the (multi-GB) first load
+    leaves nothing to copy, so neither the resampler nor the frame loop runs."""
+    backend = K.KyutaiBackend(model="fake")
+    loading, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    def slow_get_model():
+        calls.append("load")
+        loading.set()
+        release.wait(5)
+        return _fake_loaded_model([])
+
+    monkeypatch.setattr(backend, "_get_model", slow_get_model)
+    monkeypatch.setattr(K, "resample_16k_to_24k", lambda a: calls.append("resample") or a)
+
+    async def run():
+        stream = await backend.open_stream()
+        await stream.feed(b"\x01\x00" * 16_000)
+        task = asyncio.ensure_future(stream.end())
+        await asyncio.wait_for(asyncio.to_thread(loading.wait), timeout=5)
+        await stream.cancel()
+        release.set()
+        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(backend.idle(), timeout=5)
+        return [e async for e in stream.events()]
+
+    assert asyncio.run(run()) == []
+    assert calls == ["load"], calls
+
+
+@pytest.mark.parametrize("model", ["/abs/kyutai", "./rel", "../up", "~/kyutai"])
+def test_a_local_path_is_refused_as_prefetch_refuses_it(model):
+    """The kyutai loader fetches by Hub id only. An explicit path is refused at
+    construction with the same ``ConfigError`` prefetch raises, instead of being
+    passed to ``hf_hub_download``."""
+    from stt_server import prefetch, supervise
+    from stt_server.errors import ConfigError
+
+    with pytest.raises(ConfigError) as served:
+        K.KyutaiBackend(model=model)
+    with pytest.raises(ConfigError) as prefetched:
+        prefetch.local_specs_for("kyutai", model)
+    assert str(served.value) == str(prefetched.value)
+    assert model not in str(served.value)
+    assert supervise.classify_startup_error(served.value)[0] == "ConfigError"
+
+
+def test_repo_and_revision_come_from_prefetch_specs(monkeypatch):
+    """Serve fetches exactly the repo and revision prefetch checks."""
+    from stt_server import backends
+
+    for model in (backends.DEFAULT_KYUTAI_MODEL, "x/y"):
+        (spec,) = K.prefetch_specs(model)
+        b = K.KyutaiBackend(model=model)
+        assert (b._model_id, b._revision) == (spec.repo_id, spec.revision)

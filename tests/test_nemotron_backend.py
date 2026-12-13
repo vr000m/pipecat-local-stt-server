@@ -41,6 +41,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from _fake_mlx_loader import CONFIGS, mlx_audio_class
 
 # 16 kHz PCM16LE is the wire sample rate enforced by the protocol.
 _SAMPLE_RATE_HZ = 16_000
@@ -78,6 +79,9 @@ class _FakeNemotronModel:
         # exercise cancel-mid-decode and decode serialisation.
         self._gate: "threading_Event | None" = None
 
+    def parameters(self) -> dict:
+        return {"weights": "fake-nemotron-parameters"}
+
     def generate(
         self, path: Any, *args: Any, language: Any = None, **kwargs: Any
     ) -> _FakeAlignedResult:
@@ -101,6 +105,8 @@ class _FakeNemotronModel:
         return _FakeAlignedResult(self.return_text)
 
 
+mlx_audio_class(_FakeNemotronModel, "nemotron_asr")
+
 # Imported lazily inside the stub to keep the module import cheap.
 import threading as _threading  # noqa: E402
 
@@ -113,12 +119,13 @@ class _FakeMLXAudioSTTModule(types.ModuleType):
     def __init__(self) -> None:
         super().__init__("mlx_audio.stt")
         self.model = _FakeNemotronModel()
-        self.load_calls: list[str] = []
+        self.load_calls: list[Any] = []
         self.load_kwargs: list[dict[str, Any]] = []
         self.raise_on_load: BaseException | None = None
+        self.snapshot: Any = None  # the ``_fake_mlx_loader`` recorder
 
-    def load(self, model_id: str, *args: Any, **kwargs: Any) -> _FakeNemotronModel:
-        self.load_calls.append(model_id)
+    def load(self, model_path: Any, *args: Any, **kwargs: Any) -> _FakeNemotronModel:
+        self.load_calls.append(model_path)
         self.load_kwargs.append(kwargs)
         if self.raise_on_load is not None:
             raise self.raise_on_load
@@ -126,14 +133,17 @@ class _FakeMLXAudioSTTModule(types.ModuleType):
 
 
 @pytest.fixture
-def fake_nemotron(monkeypatch):
+def fake_nemotron(monkeypatch, tmp_path):
     """Install the fake ``mlx_audio``/``mlx_audio.stt`` modules and (re)import
     the backend.
 
     The backend module is dropped from ``sys.modules`` so it re-imports against
     the fake — its lazy ``from mlx_audio.stt import load`` then resolves here.
     """
+    from _fake_mlx_loader import install
+
     stt_mod = _FakeMLXAudioSTTModule()
+    stt_mod.snapshot = install(monkeypatch, tmp_path / "snapshot", config=CONFIGS["nemotron"])
     pkg = types.ModuleType("mlx_audio")
     pkg.stt = stt_mod  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "mlx_audio", pkg)
@@ -244,7 +254,8 @@ async def test_model_loads_on_first_decode(nemotron_mod, fake_nemotron):
     backend = nemotron_mod.NemotronBackend(model="fake-nemotron")
     await backend.start()
     await _drive(backend)
-    assert fake_nemotron.load_calls == ["fake-nemotron"]
+    assert fake_nemotron.snapshot.downloads == [("fake-nemotron", None)]
+    assert fake_nemotron.load_calls == [str(fake_nemotron.snapshot.root)]
 
 
 # ---------------------------------------------------------------------------
@@ -538,12 +549,39 @@ def test_default_model_loads_at_the_pinned_revision(nemotron_mod, fake_nemotron)
     from stt_server.backends import DEFAULT_NEMOTRON_MODEL, PINNED_REVISIONS
 
     nemotron_mod.NemotronBackend()._get_model()
-    assert fake_nemotron.load_calls == [DEFAULT_NEMOTRON_MODEL]
-    assert fake_nemotron.load_kwargs == [{"revision": PINNED_REVISIONS[DEFAULT_NEMOTRON_MODEL]}]
+    assert fake_nemotron.snapshot.downloads == [
+        (DEFAULT_NEMOTRON_MODEL, PINNED_REVISIONS[DEFAULT_NEMOTRON_MODEL])
+    ]
+    # A ``Path``, never the id: a same-named local directory must not win.
+    assert fake_nemotron.load_calls == [str(fake_nemotron.snapshot.root)]
     assert nemotron_mod.prefetch_specs(None)[0].revision == PINNED_REVISIONS[DEFAULT_NEMOTRON_MODEL]
 
 
 def test_other_models_load_unpinned(nemotron_mod, fake_nemotron):
     nemotron_mod.NemotronBackend(model="x/y")._get_model()
-    assert fake_nemotron.load_kwargs == [{"revision": None}]
+    assert fake_nemotron.snapshot.downloads == [("x/y", None)]
     assert nemotron_mod.prefetch_specs("x/y")[0].revision is None
+
+
+def test_nemotron_extra_floor_loads_every_served_format():
+    """The extra's mlx-audio floor is the first release that maps the streaming format.
+
+    mlx-audio 0.5.8 has no ``nemotron_asr_streaming`` mapping and 0.5.9 has it, so
+    a lower floor would let ``prefetch --check`` accept a snapshot serving cannot
+    load. Nothing gates this at run time; the pin is the whole rule.
+    """
+    import tomllib
+    from pathlib import Path
+
+    from stt_server.backends.nemotron import NEMOTRON_ARCHITECTURES
+
+    assert "nemotron_asr_streaming" in NEMOTRON_ARCHITECTURES
+    pyproject = tomllib.loads(
+        (Path(__file__).resolve().parent.parent / "pyproject.toml").read_text()
+    )
+    pins = [
+        r
+        for r in pyproject["project"]["optional-dependencies"]["nemotron"]
+        if r.startswith("mlx-audio")
+    ]
+    assert pins == ["mlx-audio>=0.5.9"]

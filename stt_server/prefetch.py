@@ -1,6 +1,6 @@
 """``python -m stt_server prefetch`` — fetch a backend's weights without serving.
 
-The ``mlx``, ``parakeet``, ``nemotron`` and ``moonshine`` backends download their checkpoint
+The ``mlx``, ``parakeet``, ``nemotron``, ``cohere`` and ``moonshine`` backends download their checkpoint
 on the first decode, so a fresh server answers its first request only after a
 silent multi-GB download. ``prefetch`` does that download up front, with
 optional JSON-lines progress for a supervising app, and ``--check`` answers
@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
-import json
 import logging
 import os
 import sys
@@ -49,20 +48,34 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from . import _hub
 from .errors import ConfigError, is_config_error
 
 # ``SnapshotSpec`` lives in the stdlib-only ``stt_server.snapshot`` (the backends
 # import it from there); re-exported here for existing callers.
+# The completeness predicate lives there too, and the local-or-Hub decision is
+# ``backends.model_is_local``, so a backend's loader applies exactly the rule
+# ``--check`` reports.
 from .snapshot import (
     PREFETCH_REPO_ATTR,
     SnapshotSpec,
     check_plain_filenames,
     download_phase,
+    local_model_path,
     mark_model_invalid,
+    missing_required,
+    read_json_object,
+    snapshot_complete,
     tag_prefetch_repo,
 )
 
-__all__ = ["SnapshotSpec", "check_spec", "fetch_spec", "run_prefetch", "specs_for"]
+__all__ = [
+    "SnapshotSpec",
+    "check_spec",
+    "fetch_spec",
+    "run_prefetch",
+    "specs_for",
+]
 
 logger = logging.getLogger("stt_server.prefetch")
 
@@ -72,16 +85,17 @@ _PROGRESS_INTERVAL_S = 0.3
 def _resolved(spec: SnapshotSpec, path: str | Path) -> SnapshotSpec:
     """``spec`` with its filenames taken from the snapshot's ``config.json``.
 
-    Raises ``FileNotFoundError``/``ValueError``/``KeyError`` when the config is
-    missing, not a JSON object, or does not name what the loader needs.
+    Raises ``ValueError``/``KeyError`` when the config is absent, unusable
+    (``snapshot.file_state``), not a JSON object, or does not name what the
+    loader needs.
     """
     if spec.resolve is None:
         return spec
-    config = json.loads((Path(path) / "config.json").read_text())
-    if not isinstance(config, dict):
-        # Valid JSON that is not an object (``null``, a list): as unusable as a
-        # corrupt file, and ``resolve`` is only defined for a mapping.
-        raise ValueError(f"{spec.repo_id} config.json is not a JSON object")
+    config = read_json_object(Path(path) / "config.json")
+    if config is None:
+        # ``resolve`` is only defined for a mapping; never opening a FIFO or a
+        # dangling link is ``read_json_object``'s rule.
+        raise ValueError(f"{spec.repo_id} config.json is missing, unusable or not a JSON object")
     # The names become ``allow_patterns`` and ``fnmatch`` patterns: refuse
     # anything that is not a literal plain filename.
     names = check_plain_filenames(tuple(spec.resolve(config)), source=f"{spec.repo_id} config.json")
@@ -96,30 +110,13 @@ def _validated(spec: SnapshotSpec, path: str | Path, *, what: str) -> SnapshotSp
     """
     try:
         spec = _resolved(spec, path)
-        if not _complete(path, spec.required):
-            missing = ", ".join(_describe(entry) for entry in spec.required)
-            raise FileNotFoundError(f"{what} is missing {missing}")
+        missing = missing_required(path, spec.required)
+        if missing:
+            raise FileNotFoundError(f"{what} is missing {', '.join(missing)}")
     except Exception as exc:
         mark_model_invalid(exc)
         raise
     return spec
-
-
-def is_local_model(model: str, *, backend: str | None = None) -> bool:
-    """True when ``model`` names a local path rather than a hub repo id.
-
-    A backend whose registry entry has ``local_model_paths=False`` (moonshine,
-    kyutai) takes a model name, never a path, so a bare name that happens to exist
-    in the cwd stays a name; only an explicit path form (``/``, ``./``, ``../``,
-    ``~``) is still read as a path, and ``local_specs_for`` then refuses it."""
-    if model.startswith(("/", "./", "../", "~")):
-        return True
-    from .backends import BACKENDS
-
-    entry = BACKENDS.get(backend) if backend is not None else None
-    if entry is not None and not entry.local_model_paths:
-        return False
-    return Path(model).expanduser().exists()
 
 
 def _module_specs(loaded, model: str | None) -> list[SnapshotSpec]:
@@ -143,35 +140,16 @@ def specs_for(backend: str, model: str | None) -> list[SnapshotSpec]:
 
 def local_specs_for(backend: str, model: str) -> list[SnapshotSpec]:
     """Attach an explicit local directory to the backend's structural specs."""
-    from .backends import import_backend
+    from .backends import import_backend, local_paths_refused
 
     loaded = import_backend(backend)
     if not loaded.entry.local_model_paths:
-        raise ConfigError(f"the {backend} backend does not support local model paths")
-    try:
-        path = Path(model).expanduser()
-    except RuntimeError:
-        # ``~user/...`` for a user with no home directory: an explicit local
-        # reference that does not exist (``cached: false`` / ModelInvalidError),
-        # not a crash reported as BackendStartError.
-        path = Path(model)
+        raise local_paths_refused(backend)
+    path = local_model_path(model)
     return [replace(spec, local_path=str(path)) for spec in _module_specs(loaded, model)]
 
 
 # --- patchable seams -------------------------------------------------------------
-
-
-def _snapshot_download(spec: SnapshotSpec, *, local_files_only: bool) -> str:
-    from huggingface_hub import snapshot_download  # type: ignore
-
-    return str(
-        snapshot_download(
-            spec.repo_id,
-            revision=spec.revision,
-            allow_patterns=list(spec.allow_patterns) if spec.allow_patterns else None,
-            local_files_only=local_files_only,
-        )
-    )
 
 
 def _remote_files(spec: SnapshotSpec) -> list[tuple[str, int, str | None]]:
@@ -225,24 +203,6 @@ def _snapshot_size(path: str | Path) -> int:
     return total
 
 
-def _alternatives(entry: str | tuple[str, ...]) -> tuple[str, ...]:
-    """A ``required`` entry as its globs: a string is one glob, taken literally."""
-    return (entry,) if isinstance(entry, str) else tuple(entry)
-
-
-def _describe(entry: str | tuple[str, ...]) -> str:
-    return " or ".join(_alternatives(entry))
-
-
-def _complete(path: str | Path, required: tuple[str | tuple[str, ...], ...]) -> bool:
-    """Every ``required`` entry matches a file; a tuple entry needs any one of its globs."""
-    names = [str(p.relative_to(path)) for p in Path(path).rglob("*") if p.is_file()]
-    return all(
-        any(fnmatch.fnmatch(n, alt) for n in names for alt in _alternatives(entry))
-        for entry in required
-    )
-
-
 # --- check / fetch ---------------------------------------------------------------
 
 
@@ -285,7 +245,7 @@ def check_spec(spec: SnapshotSpec) -> dict[str, Any]:
             return row
     else:
         try:
-            path = _snapshot_download(spec, local_files_only=True)
+            path = _hub.snapshot_download(spec, local_files_only=True)
         except ImportError:
             raise
         except Exception as exc:  # noqa: BLE001 - any miss (incl. incomplete snapshot) = not cached
@@ -301,7 +261,7 @@ def check_spec(spec: SnapshotSpec) -> dict[str, Any]:
     except (OSError, ValueError, KeyError) as exc:  # no/odd config.json = incomplete snapshot
         logger.debug("prefetch: %s config unreadable (%s)", spec.repo_id, exc)
         return row
-    if not _complete(path, spec.required):
+    if not snapshot_complete(path, spec.required):
         return row
     row.update(cached=True, path=path, size_bytes=_snapshot_size(path))
     return row
@@ -359,7 +319,7 @@ def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[
         # names, then fetch exactly those.
         config_only = replace(spec, allow_patterns=("config.json",), required=(), resolve=None)
         with download_phase():
-            config_path = _snapshot_download(config_only, local_files_only=False)
+            config_path = _hub.snapshot_download(config_only, local_files_only=False)
         try:
             spec = _resolved(spec, config_path)
         except Exception as exc:
@@ -412,7 +372,7 @@ def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[
         reporter.start()
     try:
         with download_phase():
-            path = _snapshot_download(spec, local_files_only=False)
+            path = _hub.snapshot_download(spec, local_files_only=False)
     finally:
         done.set()
         if reporter is not None:
@@ -434,6 +394,7 @@ def fetch_spec(spec: SnapshotSpec, emit: Callable[[dict], None] | None) -> dict[
 def run_prefetch(backend: str, model: str | None, *, check: bool, json_mode: bool) -> int:
     """CLI body; returns the process exit status."""
     from . import supervise
+    from .backends import model_is_local
 
     if json_mode:
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
@@ -444,7 +405,7 @@ def run_prefetch(backend: str, model: str | None, *, check: bool, json_mode: boo
         try:
             specs = (
                 local_specs_for(backend, model)
-                if model and is_local_model(model, backend=backend)
+                if model and model_is_local(model, backend)
                 else specs_for(backend, model)
             )
             return (

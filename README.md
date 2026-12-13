@@ -18,7 +18,7 @@ The PyPI package is `pipecat-local-stt-server`; the import and CLI module remain
 - pipeline-provided VAD (`turn_detection: null`); no server-side VAD
 - Unix sockets with same-uid peer checks, or loopback-only TCP with optional
   bearer-token authentication
-- MLX Whisper, Parakeet, Nemotron, Kyutai, and Moonshine backends
+- MLX Whisper, Parakeet, Nemotron, Cohere Transcribe 2, Kyutai, and Moonshine backends
 - supervised lifecycle events for launchd, menu bar apps, and other parents
 
 The protocol is intentionally smaller than OpenAI Realtime transcription. See
@@ -90,11 +90,13 @@ with that backend in the quick-start command. Stop the echo server first.
 | MLX Whisper (`mlx`) | `uv sync --extra mlx --inexact` | `mlx-community/whisper-large-v3-turbo` |
 | Parakeet | `uv sync --extra parakeet --inexact` | `mlx-community/parakeet-tdt-0.6b-v3` |
 | Nemotron | `uv sync --extra nemotron --inexact` | `mlx-community/nemotron-3.5-asr-streaming-0.6b` |
+| Cohere Transcribe 2 | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` (`-nano` for the 450M model) |
 | Kyutai | `just stt-install kyutai` | `kyutai/stt-1b-en_fr-mlx` |
 | Moonshine | `uv sync --extra moonshine --inexact` | `medium-streaming@en` (CPU) |
 
-Kyutai needs Python 3.12 and a separate `.venv-kyutai` because its MLX pins
-conflict with the other extras. The Hugging Face defaults are pinned to
+For foreground Kyutai, use the [separate Python 3.12 environment](docs/operations.md#kyutai-agent-and-its-own-venv)
+and run `.venv-kyutai/bin/python` in place of `uv run --no-sync python`.
+The Hugging Face defaults are pinned to
 immutable revisions; Moonshine is pinned by its package version. Custom
 repositories and local model paths are supported where
 the backend allows them.
@@ -159,7 +161,8 @@ for ready/error events and stop-during-startup guarantees.
 | Implement the wire protocol | [Protocol subset](docs/protocol.md) |
 | Upgrade an older installation | [Migration guide](docs/migration.md) |
 | Change code, docs, or add a backend | [Contributing](docs/contributing.md) |
-| Check a deployment or compare models | [Testing and benchmarks](docs/testing.md) |
+| Run automated checks or verify a deployment | [Testing](docs/testing.md) |
+| Measure transcription quality, latency, or memory | [Benchmarks](docs/benchmarks.md) |
 | Configure authentication and socket access | [Transport security](docs/security.md) |
 
 Development decisions and historical verification live in

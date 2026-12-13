@@ -2049,6 +2049,375 @@ def test_smoke_supervised_server_stderr_never_blocks(monkeypatch, tmp_path, star
         assert "LAST-STDERR-LINE" in detail
 
 
+# S9 sends its stop only once the child has announced warm-up, on both the
+# delayed and the undelayed path, and passes only for a child that handled the
+# stop (rc 0) without becoming ready. Regression: the undelayed path stopped the
+# child 0.4 s after spawning it, so a child SIGTERM killed during interpreter
+# start-up (rc -15, no events, no socket) passed. State space: path {delayed,
+# undelayed} x what the child does -> PASS only for "handles the stop".
+_S9_CHILD = r"""
+import json, os, signal, sys, time
+mode, marker = sys.argv[1], sys.argv[2]
+time.sleep(1.5)  # interpreter start-up and imports: longer than the old fixed pause
+if mode == "dies before warm-up":
+    os.kill(os.getpid(), signal.SIGTERM)
+if mode not in ("no handler", "exits before the stop"):
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+print(marker, file=sys.stderr, flush=True)
+if mode == "exits before the stop":
+    sys.exit(3)
+if mode == "ready before the stop":
+    print(json.dumps({"event": "ready"}), flush=True)
+time.sleep(30)
+"""
+
+# The stop and the child's own exit race in "exits before the stop", so either
+# exit status (or the pre-stop check) is evidence there.
+_S9_OUTCOMES = {
+    "handles the stop": (True, ("rc=0",)),
+    "dies before warm-up": (False, ("never reached warm-up",)),
+    "exits before the stop": (False, ("rc=3", "rc=-15")),
+    "no handler": (False, ("rc=-15",)),
+    "ready before the stop": (False, ("warm-up finished before the stop landed",)),
+}
+
+
+def _load_supervised(monkeypatch, tmp_path):
+    import wave
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    wav = tmp_path / "s.wav"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\0\0" * 160)
+    argv = ["smoke_supervised.py", "--backend", "echo", "--wav", str(wav)]
+    monkeypatch.setattr(sys, "argv", argv)
+    spec = importlib.util.spec_from_file_location(
+        "smoke_supervised_under_test", REPO_ROOT / "scripts" / "smoke_supervised.py"
+    )
+    sup = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sup)
+    return sup
+
+
+@pytest.mark.parametrize("mode", list(_S9_OUTCOMES))
+@pytest.mark.parametrize("delayed", [True, False])
+def test_smoke_supervised_s9_stops_only_a_child_in_warm_up(monkeypatch, tmp_path, delayed, mode):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    script = tmp_path / "child.py"
+    script.write_text(_S9_CHILD)
+    argv = [sys.executable, str(script), mode, sup.WARMUP_MARKER]
+    monkeypatch.setattr(sup, "WARMUP_S", 0.1 if delayed else 5.0)
+    monkeypatch.setattr(sup, "slow_warmup_cmd", lambda _d: argv)
+    monkeypatch.setattr(sup, "spawn", lambda extra=(): sup.server_popen(argv))
+    sup.s_stop_during_warmup("sigterm")
+    name, ok, detail = sup.RESULTS[-1]
+    assert name.startswith("S9-sigterm") and ("(delayed warm-up)" in name) is delayed
+    passes, evidence = _S9_OUTCOMES[mode]
+    assert ok is passes, detail
+    assert any(e in detail for e in evidence), detail
+
+
+@pytest.mark.parametrize("delay", [0, 3.0])
+def test_smoke_supervised_every_s9_run_announces_warm_up(monkeypatch, tmp_path, delay):
+    """Both paths run the wrapper, which announces warm-up before the real one."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    argv = sup.slow_warmup_cmd(delay)
+    assert argv[1] == "-c" and sup.WARMUP_MARKER in argv[2] and argv[3] == str(delay)
+    # Both launchers run the same server arguments, built in one place.
+    assert argv[4:] == sup.serve_args() == sup.cmd()[3:]
+    assert sup.cmd()[:3] == [sup.PY, "-m", "stt_server"]
+
+
+def test_smoke_supervised_wrapper_patches_what_the_real_server_awaits(monkeypatch, tmp_path):
+    """The wrapper replaces ``stt_server.__main__.<WARMUP_ATTR>``: it must exist and
+    be what the supervised path's warm-up awaits, so a rename fails here rather
+    than at live-smoke time."""
+    import asyncio
+    import types
+
+    import stt_server.__main__ as m
+
+    sup = _load_supervised(monkeypatch, tmp_path)
+    assert callable(getattr(m, sup.WARMUP_ATTR))
+    seen = []
+
+    async def recorded(backend):
+        seen.append(backend)
+
+    monkeypatch.setattr(m, sup.WARMUP_ATTR, recorded)
+    marker = object()
+    asyncio.run(m._prepare_ready(types.SimpleNamespace(backend=marker)))
+    assert seen == [marker], "_prepare_ready no longer awaits the patched warm-up"
+    # The supervised serve path hands _prepare_ready to the server as its ready hook.
+    assert "_prepare_ready" in m._cmd_serve.__code__.co_names
+    # The wrapper itself runs against the real module and reaches main().
+    r = subprocess.run(
+        [sys.executable, "-c", sup._SLOW_WARMUP, "0", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=REPO_ROOT,
+    )
+    assert r.returncode == 0, r.stderr
+    assert "serve" in r.stdout
+
+
+# S9's delayed path is chosen by the warm-up alone (marker -> ready), never by
+# interpreter start-up and imports (spawn -> marker). State space: imports
+# {fast, slow} x warm-up {fast, slow} -> delayed iff the warm-up is fast.
+_S9_TIMING_CELLS = {
+    "slow imports, fast warm-up": ((2.0, 0.05), True),
+    "fast imports, slow warm-up": ((0.1, 2.0), False),
+    "both slow": ((2.0, 2.0), False),
+    "both fast": ((0.1, 0.05), True),
+}
+
+
+@pytest.mark.parametrize("cell", list(_S9_TIMING_CELLS))
+def test_smoke_supervised_s9_delay_follows_the_warm_up_only(monkeypatch, tmp_path, cell):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    (imports_s, warmup_s), delayed = _S9_TIMING_CELLS[cell]
+    spawn_t = 1000.0
+    marker_t = spawn_t + imports_s
+    ready_t = marker_t + warmup_s
+    assert sup.s9_needs_delay(sup.warmup_length(marker_t, ready_t)) is delayed
+
+
+_TIMED_CHILD = r"""
+import json, sys, time
+imports_s, warmup_s, marker = float(sys.argv[1]), float(sys.argv[2]), sys.argv[3]
+time.sleep(imports_s)
+print(marker, file=sys.stderr, flush=True)
+time.sleep(warmup_s)
+print(json.dumps({"event": "ready"}), flush=True)
+sys.stdin.read()
+"""
+
+
+@pytest.mark.parametrize("cell", ["slow imports, fast warm-up", "fast imports, slow warm-up"])
+def test_smoke_supervised_s1_measures_the_warm_up_alone(monkeypatch, tmp_path, cell):
+    """S1 times a real child from its warm-up marker to ready and S9 decides on that."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    (imports_s, warmup_s), delayed = _S9_TIMING_CELLS[cell]
+    script = tmp_path / "child.py"
+    script.write_text(_TIMED_CHILD)
+    p = sup.server_popen(
+        [sys.executable, str(script), str(imports_s), str(warmup_s), sup.WARMUP_MARKER]
+    )
+    try:
+        evs, _bad, marker_t, ready_t = sup.await_ready_timed(p, 30)
+    finally:
+        sup.stop_server(p, timeout=5)
+    assert [e["event"] for e in evs] == ["ready"]
+    measured = sup.warmup_length(marker_t, ready_t)
+    assert measured is not None and abs(measured - warmup_s) < 0.5, measured
+    assert sup.s9_needs_delay(measured) is delayed
+
+
+# Every scenario that spawns a server stops it in a ``finally``: a failed check
+# never leaves a child running into the next scenario's socket and lock. State:
+# the S2b ``language=auto`` request fails x the child {exits on stdin EOF,
+# ignores it} -> the child is gone when the scenario returns.
+_S1_CHILD = r"""
+import json, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print(sys.argv[1], file=sys.stderr, flush=True)
+print(json.dumps({"event": "ready"}), flush=True)
+if sys.argv[2] == "exits on EOF":
+    sys.stdin.read()
+else:
+    time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("child", ["exits on EOF", "ignores EOF"])
+def test_smoke_supervised_failed_s2b_still_stops_the_server(monkeypatch, tmp_path, child):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    monkeypatch.setattr(sup, "STOP_TIMEOUT_S", 1)
+    script = tmp_path / "child.py"
+    script.write_text(_S1_CHILD)
+    started = []
+    real_popen = sup.server_popen
+
+    def popen(_argv):
+        p = real_popen([sys.executable, str(script), sup.WARMUP_MARKER, child])
+        started.append(p)
+        return p
+
+    monkeypatch.setattr(sup, "server_popen", popen)
+
+    async def transcribe(label="c", language=None):
+        if language == "auto":
+            raise TimeoutError("transcript.failed: language auto")
+        return "echo:1", True
+
+    monkeypatch.setattr(sup, "transcribe", transcribe)
+    with pytest.raises(TimeoutError):
+        sup.s_happy_and_stdin_eof()
+    (p,) = started
+    assert p.poll() is not None, "S2b failure left the server running"
+
+
+def test_smoke_supervised_s9_fails_when_the_child_never_reaches_warmup(monkeypatch, tmp_path):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    monkeypatch.setattr(sup, "WARMUP_S", 0.1)
+    monkeypatch.setattr(sup, "WARMUP_MARKER_TIMEOUT_S", 1)
+    monkeypatch.setattr(
+        sup, "slow_warmup_cmd", lambda _d: [sys.executable, "-c", "import time; time.sleep(30)"]
+    )
+    sup.s_stop_during_warmup("sigterm")
+    _name, ok, detail = sup.RESULTS[-1]
+    assert not ok and "never reached warm-up" in detail
+
+
+# S9 never blocks on a child that outlives its exit wait: it kills and reaps the
+# child before reading its stdout (a live child holds the pipe open, so a read to
+# EOF would wait for it), records a FAIL and returns. State: stop {sigterm, eof,
+# both} x child ignores every stop -> FAIL, returns promptly, child reaped.
+_S9_STUCK_CHILD = r"""
+import signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print(sys.argv[1], file=sys.stderr, flush=True)
+sys.stdin.close()
+time.sleep(120)
+"""
+
+
+@pytest.mark.parametrize("kind", ["sigterm", "eof", "both"])
+def test_smoke_supervised_s9_fails_and_returns_when_the_child_never_exits(
+    monkeypatch, tmp_path, kind
+):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    monkeypatch.setattr(sup, "S9_EXIT_TIMEOUT_S", 1)
+    script = tmp_path / "child.py"
+    script.write_text(_S9_STUCK_CHILD)
+    started = []
+    real_popen = sup.server_popen
+
+    def popen(_argv):
+        p = real_popen([sys.executable, str(script), sup.WARMUP_MARKER])
+        started.append(p)
+        return p
+
+    monkeypatch.setattr(sup, "server_popen", popen)
+    runner = threading.Thread(target=sup.s_stop_during_warmup, args=(kind,), daemon=True)
+    try:
+        runner.start()
+        runner.join(30)
+        assert not runner.is_alive(), "S9 blocked on a child that never exited"
+    finally:
+        for p in started:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+    name, ok, detail = sup.RESULTS[-1]
+    assert name.startswith(f"S9-{kind}") and not ok, detail
+    assert "dt=None" in detail, detail
+    (p,) = started
+    assert p.returncode is not None, "S9 left its child running"
+
+
+# The undelayed S9 path is chosen only when S1's warm-up is comfortably above the
+# minimum: S1 is the run's first (cold page cache) warm-up, and S9's warm ones can
+# take half as long. State: measured warm-up, including the cells around the
+# minimum and around the margin -> delayed?
+_S9_MARGIN_CELLS = {
+    "not measured": (None, True),
+    "instant": (0.0, True),
+    "below the minimum": (0.5, True),
+    "at the minimum": (0.9, True),
+    "cold, just above the minimum": (1.0, True),
+    "just below the margin": (1.79, True),
+    "at the margin": (1.8, False),
+    "well above the margin": (5.0, False),
+}
+
+
+@pytest.mark.parametrize("cell", list(_S9_MARGIN_CELLS))
+def test_smoke_supervised_s9_delays_unless_the_warm_up_clears_the_margin(
+    monkeypatch, tmp_path, cell
+):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    measured, delayed = _S9_MARGIN_CELLS[cell]
+    assert sup.MIN_WARMUP_FOR_S9_S == 0.9 and sup.S9_WARMUP_MARGIN == 2.0
+    assert sup.s9_needs_delay(measured) is delayed
+
+
+# The wrapper's marker must not open a window in which a stop can land before the
+# real warm-up has begun. The server handles a stop only when its event loop runs,
+# so the invariant is: with no delay, nothing yields to the loop between the marker
+# and the real warm-up's start. A callback scheduled when the marker is written
+# (the stop) must run after the real warm-up started. With a delay the stop is
+# meant to land in the delay, inside the same task. State: delay {0, >0} -> order.
+_WRAPPER_ORDER = {0: ["warm-up started", "stop"], 0.01: ["stop", "warm-up started"]}
+
+
+@pytest.mark.parametrize("delay", sorted(_WRAPPER_ORDER))
+def test_smoke_supervised_wrapper_leaves_no_window_before_the_real_warm_up(
+    monkeypatch, tmp_path, delay
+):
+    import asyncio
+    import io
+    import runpy
+    import types
+
+    sup = _load_supervised(monkeypatch, tmp_path)
+    order: list[str] = []
+    fake = types.ModuleType("stt_server.__main__")
+
+    async def real_warm(_backend):
+        order.append("warm-up started")
+        await asyncio.sleep(0.05)
+
+    class Stderr(io.StringIO):
+        def write(self, text):
+            if sup.WARMUP_MARKER in text:
+                asyncio.get_running_loop().call_soon(order.append, "stop")
+            return super().write(text)
+
+    def main():
+        asyncio.run(getattr(fake, sup.WARMUP_ATTR)(object()))
+
+    setattr(fake, sup.WARMUP_ATTR, real_warm)
+    fake.main = main
+    import stt_server
+
+    monkeypatch.setitem(sys.modules, "stt_server.__main__", fake)
+    monkeypatch.setattr(stt_server, "__main__", fake, raising=False)
+    monkeypatch.setattr(sys, "argv", ["-c", str(delay)])
+    monkeypatch.setattr(sys, "stderr", Stderr())
+    wrapper = tmp_path / "wrapper.py"
+    wrapper.write_text(sup._SLOW_WARMUP)
+    runpy.run_path(str(wrapper), run_name="__main__")
+    assert order == _WRAPPER_ORDER[delay]
+
+
+# err_tail is polled while the child is still writing its stderr into the same
+# temp file (one open file description, one offset). Invariant: polling never
+# moves the child's write position, so every byte the child wrote survives.
+def test_smoke_supervised_err_tail_never_overwrites_the_childs_log(monkeypatch, tmp_path):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    lines = 20_000
+    writer = (
+        "import sys\n"
+        f"for i in range({lines}):\n"
+        "    sys.stderr.write(f'line{i:06d}\\n'); sys.stderr.flush()\n"
+    )
+    p = sup.server_popen([sys.executable, "-c", writer])
+    try:
+        while p.poll() is None:
+            sup.err_tail(p, 100_000)
+    finally:
+        p.wait()
+    expected = "".join(f"line{i:06d}\n" for i in range(lines))
+    assert sup.err_tail(p, len(expected) + 1) == expected
+
+
 # A step interrupted while its group could not be shown stopped: what the
 # KeyboardInterrupt carries -> the interrupted row names the GroupNotStopped
 # too, and the later steps are SKIPPED either way.
@@ -2065,3 +2434,242 @@ def test_interrupted_row_names_a_group_not_stopped(smoke, monkeypatch, carries):
     assert rows[0].outcome == smoke.FAIL and rows[0].detail.startswith("interrupted (signal 2)")
     assert ("cannot SIGKILL group 7" in rows[0].detail) is carries
     assert {r.outcome for r in rows[1:]} == {smoke.SKIPPED}
+
+
+# smoke_supervised.py never waits on a child's stdout longer than its deadline
+# plus a fixed grace, whatever the output looks like. Invariant checked over
+# output shape x child state, with real children; each call runs on a thread
+# with a hard join bound, so a regression fails fast instead of hanging.
+_PIPE_GRACE_S = 3.0
+_PIPE_CHILD = r"""
+import os, subprocess, sys, time
+shape, pidfile = sys.argv[1], sys.argv[2]
+out = sys.stdout
+if shape == "partial line, alive":
+    out.write('{"event": "re'); out.flush(); time.sleep(30)
+elif shape == "no output, alive":
+    time.sleep(30)
+elif shape == "line after the deadline":
+    time.sleep(4); print('{"event": "ready"}', flush=True); time.sleep(30)
+elif shape == "line in time":
+    print('{"event": "ready"}', flush=True); time.sleep(30)
+elif shape == "partial line, exits":
+    out.write('{"event": "re'); out.flush()
+elif shape in ("descendant holds the pipe, exits", "descendant holds the pipe, killed"):
+    g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    open(pidfile, "w").write(str(g.pid))
+    print('{"event": "starting"}', flush=True)
+    if shape.endswith("killed"):
+        time.sleep(30)
+"""
+
+# shape -> (read timeout, events read, non-JSON lines read)
+_PIPE_CELLS = {
+    "no output, alive": (0.5, [], []),
+    "partial line, alive": (0.5, [], []),
+    "line after the deadline": (0.5, [], []),
+    "line in time": (5.0, ["ready"], []),
+    "partial line, exits": (10.0, [], ['{"event": "re']),
+    "descendant holds the pipe, exits": (10.0, ["starting"], []),
+}
+
+
+def _bounded(fn, bound):
+    result: list = []
+    t = threading.Thread(target=lambda: result.append(fn()), daemon=True)
+    t0 = time.monotonic()
+    t.start()
+    t.join(bound)
+    assert not t.is_alive(), f"blocked past {bound:.1f}s"
+    return result[0], time.monotonic() - t0
+
+
+def _pipe_child(sup, tmp_path, shape):
+    script = tmp_path / "child.py"
+    script.write_text(_PIPE_CHILD)
+    pidfile = tmp_path / "grandchild.pid"
+    p = sup.server_popen([sys.executable, str(script), shape, str(pidfile)])
+    return p, pidfile
+
+
+def _reap(p, pidfile):
+    if p.poll() is None:
+        p.kill()
+        p.wait()
+    with contextlib.suppress(OSError, ValueError):
+        os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
+@pytest.mark.parametrize("reader", ["read_events", "await_ready_timed"])
+@pytest.mark.parametrize("shape", list(_PIPE_CELLS))
+def test_smoke_supervised_stdout_reads_are_bounded(monkeypatch, tmp_path, shape, reader):
+    sup = _load_supervised(monkeypatch, tmp_path)
+    timeout, events, bad = _PIPE_CELLS[shape]
+    p, pidfile = _pipe_child(sup, tmp_path, shape)
+    try:
+        if reader == "read_events":
+
+            def call():
+                return sup.read_events(p, lambda e: e.get("event") == "ready", timeout)
+        else:
+
+            def call():
+                return sup.await_ready_timed(p, timeout)[:2]
+
+        (evs, got_bad), took = _bounded(call, timeout + _PIPE_GRACE_S)
+    finally:
+        _reap(p, pidfile)
+    assert [e.get("event") for e in evs] == events
+    assert got_bad == bad
+    if shape.startswith("descendant"):
+        assert took < 5, f"waited {took:.1f}s on a pipe only a descendant held"
+
+
+@pytest.mark.parametrize(
+    "shape", ["descendant holds the pipe, killed", "partial line, alive", "no output, alive"]
+)
+def test_smoke_supervised_stdout_of_a_reaped_child_is_read_without_eof(
+    monkeypatch, tmp_path, shape
+):
+    """After the child is killed and reaped, its stdout is drained and closed
+    without waiting for EOF, which a descendant holding the pipe never sends."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    p, pidfile = _pipe_child(sup, tmp_path, shape)
+    try:
+        if shape.startswith("descendant"):
+            deadline = time.monotonic() + 10
+            while not pidfile.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+        else:
+            time.sleep(0.3)
+        p.kill()
+        p.wait()
+        out, _took = _bounded(lambda: sup.finish_stdout(p), sup.DRAIN_GRACE_S + _PIPE_GRACE_S)
+    finally:
+        _reap(p, pidfile)
+    assert p.stdout.closed
+    expected = {
+        "descendant holds the pipe, killed": '{"event": "starting"}\n',
+        "partial line, alive": '{"event": "re',
+        "no output, alive": "",
+    }[shape]
+    assert out == expected
+
+
+_S9_DESCENDANT_CHILD = r"""
+import os, signal, subprocess, sys
+g = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+open(sys.argv[2], "w").write(str(g.pid))
+signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+print(sys.argv[1], file=sys.stderr, flush=True)
+signal.pause()
+"""
+
+
+def test_smoke_supervised_s9_returns_when_a_descendant_keeps_stdout_open(monkeypatch, tmp_path):
+    """The server handles the stop and exits, but a descendant it started still
+    holds stdout: S9 records its verdict promptly instead of reading to EOF."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    script = tmp_path / "child.py"
+    script.write_text(_S9_DESCENDANT_CHILD)
+    pidfile = tmp_path / "grandchild.pid"
+    started = []
+    real_popen = sup.server_popen
+
+    def popen(_argv):
+        p = real_popen([sys.executable, str(script), sup.WARMUP_MARKER, str(pidfile)])
+        started.append(p)
+        return p
+
+    monkeypatch.setattr(sup, "server_popen", popen)
+    monkeypatch.setattr(sup, "WARMUP_S", 5.0)
+    try:
+        _, took = _bounded(lambda: sup.s_stop_during_warmup("sigterm"), 20)
+    finally:
+        for p in started:
+            _reap(p, pidfile)
+    name, ok, detail = sup.RESULTS[-1]
+    assert name.startswith("S9-sigterm") and ok, detail
+    assert took < 10, f"S9 took {took:.1f}s"
+
+
+_ENDLESS_LINE = """
+import sys
+chunk = b"x" * 65536
+while True:
+    sys.stdout.buffer.write(chunk)
+    sys.stdout.buffer.flush()
+"""
+
+
+@pytest.mark.parametrize("reader", ["readline", "read_events"])
+def test_smoke_supervised_line_buffer_is_capped(monkeypatch, tmp_path, reader):
+    """A child that writes without a newline fails the read with ``LineTooLong``
+    once the partial line passes ``MAX_LINE_BYTES``: the buffer never grows past
+    the cap plus one read, and the line is never cut silently."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    cap = 256 * 1024
+    monkeypatch.setattr(sup, "MAX_LINE_BYTES", cap)
+    script = tmp_path / "endless.py"
+    script.write_text(_ENDLESS_LINE)
+    p = sup.server_popen([sys.executable, str(script)])
+    try:
+        if reader == "readline":
+            lines = sup.stdout_lines(p)
+
+            def call():
+                return pytest.raises(sup.LineTooLong, lines.readline, 30)
+        else:
+
+            def call():
+                return pytest.raises(sup.LineTooLong, sup.read_events, p, lambda e: False, 30)
+
+        _raised, took = _bounded(call, 30)
+        assert len(sup.stdout_lines(p)._buf) <= cap + 65536
+        assert took < 10, f"took {took:.1f}s to notice an over-long line"
+    finally:
+        p.kill()
+        p.wait()
+
+
+@pytest.mark.parametrize("read", ["readline", "drain"])
+def test_smoke_supervised_line_cap_holds_when_the_newline_arrives_too(monkeypatch, tmp_path, read):
+    """The cap is on a line's content: 257 bytes plus its newline, arriving in
+    one read under a 256-byte cap, raises ``LineTooLong`` through ``readline``
+    and through ``drain``; 256 bytes plus a newline is still a line."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    for size, too_long in ((257, True), (256, False)):
+        r, w = os.pipe()
+        try:
+            os.write(w, b"x" * size + b"\n")
+            reader = sup.LineReader(r, max_line=256)
+            if too_long:
+                with pytest.raises(sup.LineTooLong):
+                    reader.readline(5) if read == "readline" else reader.drain()
+            else:
+                got = reader.readline(5) if read == "readline" else reader.drain()
+                assert (got if read == "readline" else got[0]) == "x" * size + "\n"
+        finally:
+            os.close(r)
+            os.close(w)
+
+
+def test_smoke_supervised_drain_is_bounded(monkeypatch, tmp_path):
+    """A descendant that keeps writing short lines while a reaped child is
+    drained cannot grow the drain past ``max_drain``: it raises, and the buffer
+    never holds more than one partial line plus one read."""
+    sup = _load_supervised(monkeypatch, tmp_path)
+    r, w = os.pipe()
+    try:
+        os.set_blocking(w, False)
+        written = 0
+        with contextlib.suppress(BlockingIOError):
+            while written < 64 * 1024:
+                written += os.write(w, b"y" * 99 + b"\n")
+        reader = sup.LineReader(r, max_line=256, max_drain=4096)
+        with pytest.raises(sup.LineTooLong):
+            reader.drain(grace=5)
+        assert len(reader._buf) <= 256 + 65536
+    finally:
+        os.close(r)
+        os.close(w)

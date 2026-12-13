@@ -33,22 +33,19 @@ package manifest, never a constant.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import functools
 import logging
 import os
 import threading
-from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
 
-from ..backend import TranscriptEvent
 from ..errors import ConfigError
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
 from ..snapshot import SnapshotSpec, download_phase, mark_model_invalid, tag_prefetch_repo
 from . import DEFAULT_MOONSHINE_MODEL
-from ._thread_util import DecodeGuardMixin
+from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
 
 logger = logging.getLogger("stt_server.backends.moonshine")
 
@@ -225,112 +222,60 @@ def _import_package():
 # --- backend -------------------------------------------------------------------
 
 
-class _MoonshineStream:
-    def __init__(
-        self,
-        language: str | None,
-        decode_lock: asyncio.Lock,
-        thread_lock: threading.Lock,
-        backend: MoonshineBackend,
-    ) -> None:
-        self._language = language
-        self._buf = bytearray()
-        self._ended = False
-        self._cancelled = False
-        self._result: str | None = None
-        self._decode_lock = decode_lock
-        self._thread_lock = thread_lock
-        self._backend = backend
+class _MoonshineStream(BufferedDecodeStream):
+    thread_name = "moonshine-decode"
+    # Whole-sample frames only: a stray odd byte would make ``frombuffer`` raise.
+    min_audio_bytes = 2
 
-    async def feed(self, chunk: bytes) -> None:
-        if self._cancelled:
-            return
-        self._buf.extend(chunk)
+    def _load(self) -> Any:
+        # Language resolution and the lazy model load run in the slot, like the
+        # decode: concurrent runs gave no speedup and, with two transcribers,
+        # differing output.
+        return self._backend._transcriber_for(self._language)
 
-    async def end(self) -> None:
-        if self._ended or self._cancelled:
-            return
-        self._ended = True
-        # Same pattern as ``_NemotronStream``: the asyncio lock orders decodes on
-        # the loop; the threading lock inside ``_decode_sync`` keeps a second
-        # decode thread blocked even when this awaiter is cancelled.
-        async with self._decode_lock:
-            if self._cancelled:
-                return
-            self._result = await self._backend._run_guarded_decode(
-                self._decode_sync, thread_name="moonshine-decode"
-            )
+    def _decode(self, transcriber: Any, pcm: bytes) -> str:
+        import numpy as np
+        from moonshine_voice.transcriber import Error, LineCompleted  # type: ignore
 
-    async def cancel(self) -> None:
-        self._cancelled = True
-        self._ended = True
+        texts: list[str] = []
+        errors: list[Any] = []
 
-    def _decode_sync(self) -> str:
+        def on_event(ev: Any) -> None:
+            if isinstance(ev, Error):
+                errors.append(ev)
+            elif isinstance(ev, LineCompleted):
+                texts.append((getattr(ev.line, "text", "") or "").strip())
+
+        pcm = pcm[: len(pcm) // 2 * 2]
+        # PCM16LE -> float32 in [-1, 1]; the library takes a Python sequence of
+        # floats, hence ``.tolist()`` (~16x the PCM size).
+        samples = (np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0).tolist()
+        del pcm
+        # One-shot stream, not ``transcribe_without_streaming``: repeated offline
+        # calls on one Transcriber add a spurious leading "Mm" line from the 2nd
+        # call on (moonshine-voice 0.1.6). ``stop()`` flushes and fires the
+        # listener callbacks on this thread.
+        stream = transcriber.create_stream(update_interval=0.3)
         try:
-            # Whole-sample frames only: a stray odd byte would make
-            # ``frombuffer`` raise.
-            pcm = bytes(self._buf)
-            pcm = pcm[: len(pcm) // 2 * 2]
-            if not pcm:
-                return ""
-            import numpy as np
-            from moonshine_voice.transcriber import Error, LineCompleted  # type: ignore
-
-            texts: list[str] = []
-            errors: list[Any] = []
-
-            def on_event(ev: Any) -> None:
-                if isinstance(ev, Error):
-                    errors.append(ev)
-                elif isinstance(ev, LineCompleted):
-                    texts.append((getattr(ev.line, "text", "") or "").strip())
-
-            # The whole decode runs under the backend-scope threading lock, so
-            # decodes across sessions serialise (concurrent runs gave no speedup
-            # and, with two transcribers, differing output). Language
-            # resolution and the lazy model load happen inside the lock too.
-            with self._thread_lock:
-                # PCM16LE -> float32 in [-1, 1]; the library takes a Python sequence
-                # of floats, hence ``.tolist()`` (~16x the PCM size), built under
-                # the lock so queued decodes do not each hold one.
-                samples = (np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0).tolist()
-                transcriber = self._backend._transcriber_for(self._language)
-                # One-shot stream, not ``transcribe_without_streaming``: repeated
-                # offline calls on one Transcriber add a spurious leading "Mm"
-                # line from the 2nd call on (moonshine-voice 0.1.6). ``stop()``
-                # flushes and fires the listener callbacks on this thread.
-                stream = transcriber.create_stream(update_interval=0.3)
-                try:
-                    stream.add_listener(on_event)
-                    stream.start()
-                    stream.add_audio(samples, AUDIO_SAMPLE_RATE_HZ)
-                    stream.stop()
-                finally:
-                    close = getattr(stream, "close", None)
-                    if callable(close):
-                        close()
-            if errors:
-                # Never emit a truncated ``completed`` after a failed flush; the
-                # message carries no transcript text or audio.
-                # The library's own ``Error.error`` is kept as the cause so the
-                # server log shows why; the message itself stays generic.
-                cause = getattr(errors[0], "error", None)
-                if cause is not None and not isinstance(cause, BaseException):
-                    cause = RuntimeError(str(cause))
-                raise RuntimeError("moonshine stream decode reported an error") from cause
-            return " ".join(t for t in texts if t)
+            stream.add_listener(on_event)
+            stream.start()
+            stream.add_audio(samples, AUDIO_SAMPLE_RATE_HZ)
+            stream.stop()
         finally:
-            self._backend._mark_inflight_end()
-
-    async def events(self) -> AsyncGenerator[TranscriptEvent, None]:
-        if self._cancelled or self._result is None:
-            return
-        text = self._result
-        # Empty-decode contract: ``delta`` only on non-empty text, ``completed``
-        # always; the single ``delta`` equals ``completed``.
-        if text:
-            yield TranscriptEvent(kind="delta", text=text)
-        yield TranscriptEvent(kind="completed", text=text)
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
+        if errors:
+            # Never emit a truncated ``completed`` after a failed flush; the
+            # message carries no transcript text or audio. The library's own
+            # ``Error.error`` is kept as the cause so the server log shows why;
+            # the message itself stays generic.
+            cause = getattr(errors[0], "error", None)
+            if cause is not None and not isinstance(cause, BaseException):
+                cause = RuntimeError(str(cause))
+            raise RuntimeError("moonshine stream decode reported an error") from cause
+        # The single ``delta`` equals ``completed``.
+        return " ".join(t for t in texts if t)
 
 
 class MoonshineBackend(DecodeGuardMixin):
@@ -400,7 +345,7 @@ class MoonshineBackend(DecodeGuardMixin):
         self._configure()
 
     async def open_stream(self, *, language: str | None = None) -> _MoonshineStream:
-        return _MoonshineStream(language, self._decode_lock, self._thread_lock, self)
+        return _MoonshineStream(language, self)
 
     def abort(self) -> None:
         """Synchronous, non-blocking cleanup for a hard exit. Moonshine keeps no

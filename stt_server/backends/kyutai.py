@@ -24,17 +24,18 @@ with the other MLX extras, so ``kyutai`` is declared as a conflicting extra in
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import threading
-from collections.abc import AsyncGenerator
-from pathlib import Path
 
-from ..backend import TranscriptEvent
-from ..snapshot import SnapshotSpec, check_plain_filenames, download_phase, mark_model_invalid
-from . import DEFAULT_KYUTAI_MODEL, pinned_revision
-from ._thread_util import DecodeGuardMixin
+from ..snapshot import (
+    SnapshotSpec,
+    check_plain_filenames,
+    download_phase,
+    mark_model_invalid,
+    read_json_object,
+)
+from . import DEFAULT_KYUTAI_MODEL, local_paths_refused, model_is_local, pinned_revision
+from ._thread_util import BufferedDecodeStream, DecodeGuardMixin, materialize_parameters
 
 logger = logging.getLogger("stt_server.backends.kyutai")
 
@@ -66,72 +67,19 @@ def resample_16k_to_24k(audio):
     return np.convolve(up, taps.astype(np.float32), mode="same")[::2]
 
 
-class _KyutaiStream:
-    def __init__(
-        self,
-        language: str | None,
-        decode_lock: asyncio.Lock,
-        thread_lock: threading.Lock,
-        backend: KyutaiBackend,
-    ) -> None:
-        # ``language`` is accepted for the protocol and ignored: the model
-        # transcribes English and French without a language prompt.
-        self._language = language
-        self._buf = bytearray()
-        self._ended = False
-        self._cancelled = False
-        # Read by the decode thread once per model frame (see ``_transcribe``).
-        self._cancel_event = threading.Event()
-        self._result: str | None = None
-        self._decode_lock = decode_lock
-        self._thread_lock = thread_lock
-        self._backend = backend
+class _KyutaiStream(BufferedDecodeStream):
+    # ``language`` is accepted for the protocol and ignored: the model
+    # transcribes English and French without a language prompt.
+    thread_name = "kyutai-decode"
 
-    async def feed(self, chunk: bytes) -> None:
-        if self._cancelled:
-            return
-        self._buf.extend(chunk)
+    def _load(self) -> dict:
+        return self._backend._get_model()
 
-    async def end(self) -> None:
-        if self._ended or self._cancelled:
-            return
-        self._ended = True
-        # Serialise decodes across sessions: one model, one Metal device, and
-        # stateful Mimi / LM caches that are reset per utterance.
-        async with self._decode_lock:
-            if self._cancelled:
-                return
-            self._result = await self._backend._run_guarded_decode(
-                self._decode_sync, thread_name="kyutai-decode"
-            )
-
-    async def cancel(self) -> None:
-        self._cancelled = True
-        self._ended = True
-        # Stops an in-flight decode at the next frame so it releases
-        # ``_thread_lock`` for the next client instead of running to the end.
-        self._cancel_event.set()
-
-    def _decode_sync(self) -> str:
-        try:
-            pcm = bytes(self._buf)
-            if not pcm:
-                return ""
-            with self._thread_lock:
-                # A stream cancelled while queued behind another decode never starts.
-                if self._cancel_event.is_set():
-                    return ""
-                return self._backend._transcribe(pcm, cancel=self._cancel_event)
-        finally:
-            self._backend._mark_inflight_end()
-
-    async def events(self) -> AsyncGenerator[TranscriptEvent, None]:
-        if self._cancelled or self._result is None:
-            return
-        text = self._result
-        if text:
-            yield TranscriptEvent(kind="delta", text=text)
-        yield TranscriptEvent(kind="completed", text=text)
+    def _decode(self, loaded: dict, pcm: bytes) -> str:
+        # The stream's cancellation event is checked once per model frame, so a
+        # cancel stops an in-flight decode at the next frame and releases the
+        # slot for the next client instead of running to the end.
+        return self._backend._transcribe(pcm, cancel=self._cancel_event, model=loaded)
 
 
 class KyutaiBackend(DecodeGuardMixin):
@@ -140,8 +88,13 @@ class KyutaiBackend(DecodeGuardMixin):
     backend_name = "kyutai"
 
     def __init__(self, *, model: str = DEFAULT_KYUTAI_MODEL) -> None:
-        self._model_id = model
-        self._revision = pinned_revision(model)
+        # The loader fetches by Hub id only (``hf_hub_download``): refuse a local
+        # path here exactly as ``prefetch`` does, rather than sending it to the Hub.
+        if model_is_local(model, self.backend_name):
+            raise local_paths_refused(self.backend_name)
+        (spec,) = prefetch_specs(model)
+        self._model_id = spec.repo_id
+        self._revision = spec.revision
         self.model = model
         # Loaded on the first decode (a ~2.4 GB checkpoint), like parakeet.
         self._loaded: dict | None = None
@@ -171,7 +124,9 @@ class KyutaiBackend(DecodeGuardMixin):
             # unusable snapshot (``ModelInvalidError``), as in prefetch: neither
             # a download failure nor a bad endpoint (a bare ValueError).
             try:
-                raw = json.loads(Path(config_path).read_text())
+                raw = read_json_object(config_path)
+                if raw is None:
+                    raise ValueError("kyutai config.json is missing, unusable or not a JSON object")
                 # The same validated names prefetch fetches (``weight_files``).
                 _config, mimi_name, moshi_name, tokenizer_name = weight_files(raw)
             except Exception as exc:
@@ -191,6 +146,9 @@ class KyutaiBackend(DecodeGuardMixin):
             lm.load_weights(lm_weights, strict=True)
             mimi = models.mimi.Mimi(models.mimi_202407(32))
             mimi.load_pytorch_weights(str(mimi_weights), strict=True)
+            # Nothing may stay bound to this thread (see ``materialize_parameters``).
+            materialize_parameters(lm)
+            materialize_parameters(mimi)
             lm.warmup()
             stt = raw.get("stt_config") or {}
             delay = float(stt.get("audio_delay_seconds", 0.5))
@@ -209,15 +167,19 @@ class KyutaiBackend(DecodeGuardMixin):
             logger.info("kyutai: loaded %s", self._model_id)
             return self._loaded
 
-    def _transcribe(self, pcm16: bytes, cancel: threading.Event | None = None) -> str:
+    def _transcribe(
+        self, pcm16: bytes, cancel: threading.Event | None = None, model: dict | None = None
+    ) -> str:
         """One utterance of pcm16 LE at 16 kHz -> text. Caller holds the thread lock.
 
-        ``cancel`` is checked once per 80 ms frame; when set the loop returns ``""``
-        (the stream is cancelled, so the result is discarded) and the next decode
-        resets the Mimi / LM state itself."""
+        ``model`` is ``_get_model()``'s result; the stream passes the one its
+        ``_load`` hook loaded before the audio was copied, and a direct caller
+        (the live tests) may omit it. ``cancel`` is checked once per 80 ms frame;
+        when set the loop returns ``""`` (the stream is cancelled, so the result
+        is discarded) and the next decode resets the Mimi / LM state itself."""
         import numpy as np
 
-        m = self._get_model()
+        m = self._get_model() if model is None else model
         mx, models, utils = m["mx"], m["models"], m["utils"]
         audio = np.frombuffer(pcm16, dtype="<i2").astype(np.float32) / 32768.0
         audio = np.concatenate(
@@ -266,7 +228,7 @@ class KyutaiBackend(DecodeGuardMixin):
             ) from exc
 
     async def open_stream(self, *, language: str | None = None) -> _KyutaiStream:
-        return _KyutaiStream(language, self._decode_lock, self._thread_lock, self)
+        return _KyutaiStream(language, self)
 
     async def close(self) -> None:
         await self._drain_inflight("kyutai", logger)

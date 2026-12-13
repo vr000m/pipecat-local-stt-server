@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from _fake_mlx_loader import CONFIGS, mlx_audio_class
 
 _RATE = 16_000
 _BYTES_PER_SECOND = _RATE * 2
@@ -379,13 +380,19 @@ class _GenerateModel(_StreamingEraModel):
         super().__init__()
         self.generate_calls = 0
 
+    def parameters(self):
+        return {}
+
     def generate(self, path, *, language=None, chunk_duration=30.0, **kwargs):
         self.generate_calls += 1
         return SimpleNamespace(text="from generate")
 
 
+mlx_audio_class(_GenerateModel, "nemotron_asr")
+
+
 @pytest.fixture
-def backend_env(monkeypatch):
+def backend_env(monkeypatch, tmp_path):
     """A NemotronBackend over a fake mlx_audio, with the one-shot helper recorded.
 
     ``env.applies`` forces ``oneshot_applies`` (``None``: the real check against
@@ -393,9 +400,12 @@ def backend_env(monkeypatch):
     ``env.raise_in_oneshot`` fails per-utterance decodes; ``env.on_oneshot`` runs
     inside each per-utterance one-shot call.
     """
+    from _fake_mlx_loader import install
+
+    install(monkeypatch, tmp_path / "snapshot", config=CONFIGS["nemotron"])
     model = _GenerateModel()
     stt = types.ModuleType("mlx_audio.stt")
-    stt.load = lambda model_id, *a, **kw: model  # type: ignore[attr-defined]
+    stt.load = lambda model_path, *a, **kw: model  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "mlx_audio", types.ModuleType("mlx_audio"))
     monkeypatch.setitem(sys.modules, "mlx_audio.stt", stt)
     monkeypatch.delitem(sys.modules, "stt_server.backends.nemotron", raising=False)
@@ -721,6 +731,9 @@ class _ModelWhoseCheckRaises(_GenerateModel):
     @property
     def buffered(self):
         raise RuntimeError("xx-secret-detail")
+
+
+mlx_audio_class(_ModelWhoseCheckRaises, "nemotron_asr")
 
 
 def test_a_check_that_raises_at_load_still_loads_and_uses_generate(backend_env, caplog):

@@ -7,6 +7,7 @@ reusing their settings.
 - [0.1.x to 0.2.0: renamed paths and labels](#upgrading-from-01x-to-020)
 - [0.4.x to 0.5.0: loopback TCP agents](#upgrading-from-04x-to-050)
 - [0.6.0: optional Moonshine backend](#upgrading-to-060)
+- [0.7.0: optional Cohere backend and a Parakeet fix](#upgrading-to-070)
 
 ## Upgrading from 0.1.x to 0.2.0
 
@@ -143,3 +144,50 @@ peer-uid check; the socket keeps it.
 ## Upgrading to 0.6.0
 
 0.6.0 adds an optional `moonshine` backend on port 9965. Existing installs need no change.
+
+---
+
+## Upgrading to 0.7.0
+
+0.7.0 adds an optional `cohere` backend on port 10065 (LaunchAgent label
+`pipecat.stt-server.cohere`). To try it, run
+`uv sync --extra cohere --inexact` and install the agent; the extra needs
+`mlx-audio` 0.6.10 or later and conflicts with `kyutai`, like the other
+mlx-audio extras. The model is chosen when the agent starts, so use
+`PIPECAT_STT_MODEL=CohereLabs/cohere-transcribe-2.0-nano` with the installer to
+run the smaller model.
+
+If you run Parakeet through `serve --supervised`, as a menu bar app does,
+upgrade: every decode failed there with `There is no Stream(cpu, 1) in current
+thread`. LaunchAgents started without `--supervised` were not affected.
+
+0.7.0 also changes what the server accepts when it loads a model. An existing
+install may need a prefetch before it starts again:
+
+- The `mlx`, `parakeet`, `nemotron` and `cohere` backends refuse a model
+  snapshot that is incomplete or unusable, with `ModelInvalidError`, before
+  anything loads. Before, a partial download or a missing shard could load
+  with random weights. A cache that was interrupted mid-download now fails at
+  start instead.
+- `nemotron` and `cohere` load only their own architecture: `config.json` must
+  be a JSON object whose `model_type` is one the backend serves
+  (`nemotron_asr` or `nemotron_asr_streaming`; `cohere_asr_v2`). A Nemotron
+  override whose config names no `model_type` is refused. The `nemotron` extra
+  now requires `mlx-audio>=0.5.9`, the first release that loads the streaming
+  format; run `uv sync --extra nemotron --inexact` to upgrade.
+- Both also load strictly: a checkpoint missing a parameter fails to load
+  instead of running with that parameter at its random initial value.
+- `config.json` must be a JSON object for every backend that reads it.
+- `kyutai` refuses a local `--model` path; give it a Hub id.
+- A pinned default model id (for example `CohereLabs/cohere-transcribe-2.0`)
+  always loads the Hub snapshot at its pin, even when a directory of the same
+  name exists in the working directory.
+
+To check the snapshot before restarting an agent, run
+`uv run --no-sync python -m stt_server prefetch --backend <backend> --check`.
+If a Hub model is missing, run the same command without `--check` to fetch it.
+For a local checkpoint, repair or replace the files in the model directory.
+The cache check verifies snapshot structure. Use a
+[supervised smoke test](testing.md#supervised-smoke-test) with the same model to
+verify loading and transcription. The [CHANGELOG](../CHANGELOG.md) lists each
+change.

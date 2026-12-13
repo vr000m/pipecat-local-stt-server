@@ -18,6 +18,10 @@ accepts the canonical ``PIPECAT_STT_LABEL`` name or the deprecated
 token is never read from the environment: ``PIPECAT_STT_AUTH_TOKEN`` /
 ``KODA_STT_AUTH_TOKEN`` are REFUSED (a secret in the plist would be readable);
 ``AUTH_TOKEN_FILE`` (a path to a token file) is the supported way.
+
+For the cohere backend only, ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE`` (``clean`` or
+``verbatim``) is written into the plist's ``EnvironmentVariables``; any other value
+is refused.
 """
 
 from __future__ import annotations
@@ -36,7 +40,13 @@ from pathlib import Path
 # traceback.
 try:
     from stt_server.auth import LOOPBACK_HOSTS
+    from stt_server.backends import (
+        BACKENDS,
+        COHERE_TRANSCRIPT_MODES,
+        normalize_cohere_transcript_mode,
+    )
     from stt_server.env import env_first
+    from stt_server.errors import ConfigError
 except ImportError:
     print(
         "error: cannot import stt_server — run this with the project venv "
@@ -50,9 +60,12 @@ DEFAULT_LABEL = "pipecat.stt-server"
 _ABSPATH_RE = re.compile(r"^/[A-Za-z0-9._/+\- @]+$")
 # `@` and `,` carry the moonshine spec grammar `[<arch>][@<lang>[,<lang>...]]`.
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._/@,\-]+$")
-_BACKEND_RE = re.compile(r"^(echo|mlx|parakeet|nemotron|kyutai|moonshine)$")
+# Every name the backend registry knows, and nothing else.
+_BACKEND_NAMES = "|".join(BACKENDS)
+_BACKEND_RE = re.compile(rf"^({'|'.join(map(re.escape, BACKENDS))})$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
 _PORT_RE = re.compile(r"^[0-9]{1,5}$")
+COHERE_MODE_ENV = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
 
 
 def log_basename(label: str) -> str:
@@ -168,7 +181,7 @@ def main() -> None:
         "BACKEND",
         os.environ.get("BACKEND"),
         _BACKEND_RE,
-        "echo|mlx|parakeet|nemotron|kyutai|moonshine",
+        _BACKEND_NAMES,
     )
     model = _require(
         "MODEL",
@@ -176,6 +189,23 @@ def main() -> None:
         _MODEL_RE,
         "alphanumerics / . _ / @ , -",
     )
+    # launchd gives the agent only the plist's environment, so a cohere transcript
+    # mode set for the installer reaches the server only if it is written here.
+    # Normalised and validated by the backend's own rule
+    # (``normalize_cohere_transcript_mode``); blank is unset (``env_first``).
+    cohere_mode: str | None = None
+    if backend == "cohere":
+        raw_mode = env_first(COHERE_MODE_ENV)
+        if raw_mode is not None:
+            try:
+                cohere_mode = normalize_cohere_transcript_mode(raw_mode)
+            except ConfigError:
+                print(
+                    f"error: {COHERE_MODE_ENV}={raw_mode!r} rejected by allowlist "
+                    f"({'|'.join(COHERE_TRANSCRIPT_MODES)})",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
     home = _require("HOME", os.environ.get("HOME"), _ABSPATH_RE, "absolute path")
     log_dir = _require("LOG_DIR", os.environ.get("LOG_DIR"), _ABSPATH_RE, "absolute path")
     plist_dst = _require("PLIST_DST", os.environ.get("PLIST_DST"), _ABSPATH_RE, "absolute path")
@@ -207,6 +237,9 @@ def main() -> None:
         "StandardOutPath": str(Path(log_dir) / f"{basename}.log"),
         "StandardErrorPath": str(Path(log_dir) / f"{basename}.err"),
     }
+
+    if cohere_mode is not None:
+        plist["EnvironmentVariables"][COHERE_MODE_ENV] = cohere_mode
 
     if auth_token_file:
         plist["ProgramArguments"] += ["--auth-token-file", auth_token_file]

@@ -1,7 +1,7 @@
 """Tests for the MLX Whisper backend hallucination-suppression knobs.
 
-Four ``KODA_STT_WHISPER_*`` env-driven kwargs are wired into
-``mlx_whisper.transcribe()``. These tests pin:
+Four ``PIPECAT_STT_WHISPER_*`` env-driven kwargs (``KODA_STT_WHISPER_*`` still
+read as deprecated aliases) are wired into ``mlx_whisper.transcribe()``. These tests pin:
 
   * the four kwargs are forwarded with the documented defaults,
   * env-var overrides flow through to the call,
@@ -86,9 +86,17 @@ class _FakeMLXWhisperModule(types.ModuleType):
 
 
 @pytest.fixture
-def fake_mlx(monkeypatch):
+def fake_mlx(monkeypatch, tmp_path):
+    from _fake_mlx_loader import install, install_whisper_model_holder
+
     fake = _FakeMLXWhisperModule()
     monkeypatch.setitem(sys.modules, "mlx_whisper", fake)
+    fake.model_loads = install_whisper_model_holder(monkeypatch)
+    # Every model id resolves (``_mlx_loader.resolve_checked``) to this complete
+    # snapshot, with no network.
+    fake.snapshot = install(
+        monkeypatch, tmp_path / "hub-snapshot", files=("config.json", "weights.safetensors")
+    )
     # Ensure no leftover env from another test perturbs defaults.
     for k in [
         "KODA_STT_WHISPER_CONDITION_ON_PREVIOUS_TEXT",
@@ -131,7 +139,8 @@ def test_transcribe_forwards_default_suppression_kwargs(fake_mlx, monkeypatch):
     assert kw["logprob_threshold"] == pytest.approx(-1.0)
     assert kw["no_speech_threshold"] == pytest.approx(0.6)
     # Existing kwargs preserved.
-    assert kw["path_or_hf_repo"] == "fake-model"
+    # The snapshot the id resolved to, never the bare id.
+    assert kw["path_or_hf_repo"] == str(fake_mlx.snapshot.root)
     assert kw["language"] == "en"
     assert kw["fp16"] is True
     assert kw["verbose"] is False
@@ -253,33 +262,41 @@ def test_backend_exposes_identity():
     assert backend.model == "fake-model"
 
 
-def test_pinned_default_loads_the_pinned_snapshot_once(fake_mlx, monkeypatch):
+def test_pinned_default_loads_the_pinned_snapshot_once(fake_mlx):
     from stt_server import backends
     from stt_server.backends import mlx_whisper
 
-    calls: list[tuple[str, str | None]] = []
-
-    def fake_snapshot_download(repo, revision=None, **_kw):
-        calls.append((repo, revision))
-        return "/cache/snapshots/pinned"
-
-    monkeypatch.setitem(
-        sys.modules,
-        "huggingface_hub",
-        types.SimpleNamespace(snapshot_download=fake_snapshot_download),
-    )
     backend = MLXWhisperBackend(model=backends.DEFAULT_MLX_MODEL)
     asyncio.run(_run_decode(backend))
     asyncio.run(_run_decode(backend))
 
     pin = backends.PINNED_REVISIONS[backends.DEFAULT_MLX_MODEL]
-    assert calls == [(backends.DEFAULT_MLX_MODEL, pin)]  # resolved once, then cached
-    assert fake_mlx.last_kwargs["path_or_hf_repo"] == "/cache/snapshots/pinned"
+    # Resolved once, then cached; the whole repo, as mlx_whisper downloads it.
+    assert fake_mlx.snapshot.downloads == [(backends.DEFAULT_MLX_MODEL, pin)]
+    assert fake_mlx.snapshot.patterns == [None]
+    assert fake_mlx.last_kwargs["path_or_hf_repo"] == str(fake_mlx.snapshot.root)
     assert mlx_whisper.prefetch_specs(None)[0].revision == pin
 
 
 def test_other_models_are_not_pinned(fake_mlx):
-    assert MLXWhisperBackend(model="x/y")._model_path() == "x/y"
+    assert MLXWhisperBackend(model="x/y")._model_path() == str(fake_mlx.snapshot.root)
+    assert fake_mlx.snapshot.downloads == [("x/y", None)]
     from stt_server.backends import mlx_whisper
 
     assert mlx_whisper.prefetch_specs("x/y")[0].revision is None
+
+
+async def test_cancel_during_the_first_model_load_keeps_no_audio_and_skips_inference(fake_mlx):
+    backend = MLXWhisperBackend(model="x/y")
+    stream = await backend.open_stream(language="en")
+    await stream.feed(_pcm_nonempty())
+    # The cancel lands while the model loads, before the audio is copied.
+    loop = asyncio.get_running_loop()
+    fake_mlx.model_loads.on_load = lambda: asyncio.run_coroutine_threadsafe(
+        stream.cancel(), loop
+    ).result()
+    await stream.end()
+    assert fake_mlx.model_loads.loads == [(str(fake_mlx.snapshot.root), "float16")]
+    assert fake_mlx.last_kwargs == {}  # transcribe never ran
+    assert not stream._buf
+    assert not [e async for e in stream.events()]
