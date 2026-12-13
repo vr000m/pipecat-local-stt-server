@@ -106,7 +106,7 @@ BACKENDS: dict[str, BackendEntry] = {
         "stt_server.backends.nemotron", "NemotronBackend", DEFAULT_NEMOTRON_MODEL
     ),
     "cohere": BackendEntry("stt_server.backends.cohere", "CohereBackend", DEFAULT_COHERE_MODEL),
-    # The kyutai loader fetches by Hub repo id (``hf_hub_download``) only.
+    # The kyutai loader fetches by Hub repo id (``_hub.file_download``) only.
     "kyutai": BackendEntry(
         "stt_server.backends.kyutai",
         "KyutaiBackend",

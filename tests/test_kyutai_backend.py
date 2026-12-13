@@ -264,6 +264,68 @@ def test_kyutai_downloads_at_the_pinned_revision(monkeypatch, tmp_path):
     assert seen == [("config.json", None)]
 
 
+def test_kyutai_fetches_every_file_through_the_hub_seam(monkeypatch, tmp_path):
+    """Every Kyutai file download goes through ``_hub.file_download``: a fake
+    there answers, and ``huggingface_hub.hf_hub_download`` raises if reached."""
+    import types
+
+    from stt_server import _hub, backends
+
+    seen: list[tuple[str, str, str | None]] = []
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        '{"mimi_name": "mimi.safetensors", "moshi_name": "lm.safetensors",'
+        ' "tokenizer_name": "tok.model"}'
+    )
+
+    def fake_file_download(repo, name, *, revision):
+        seen.append((repo, name, revision))
+        return str(cfg)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("hf_hub_download reached outside stt_server._hub")
+
+    monkeypatch.setattr(_hub, "file_download", fake_file_download)
+    core, nn = types.SimpleNamespace(), types.SimpleNamespace()
+    # ``models``/``utils`` stop the load right after the downloads (no real weights).
+    for name, mod in {
+        "mlx": types.SimpleNamespace(core=core, nn=nn),
+        "mlx.core": core,
+        "mlx.nn": nn,
+        "sentencepiece": types.SimpleNamespace(),
+        "moshi_mlx": types.SimpleNamespace(models=None, utils=None),
+        "huggingface_hub": types.SimpleNamespace(hf_hub_download=forbidden),
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    model = backends.DEFAULT_KYUTAI_MODEL
+    with pytest.raises(Exception) as exc:
+        K.KyutaiBackend(model=model)._get_model()
+    assert "hf_hub_download reached" not in str(exc.value)
+    rev = backends.PINNED_REVISIONS[model]
+    assert [n for _, n, _ in seen] == [
+        "config.json",
+        "mimi.safetensors",
+        "lm.safetensors",
+        "tok.model",
+    ]
+    assert all(r == model and v == rev for r, _, v in seen)
+
+
+def test_no_hf_hub_download_outside_the_hub_module():
+    """The Hub seam is ``stt_server/_hub.py``: no other module names the call."""
+    from pathlib import Path
+
+    root = Path(K.__file__).resolve().parents[1]
+    hub = root / "_hub.py"
+    offenders = [
+        str(p.relative_to(root))
+        for p in sorted(root.rglob("*.py"))
+        if p != hub and "hf_hub_download" in p.read_text()
+    ]
+    assert offenders == []
+
+
 def test_prefetch_spec_carries_the_pin():
     from stt_server import backends
 
