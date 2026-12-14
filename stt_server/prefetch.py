@@ -138,14 +138,20 @@ def specs_for(backend: str, model: str | None) -> list[SnapshotSpec]:
 
 def local_specs_for(backend: str, model: str) -> list[SnapshotSpec]:
     """The backend's specs for an explicit local ``model``: the same specs as
-    ``specs_for`` (their ``repo_id`` is the model, which ``resolve_snapshot``
-    reads as a directory), after refusing a backend that takes no local paths."""
-    from .backends import import_backend, local_paths_refused
+    ``specs_for`` (their ``repo_id`` is the model as an explicit path, which
+    ``resolve_snapshot`` reads as a directory), after refusing a backend that
+    takes no local paths.
+
+    The caller has already decided the model is local, so a bare name becomes
+    ``./<name>`` here: ``resolve_snapshot`` derives local-or-Hub from ``repo_id``
+    alone, and a bare name that is missing (or is a pinned default) would
+    otherwise resolve to the Hub repo instead of a missing local directory."""
+    from .backends import import_backend, local_paths_refused, local_reference
 
     loaded = import_backend(backend)
     if not loaded.entry.local_model_paths:
         raise local_paths_refused(backend)
-    return _module_specs(loaded, model)
+    return _module_specs(loaded, local_reference(model))
 
 
 # --- patchable seams -------------------------------------------------------------

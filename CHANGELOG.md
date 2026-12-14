@@ -33,16 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MLX Whisper's check follows its loader: `weights.npz` counts only when
   `weights.safetensors` does not exist. Cohere's `processor_config.json` and
   `hf_quant_config.json`, when present, must be JSON objects.
-- One `language` contract for every backend. The server trims the value and
-  treats blank, null or `auto` as detect (the first update of a session
-  defaults to detect; a later update that omits `language` keeps the last
-  value); a non-string `language` now fails
-  `session.update` with `invalid_config`. Each backend that uses the language
-  matches it against its own code set with one shared ladder (exact,
-  case-insensitive, region cut or unique prefix where the backend allows it); an
-  unsupported code fails that decode with `backend_error`, whose message never
-  quotes the client's value. A commit decodes with the language and options in
-  force at that moment. The `session.updated` echo still returns the
+- One `language` contract for every backend. A non-string `language` now fails
+  `session.update` with `invalid_config`, and each backend matches the value
+  against its own code set with one shared ladder; an unsupported code fails
+  that decode with `backend_error`. A commit decodes with the language and
+  options in force at that moment. The `session.updated` echo still returns the
   client's value. See [language handling](docs/backends.md#language-handling-by-backend).
 - `session.backend_options`: an optional object of backend-specific settings,
   validated strictly against the keys the active backend declares. A
@@ -93,17 +88,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   language. Send `backend_options: {"language_fallback": true}` to keep the old
   behaviour. `auto`, blank, null and a session that never set a language still
   select `en` when served, else the first listed language.
-- Nemotron matches a language code regardless of letter case (`EN` is `en`)
-  when exactly one key matches that way; a checkpoint with keys that differ
-  only in case treats an input matching none exactly as ambiguous and fails
-  it. A bare code with one regional key matches too (`af` is `af-ZA`). For a
-  checkpoint with a prompt dictionary and a prompt kernel, an unrecognised
-  code now fails the decode with `backend_error` on every supported mlx-audio
-  version; on older versions it silently used the checkpoint's default
-  language. A checkpoint whose model ignores the language (no prompt
-  dictionary, or `prompt.num_prompts` of 0) accepts and ignores any code. With
-  no language set, Nemotron sends the checkpoint's `auto` key, else the one key
-  equal to it ignoring case, else an empty string. MLX Whisper now accepts a
+- Nemotron matches a language code in any letter case (`EN` is `en`) and a bare
+  code with one regional key (`af` is `af-ZA`). For a checkpoint with a prompt
+  dictionary and a prompt kernel, an unrecognised code now fails the decode
+  with `backend_error` on every supported mlx-audio version; on older versions
+  it silently used the checkpoint's default language. MLX Whisper now accepts a
   region tag (`en-US` is `en`), which failed before.
 - `check_spec` and `fetch_spec` in `stt_server.prefetch` now take the backend
   name as an argument, and `SnapshotSpec.local_path` is gone. See the

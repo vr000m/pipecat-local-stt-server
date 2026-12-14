@@ -20,13 +20,11 @@ legacy `audio.input.language`). It must be a string or null; any other JSON
 value fails with `invalid_config` and leaves the session unchanged. Blank,
 null or `auto` mean detect, and so does a session that never set a language. An
 update that omits `language` keeps the last value (send `null` to go back to
-detect). The `session.updated` echo returns the value the client sent. The
-backend that uses the language resolves any other value against its own code
-set, and an unsupported one fails that decode with
-`conversation.item.input_audio_transcription.failed` (`backend_error`), whose
-message never quotes the client's value. A backend that ignores the language
-(`echo`, `parakeet`, `kyutai`) accepts and ignores any value. See the
-[per-backend table](backends.md#language-handling-by-backend).
+detect). The `session.updated` echo returns the value the client sent. An
+unsupported code fails that decode with
+`conversation.item.input_audio_transcription.failed` (`backend_error`). Which
+codes each backend accepts is in
+[language handling by backend](backends.md#language-handling-by-backend).
 
 ### Backend options
 
@@ -47,6 +45,11 @@ sends it sees the same echo as before.
 | Backend | Key | Type | Default | Effect |
 |---|---|---|---|---|
 | `moonshine` | `language_fallback` | boolean | `false` | An unserved explicit `language` falls back to the default language (logged) instead of failing the decode. |
+
+`TranscriptionClient.update_session` has no `backend_options` argument yet, so
+a Python client sends the field in its own `session.update` message. A later
+release adds the argument together with a bump of the client version that
+downstream apps pin.
 
 ### Audio buffer limit
 

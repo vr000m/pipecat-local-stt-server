@@ -105,6 +105,29 @@ Matching ignores case when exactly one spelling exists (`EN` selects `en`).
 When a checkpoint has two spellings that differ only in case and neither is an
 exact match, the code fails as ambiguous. The code must still be one the
 backend serves.
+
+Examples, each checked against the code by `tests/test_language_contract.py`
+(Nemotron rows use the pinned default checkpoint; Moonshine rows assume a
+server started with `--model medium-streaming@en,es`):
+
+| Backend | `language` | Result |
+|---|---|---|
+| `mlx` | `en-US` | `en` |
+| `mlx` | `EN` | `en` |
+| `mlx` | `english` | `en` |
+| `mlx` | `xx` | fails |
+| `cohere` | `zh-TW` | `zh` |
+| `cohere` | `pt-BR` | `pt` |
+| `cohere` | `hi-IN` | fails |
+| `nemotron` | `de` | `de` |
+| `nemotron` | `EN` | `en` |
+| `nemotron` | `af` | `af-ZA` |
+| `nemotron` | `en-GB` | `en-GB` |
+| `nemotron` | `ja` | fails |
+| `nemotron` | `en_US` | fails |
+| `moonshine` | `ES-mx` | `es` |
+| `moonshine` | `fr` | fails |
+
 For a blank or `auto` language Nemotron sends the checkpoint's exact `auto` key
 if it has one; else the one key equal to `auto` ignoring case (for example
 `AUTO`); else `""` (the checkpoint's default language), which is also what it
@@ -154,16 +177,11 @@ audio is a float32 array and is never written to a temporary file. mlx-audio spl
 [default uncommitted audio limit](protocol.md#audio-buffer-limit) is 300 s.
 
 - **Languages:** `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`,
-  `pt`, `vi`, `zh`. A client `auto`, blank or null `language`, or a session that
-  never set one, means detect.
-  mlx-audio returns no detected-language label. A BCP-47 tag is reduced to its
-  primary language, case-insensitively, with `-` or `_` as the separator:
-  `en-US` is `en`, `pt-BR` is `pt`, and `zh-CN`, `zh-TW` and `zh-Hant` are all
-  `zh`, the model's only Chinese code (see the shared
-  [language contract](#language-handling-by-backend)). An unsupported
-  language, with or without a region (`hi`, `hi-IN`), fails the decode with
-  `backend_error`. Cohere recommends passing the language for clips under 4 s.
-  On both models, `auto` decoded the 2.2 s English test clip correctly.
+  `pt`, `vi`, `zh`, matched by the shared
+  [language contract](#language-handling-by-backend). mlx-audio returns no
+  detected-language label. Cohere recommends passing the language for clips
+  under 4 s. On both models, `auto` decoded the 2.2 s English test clip
+  correctly.
 - **Snapshot check.** Cohere requires `config.json` with
   `model_type: cohere_asr_v2`, `tokenizer.json`, and top-level
   `model*.safetensors` weights. The weight pattern excludes
@@ -242,15 +260,14 @@ your use is your call.
 
 #### Language fallback
 
-Moonshine has no language identification, so a client `auto`, blank or null
-`language`, or a session that never set one (an update that omits `language`
-keeps the last value), means `en` if served, else the first listed language.
-This is the one exception to "auto means detect". Any other value is matched
-against the served languages (`EN` and `en-US` are `en`). An explicit language outside the served
-set fails the decode with `backend_error`, unless the session sets
-`backend_options: {"language_fallback": true}`: then it is logged as an error
-and the same default language is used, as every unserved code did before 0.7.0.
-Nothing is downloaded for an unserved language either way.
+Moonshine has no language identification, so detect means `en` if served,
+else the first listed language. This is the one exception to "auto means
+detect". An explicit language outside the served set fails the decode, unless
+the session sets `backend_options: {"language_fallback": true}`: then it is
+logged as an error and the same default language is used, as every unserved
+code did before 0.7.0. Nothing is downloaded for an unserved language either
+way. The [language contract](#language-handling-by-backend) has the matching
+rules.
 
 `ja` and `zh` models are downloadable and servable with
 `--model <arch>@ja`, but carry no verified-support claim, and line texts are

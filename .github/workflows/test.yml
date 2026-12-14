@@ -20,13 +20,18 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Sync (base + mlx + parakeet)
-        run: uv sync --extra mlx --extra parakeet
+      - name: Sync (base + mlx + parakeet + nemotron)
+        run: uv sync --extra mlx --extra parakeet --extra nemotron
       - name: Protocol version gate
         run: |
           uv run python -c "from stt_server import protocol; assert protocol.PROTOCOL_VERSION == '0.1', protocol.PROTOCOL_VERSION; print('PROTOCOL_VERSION OK:', protocol.PROTOCOL_VERSION)"
+      # The extras repeat on `uv run` so it keeps the synced environment (see the
+      # kyutai job below). REQUIRE_MLX_AUDIO makes the Nemotron resolver parity
+      # test fail, not skip, if mlx-audio is missing or too old.
       - name: Run tests
-        run: uv run pytest -x
+        env:
+          REQUIRE_MLX_AUDIO: "1"
+        run: uv run --extra mlx --extra parakeet --extra nemotron pytest -x
 
   # Client-only install on Linux, to prove the base package (no MLX/Parakeet)
   # resolves and the protocol/client/server surface tests pass without the

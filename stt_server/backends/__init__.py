@@ -271,6 +271,14 @@ def model_is_local(model: str, backend: str | None = None) -> bool:
     return Path(model).exists()
 
 
+def local_reference(model: str) -> str:
+    """``model`` as an explicit local path: unchanged when it already has a path
+    form (``/``, ``./``, ``../``, ``~``), else ``./<model>``. For a caller that
+    already knows the user asked for a local directory, so the one local-or-Hub
+    decision (``model_is_local``) cannot turn a bare name into a Hub id."""
+    return model if model.startswith(_EXPLICIT_PATH_PREFIXES) else f"./{model}"
+
+
 def local_paths_refused(backend: str) -> ConfigError:
     """The one refusal of a local ``--model`` path by a backend that takes none
     (``local_model_paths=False``), raised by ``prefetch`` and by the backend

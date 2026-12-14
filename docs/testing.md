@@ -27,6 +27,11 @@ The base suite uses fake backend modules and needs no model downloads. Some
 checks need local sockets or platform-specific tools. Inspect skips and
 failures before treating a run as complete.
 
+The test that compares the Nemotron language matcher with mlx-audio's own prompt
+resolver skips when mlx-audio is missing or older than 0.6.10. The macOS CI job
+installs the `nemotron` extra and sets `REQUIRE_MLX_AUDIO=1`, which turns that
+skip into a failure. Set the same variable locally to check that the test runs.
+
 The [live Nemotron test](../tests/test_nemotron_oneshot.py) compares one-shot and
 `generate()` text and decode time on one clip. CI skips it. After an mlx-audio
 lockfile bump, run it on macOS with the Nemotron extra, `say` and `afconvert`,

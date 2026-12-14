@@ -69,6 +69,28 @@ def test_local_paths_flag_drives_prefetch():
                 PF.local_specs_for(name, "/tmp/m")
 
 
+def test_local_specs_never_resolve_a_bare_name_to_the_hub(monkeypatch, tmp_path):
+    """A caller that asks for a local model gets a local answer, even for a bare
+    name that is missing or is a pinned default: ``local_specs_for`` hands
+    ``resolve_snapshot`` an explicit path, so the Hub is never consulted."""
+    from stt_server import _hub
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the Hub was consulted for a local model")
+
+    monkeypatch.setattr(_hub, "snapshot_download", forbidden)
+    monkeypatch.chdir(tmp_path)
+    pinned = next(iter(backends.PINNED_REVISIONS))
+    for name in ("not-a-directory", pinned):
+        (spec, *_) = PF.local_specs_for("mlx", name)
+        assert spec.repo_id == f"./{name}"
+        assert backends.model_is_local(spec.repo_id, "mlx")
+        assert PF.check_spec(spec, "mlx")["cached"] is False
+    # An explicit path form is passed through unchanged.
+    (spec, *_) = PF.local_specs_for("mlx", "../elsewhere")
+    assert spec.repo_id == "../elsewhere"
+
+
 def test_snapshot_spec_is_stdlib_only_and_reexported():
     from stt_server.snapshot import SnapshotSpec
 

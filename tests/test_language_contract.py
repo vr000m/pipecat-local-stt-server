@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -427,18 +428,31 @@ def test_nemotron_without_prompt_dictionary_passes_the_trimmed_string_through(ne
 NEMOTRON_RESOLVER_MIN_MLX_AUDIO = (0, 6, 10)
 
 
+def _skip_unless_required(reason: str):
+    """Skip, except where CI sets ``REQUIRE_MLX_AUDIO=1``: there a missing or old
+    mlx-audio is a failure, so the parity check below cannot silently stop running."""
+    if os.environ.get("REQUIRE_MLX_AUDIO") == "1":
+        pytest.fail(f"REQUIRE_MLX_AUDIO=1 but the parity check cannot run: {reason}")
+    pytest.skip(reason)
+
+
 def test_nemotron_agrees_with_mlx_audio_s_own_resolver(nemotron_backend):
     """Wherever mlx-audio's prompt-key rule accepts an input, the shared matcher
     resolves it to a key with the same prompt index; mlx-audio's rule is the
     case-sensitive subset of ours."""
+    import importlib
+
     from stt_server.backends._mlx_audio import installed_version, meets_floor
 
-    mod = pytest.importorskip("mlx_audio.stt.models.nemotron_asr.nemotron_asr")
+    try:
+        mod = importlib.import_module("mlx_audio.stt.models.nemotron_asr.nemotron_asr")
+    except ImportError as exc:
+        _skip_unless_required(f"mlx-audio's Nemotron module is not importable: {exc}")
     version = installed_version()
     if version is None or not meets_floor(version, NEMOTRON_RESOLVER_MIN_MLX_AUDIO):
-        pytest.skip(f"mlx-audio {version} predates the 0.6.10 prompt-key resolver")
+        _skip_unless_required(f"mlx-audio {version} predates the 0.6.10 prompt-key resolver")
     if not hasattr(getattr(mod, "Model", None), "_resolve_prompt_index"):
-        pytest.skip("this mlx-audio has no private _resolve_prompt_index")
+        _skip_unless_required("this mlx-audio has no private _resolve_prompt_index")
     model = SimpleNamespace(prompt_dictionary=NEMOTRON_PROMPT_DICTIONARY, default_language="auto")
     backend = nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)
     candidates = set(NEMOTRON_PROMPT_DICTIONARY)
@@ -660,3 +674,66 @@ def test_option_schema_of_a_backend_without_one_is_empty():
     assert dict(option_schema_of(_Plain())) == {}
     assert isinstance(_WithOptions(), OptionsBackend)
     assert dict(option_schema_of(_WithOptions())) == {"flag": bool}
+
+
+# ---------------------------------------------------------------------------
+# docs/backends.md: every documented example matches the code
+# ---------------------------------------------------------------------------
+
+_BACKENDS_DOC = Path(__file__).resolve().parent.parent / "docs" / "backends.md"
+_MOONSHINE_DOC_SERVED = ["en", "es"]  # the doc's `--model medium-streaming@en,es`
+
+
+def _documented_examples() -> list[tuple[str, str, str | None]]:
+    """The rows of the ``| Backend | `language` | Result |`` table in
+    ``docs/backends.md`` as (backend, input, expected code or ``None`` for
+    "fails")."""
+    rows: list[tuple[str, str, str | None]] = []
+    in_table = False
+    for line in _BACKENDS_DOC.read_text(encoding="utf-8").splitlines():
+        if line.startswith("| Backend | `language` | Result |"):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        if not line.startswith("|"):
+            break
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if cells[0].startswith("---"):
+            continue
+        backend, value, result = (c.strip("`") for c in cells)
+        rows.append((backend, value, None if result == "fails" else result))
+    return rows
+
+
+def test_the_documented_examples_table_is_found_and_covers_every_matching_backend():
+    rows = _documented_examples()
+    assert {backend for backend, _, _ in rows} == {"mlx", "cohere", "nemotron", "moonshine"}
+    assert any(expected is None for _, _, expected in rows)
+    assert any(expected is not None for _, _, expected in rows)
+
+
+@pytest.mark.parametrize(("backend", "value", "expected"), _documented_examples())
+def test_documented_example_matches_the_code(nemotron_backend, backend, value, expected):
+    def run():
+        if backend == "mlx":
+            from stt_server.backends.mlx_whisper import _normalize_language
+
+            return _normalize_language(value)
+        if backend == "cohere":
+            from stt_server.backends.cohere import _normalize_language
+
+            return _normalize_language(value)
+        if backend == "nemotron":
+            return nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)._resolve_language(value)
+        if backend == "moonshine":
+            from stt_server.backends.moonshine import pick_served_language
+
+            return pick_served_language(value, _MOONSHINE_DOC_SERVED)[0]
+        raise AssertionError(f"documented backend {backend!r} has no checker")
+
+    if expected is None:
+        with pytest.raises(UnsupportedLanguageError):
+            run()
+    else:
+        assert run() == expected
