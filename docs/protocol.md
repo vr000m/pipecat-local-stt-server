@@ -21,9 +21,11 @@ value fails with `invalid_config` and leaves the session unchanged. Blank,
 null or `auto` mean detect, and so does a session that never set a language. An
 update that omits `language` keeps the last value (send `null` to go back to
 detect). The `session.updated` echo returns the value the client sent. The
-backend resolves any other value against its own code set, and an unsupported
-one fails that decode with `conversation.item.input_audio_transcription.failed`
-(`backend_error`), whose message never quotes the client's value. See the
+backend that uses the language resolves any other value against its own code
+set, and an unsupported one fails that decode with
+`conversation.item.input_audio_transcription.failed` (`backend_error`), whose
+message never quotes the client's value. A backend that ignores the language
+(`echo`, `parakeet`, `kyutai`) accepts and ignores any value. See the
 [per-backend table](backends.md#language-handling-by-backend).
 
 ### Backend options
@@ -31,8 +33,10 @@ one fails that decode with `conversation.item.input_audio_transcription.failed`
 `session.update` may carry `session.backend_options`, an object of
 backend-specific settings. The active backend declares the keys it accepts and
 each key's JSON type; validation is strict (`"true"` is not `true`). A
-non-object, an unknown key or a wrong type fails with `invalid_config`, whose
-message lists the accepted keys, and nothing in that update is applied. A
+non-object, an unknown key or a wrong type fails with `invalid_config`, and
+nothing in that update is applied. The non-object and unknown-key messages list
+the accepted keys and their types; the wrong-type message names only the
+offending key and its expected type. No message quotes a client key or value. A
 backend that declares no options accepts only an empty object. A float must be
 finite: `1e400` and `NaN` fail with `invalid_config`. An update that carries
 `backend_options` replaces the previous object (send `{}` to clear it); one

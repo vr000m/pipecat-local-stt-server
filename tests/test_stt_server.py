@@ -2252,6 +2252,10 @@ async def test_both_language_fields_are_each_validated(contract, session):
         {"backend_options": {"flag": "true"}},
         {"backend_options": {"unknown": True}},
         {"backend_options": None},
+        # The rejection comes from turn detection, so the valid-looking language
+        # and options in the same update must not be written either.
+        {"turn_detection": {"type": "server_vad"}},
+        {"audio": {"input": {"turn_detection": {"type": "server_vad"}, "language": "en"}}},
     ],
 )
 async def test_a_rejected_update_changes_no_state(seeded_turn_detection, contract, bad):

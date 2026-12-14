@@ -72,7 +72,7 @@ call in the other backends runs to completion.
 Every backend follows one contract for `language`, in two steps.
 
 1. **The server.** `language` must be a string or null; any other JSON value
-   fails `session.update` with `INVALID_CONFIG` and changes nothing. The value
+   fails `session.update` with `invalid_config` and changes nothing. The value
    is trimmed, and blank, null or `auto` (any case) mean detect, and so does
    a session that never set a language. A later `session.update` that omits
    `language` keeps the last value (send `null` to go back to detect). The
@@ -82,8 +82,10 @@ Every backend follows one contract for `language`, in two steps.
    unique case-insensitive match, else (if the backend cuts regions) the
    primary subtag before the first `-` or `_`, else (if the backend allows
    prefixes) the unique code that starts `<value>-`. No match, or more than one
-   at a step, fails that decode with `BACKEND_ERROR`; the error names the
+   at a step, fails that decode with `backend_error`; the error names the
    backend and its codes, never the client's value, and the session stays open.
+   A backend that ignores the language (`echo`, `parakeet`, `kyutai`) accepts
+   any value and ignores it, so it never fails a decode for the language.
 
 `language` is a hint: the server does not check it against the audio, and what
 a backend does with a code that does not match the audio is backend-defined
@@ -160,7 +162,7 @@ audio is a float32 array and is never written to a temporary file. mlx-audio spl
   `zh`, the model's only Chinese code (see the shared
   [language contract](#language-handling-by-backend)). An unsupported
   language, with or without a region (`hi`, `hi-IN`), fails the decode with
-  `BACKEND_ERROR`. Cohere recommends passing the language for clips under 4 s.
+  `backend_error`. Cohere recommends passing the language for clips under 4 s.
   On both models, `auto` decoded the 2.2 s English test clip correctly.
 - **Snapshot check.** Cohere requires `config.json` with
   `model_type: cohere_asr_v2`, `tokenizer.json`, and top-level
@@ -245,7 +247,7 @@ Moonshine has no language identification, so a client `auto`, blank or null
 keeps the last value), means `en` if served, else the first listed language.
 This is the one exception to "auto means detect". Any other value is matched
 against the served languages (`EN` and `en-US` are `en`). An explicit language outside the served
-set fails the decode with `BACKEND_ERROR`, unless the session sets
+set fails the decode with `backend_error`, unless the session sets
 `backend_options: {"language_fallback": true}`: then it is logged as an error
 and the same default language is used, as every unserved code did before 0.7.0.
 Nothing is downloaded for an unserved language either way.

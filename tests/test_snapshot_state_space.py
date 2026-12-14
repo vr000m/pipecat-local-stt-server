@@ -824,7 +824,8 @@ def test_required_entry_is_derived_from_the_entry_base_so_a_new_class_cannot_dri
 
     # ``__subclasses__`` lists only classes whose module is loaded, so load every
     # module of the package first (the result must not depend on test order). A
-    # module whose optional extra is missing is skipped; any other error is real.
+    # module whose optional third-party extra is missing is skipped; an import
+    # failure inside stt_server itself, or any other error, is real.
     import importlib
     import pkgutil
 
@@ -833,8 +834,11 @@ def test_required_entry_is_derived_from_the_entry_base_so_a_new_class_cannot_dri
     for info in pkgutil.walk_packages(stt_server.__path__, "stt_server."):
         try:
             importlib.import_module(info.name)
-        except ImportError:
-            continue
+        except ImportError as exc:
+            # Only a missing third-party package is an absent optional extra; a
+            # failed import inside stt_server itself is a real defect.
+            if (exc.name or "").split(".")[0] == "stt_server" or not exc.name:
+                raise
 
     # Shipped code is any module of the stt_server package (a backend may define an
     # entry class too). A throwaway subclass defined in a test lingers until
