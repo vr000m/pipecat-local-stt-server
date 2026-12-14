@@ -158,7 +158,7 @@ run failed or was skipped.
 
 Kyutai runs from its own `.venv-kyutai`. Result with every default model cached (mlx 0.32.5,
 mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-13 at
-commit `0cb7a0f`:
+commit `19d4d8c`:
 
 | Backend | Scenarios passed |
 |---|---|
@@ -171,10 +171,8 @@ commit `0cb7a0f`:
 | `moonshine` | 18 of 18 |
 | `kyutai` | 18 of 18 |
 
-The run used an earlier rule for choosing real or delayed warm-up in S9. The
-table records scenario counts for that run. Moonshine and Kyutai have one
-scenario fewer because S0c checks a nonexistent local model path and those
-backends require other model selectors.
+Moonshine and Kyutai have one scenario fewer because S0c checks a nonexistent
+local model path and those backends require other model selectors.
 
 ## References
 

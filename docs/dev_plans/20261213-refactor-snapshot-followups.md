@@ -293,7 +293,7 @@ sequenceDiagram
 - [x] Phase 4: Shared language contract and backend_options (a4d5409)
 - [ ] Phase 5: Real-speech checks (manual gate, waits for user audio)
 - [x] Phase 6: Docs (0cb7a0f)
-- [x] Phase 7: Full smoke and release readiness (smoke target `0cb7a0f`, 2026-12-13)
+- [x] Phase 7: Full smoke and release readiness (smoke re-run on `19d4d8c`, 2026-12-13; first run at `0cb7a0f`)
 - [ ] After the reviews: decision records via `/update-docs`, one approved record at a time (manual)
 
 ## Findings
@@ -311,6 +311,7 @@ sequenceDiagram
 - Phase 6 note: the Phase 4 docstring edit to `stt_server/protocol.py` was reverted in the Phase 6 commit, because `test_branch_diff_does_not_touch_koda_surface` forbids touching the Koda-imported file. `docs/protocol.md` carries the text.
 - Plan drift, 2026-12-13: a `session.update` that omits `language` keeps the last value, so "blank, missing or `auto` mean detect" (Phase 4, Architecture Decisions) describes the value the backend receives and a session that never set a language; the same holds for Moonshine's "missing means the default". The plan text above the marker is unchanged by design; `docs/backends.md`, `docs/protocol.md` and the CHANGELOG carry the shipped wording.
 - Process notes: the Phase 1 and 2 boundary commits lack the `Conducted-By: claude` trailer. Syncing the extras upgraded the `.venv` ruff to the locked 0.17.6, whose default rules report 213 pre-existing findings; lint was checked with `uvx --from ruff==0.15.15`.
+- Holistic follow-ups after the 8-round gauntlet (2026-12-13, grilled): (1) `local_specs_for` passes an explicit path (`./name` for a bare name) so a local request never resolves to a same-named Hub repo; a missing explicit directory still reports `cached: false` as before, so it does not raise. (2) `docs/backends.md` holds the one language examples table and a test checks each row against the code; protocol, migration and CHANGELOG only summarise and link. (3) Hand mutation sweep, 25 mutations over the guard tests this branch added (server update and commit paths, the matcher ladder, option validation, snapshot entries, the resolver, the Hub seam, Moonshine and Nemotron language rules): all 25 fail a test. A first run reported 6 false catches because a same-size edit restored in the same second reused a stale `.pyc`; the rerun used `PYTHONDONTWRITEBYTECODE=1` and a purged cache. (4) macOS CI installs the `nemotron` extra, passes the extras to `uv run` and sets `REQUIRE_MLX_AUDIO=1`; this is unverified until CI runs. (5) `TranscriptionClient.update_session` still has no `backend_options` argument; it needs a Koda pin bump and is a follow-up after 0.7.0.
 
 ## Promoted Decisions
 
@@ -330,11 +331,11 @@ Links to the `docs/decisions/` records `/update-docs` promoted from this plan, o
 
 ### Summary
 
-Phases 1 to 4, 6 and 7 are committed on `feat/snapshot-followups` (`121026a`, `e5104fa`, `66cf2d5`, `a4d5409`, `0cb7a0f`). Phase 5 (real-speech checks) waits for the user's audio or a recorded waiver. The decision records are written by `/update-docs` after the reviews.
+Phases 1 to 4, 6 and 7 are committed on `feat/snapshot-followups` (`121026a`, `e5104fa`, `66cf2d5`, `a4d5409`, `0cb7a0f`). The review gauntlet ran 8 rounds (terminal `non-converge`), its fixes and the holistic follow-ups are committed (`6dfb9bc` to `163e751`, `19d4d8c`), and the four decision records are written (`6c17ff4`). Phase 5 (real-speech checks) waits for the user's audio or a recorded waiver.
 
-Full suite at `0cb7a0f`: 4471 passed, 23 skipped. Ruff 0.15.15 check and format are clean.
+Full suite at `19d4d8c`: 4617 passed, 23 skipped (0cb7a0f: 4471 passed, 23 skipped). Ruff 0.15.15 check and format are clean.
 
-Supervised smoke at `0cb7a0f`, 2026-12-13, all green: echo 14/14, mlx 19/19, parakeet 19/19, nemotron 19/19, cohere 2B 19/19, cohere Nano 19/19, moonshine 18/18, kyutai 18/18. Versions: mlx 0.32.5, mlx-whisper 0.4.3, mlx-audio 0.6.10, parakeet-mlx 0.8.0, moonshine-voice 0.1.6; `.venv-kyutai` has mlx 0.26.5, moshi_mlx 0.3.0, huggingface-hub 0.28.1.
+Supervised smoke at `19d4d8c` (the last commit that changes code), 2026-12-13, all green, same counts as the first run at `0cb7a0f`: echo 14/14, mlx 19/19, parakeet 19/19, nemotron 19/19, cohere 2B 19/19, cohere Nano 19/19, moonshine 18/18, kyutai 18/18. Versions: mlx 0.32.5, mlx-whisper 0.4.3, mlx-audio 0.6.10, parakeet-mlx 0.8.0, moonshine-voice 0.1.6; `.venv-kyutai` has mlx 0.26.5, moshi_mlx 0.3.0, huggingface-hub 0.28.1.
 
 ### Outcomes
 
