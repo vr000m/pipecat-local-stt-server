@@ -46,6 +46,12 @@ class UnsupportedLanguageError(ValueError):
         listed = f" (supported: {codes})" if codes else ""
         super().__init__(f"{backend}: unsupported language{listed}")
         self.backend = backend
+        self.supported = tuple(codes)
+
+    def __reduce__(self):
+        # ``args`` holds the message, not the constructor arguments: without this a
+        # ``copy`` or ``pickle`` round trip would rebuild the message around itself.
+        return (type(self), (self.backend, self.supported))
 
 
 def normalize_language(value: object) -> str | None:
@@ -71,7 +77,10 @@ class LanguageSet:
 
     backend: str
     codes: frozenset[str]
-    aliases: Mapping[str, str] = field(default_factory=dict)
+    # ``hash=False``: a mapping is unhashable, and the frozen dataclass would
+    # otherwise raise ``TypeError`` on ``hash(LanguageSet(...))``. ``eq`` still
+    # compares it.
+    aliases: Mapping[str, str] = field(default_factory=dict, hash=False)
     cut_region: bool = False
     prefix_match: bool = False
 

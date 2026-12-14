@@ -147,6 +147,17 @@ def test_unsupported_language_error_is_a_value_error_naming_the_backend():
     assert "'en'" in str(exc.value) and "'fr'" in str(exc.value)
 
 
+def test_unsupported_language_error_survives_copy_and_pickle():
+    import copy
+    import pickle
+
+    original = UnsupportedLanguageError("somebackend", {"en", "fr"})
+    # Round trip of an object built here, not data from an untrusted source.
+    for clone in (copy.copy(original), pickle.loads(pickle.dumps(original))):
+        assert str(clone) == str(original)
+        assert clone.backend == "somebackend" and clone.supported == ("en", "fr")
+
+
 _HOSTILE = [
     "xx-secret-lang",
     "y" * 10_000,

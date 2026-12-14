@@ -102,7 +102,7 @@ Moonshine cannot detect a language; see [Language fallback](#language-fallback).
 
 Backend-specific behaviour is set through `session.backend_options`, an object
 validated against the keys the active backend declares; see
-[the protocol](protocol.md#client-to-server-events). Only Moonshine declares one
+[the protocol](protocol.md#backend-options). Only Moonshine declares one
 (`language_fallback`).
 
 ### Nemotron

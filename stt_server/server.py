@@ -51,6 +51,7 @@ from websockets.asyncio.server import (
 
 from . import protocol as P
 from ._peercred import peer_uid
+from .auth import LOOPBACK_HOSTS
 from .backend import (
     BackendStream,
     EchoBackend,
@@ -62,7 +63,6 @@ from .backend import (
     option_schema_of,
 )
 from .backends._language import UnsupportedLanguageError, normalize_language
-from .auth import LOOPBACK_HOSTS
 from .errors import ConfigError
 
 # OpenAI Realtime groups errors into a coarse "type" field (e.g.
@@ -1717,7 +1717,14 @@ class TranscriptionServer:
             # without making clients track server-minted ids.
             payload["previous_event_id"] = client_event_id
         await self._send(ws, state, payload)
-        decode_task = asyncio.create_task(self._run_decode(ws, state, audio, item))
+        # The session's language and options are read here, at commit, not when the
+        # task first runs: a ``session.update`` already queued behind this commit
+        # must not change how this audio is decoded.
+        language = state.config.get("language")
+        options = dict(state.config.get("backend_options") or {})
+        decode_task = asyncio.create_task(
+            self._run_decode(ws, state, audio, item, language=language, options=options)
+        )
         state.in_flight_task = decode_task
         self._track(decode_task, "session")  # live work from creation (the one registry)
 
@@ -1754,6 +1761,9 @@ class TranscriptionServer:
         state: _SessionState,
         audio: bytes,
         item_id: str,
+        *,
+        language: Any = None,
+        options: dict[str, Any] | None = None,
     ) -> None:
         stream: BackendStream | None = None
         try:
@@ -1761,11 +1771,10 @@ class TranscriptionServer:
             # the stream gets a trimmed string, or ``None`` for blank/``"auto"``
             # (detect). The backend matches it against its own ``LanguageSet``
             # (stage 2) and raises ``UnsupportedLanguageError`` on no match.
-            language = normalize_language(state.config.get("language"))
+            # ``language`` and ``options`` are the session's values at commit.
+            language = normalize_language(language)
             if isinstance(self._backend, OptionsBackend):
-                stream = await self._backend.open_stream(
-                    language=language, options=dict(state.config.get("backend_options") or {})
-                )
+                stream = await self._backend.open_stream(language=language, options=options or {})
             else:
                 stream = await self._backend.open_stream(language=language)
             state.current_stream = stream

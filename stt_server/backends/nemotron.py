@@ -177,9 +177,9 @@ class _NemotronStream(BufferedDecodeStream):
         try:
             # ``frombuffer`` needs a whole number of int16 samples.
             return _oneshot.transcribe_oneshot(model, pcm[: len(pcm) & ~1], lang)
-        except Exception as exc:  # noqa: BLE001 -- includes a bad client ``language``
+        except Exception as exc:  # noqa: BLE001 -- any failure means "use generate()"
             # The type name only: mlx-audio's messages (and so any traceback) can
-            # quote the client's ``language``.
+            # quote the language it was given.
             if not self._is_cancelled():
                 logger.warning(
                     "nemotron: one-shot decode failed (%s); falling back to generate()",
