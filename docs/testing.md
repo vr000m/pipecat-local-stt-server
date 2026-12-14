@@ -20,8 +20,11 @@ From a checkout with `uv sync --inexact` completed:
 ```bash
 uv run --no-sync ruff format
 uv run --no-sync ruff check
-uv run --no-sync python -m pytest -q
+uv run --no-sync python3 -m pytest -q
 ```
+
+Use `python3` for the full suite. The installer tests exercise an interpreter
+override, and the `python` path in `.venv` is also the installer's default.
 
 The base suite uses fake backend modules and needs no model downloads. Some
 checks need local sockets or platform-specific tools. Inspect skips and
@@ -104,9 +107,10 @@ environment's interpreter:
 The script needs audio for both echo and real-model checks. Use macOS `say`
 and `afconvert` or pass `--wav` with a 16 kHz mono PCM16 clip. A failed scenario
 returns exit 1. If the script cannot confirm the model is cached, it exits 2.
-Check the scenario summary for coverage. The transcription checks (S2, and S2b
-with `language` set to `auto`) require the words "smoke" and "test" from the
-default clip. Echo and a `--wav` clip only need non-empty text.
+Check the scenario summary for coverage. S2 uses the session default, and S2b
+sets `language` to `auto`. With a real model and the generated clip, both check
+that the transcript contains `smoke` and `test`. With echo or a custom `--wav`,
+the transcript check accepts any non-empty text. S2 also checks `server.status`.
 [Prefetch the model](backends.md#prefetching-and-cache-checks) first, using
 the same backend and repository ID.
 
@@ -156,9 +160,14 @@ whose model is not cached prints a `smoke:` line saying nothing was run,
 followed by `exit 2` and the command. The block's own status is nonzero if any
 run failed or was skipped.
 
-Kyutai runs from its own `.venv-kyutai`. Result with every default model cached (mlx 0.32.5,
-mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-14 at
-commit `50d7748` (code unchanged since `7343a7b`):
+### Recorded 0.7.0 smoke run
+
+This run used the generated macOS `say` clip and cached models on 2026-12-14
+at commit `50d7748`, with the same code as `7343a7b`. The main environment used
+mlx 0.32.5, mlx-audio 0.6.10, and parakeet-mlx 0.8.0. Kyutai used its own
+`.venv-kyutai`. The table records supervised lifecycle and transcription smoke
+coverage. The [recorded-speech check](dev_plans/20261213-refactor-snapshot-followups.md#findings)
+remains open for Cohere's transcript modes and short non-English clips.
 
 | Backend | Scenarios passed |
 |---|---|

@@ -7,8 +7,8 @@ Nemotron results describe specific environments and clips.
   error rate and commit-to-result latency across two live servers.
 - [Moonshine latency](#moonshine-latency) measures paced commit-to-result
   latency on one live server and library flush time in-process.
-- [Regression check against main](#regression-check-against-main-070) compares
-  all seven backends on `main` and the 0.7.0 branch.
+- [0.7.0 snapshot follow-up comparison](#070-snapshot-follow-up-comparison)
+  records seven model configurations before and after the PR #29 code changes.
 - [Recorded decode timings](#recorded-decode-timings) cover warm in-process
   decode and memory for Cohere and Nemotron.
 
@@ -19,6 +19,13 @@ sends the same corpus to both endpoints without real-time pacing. It reports
 per-utterance and aggregate word error rate (WER) and latency from commit to the
 terminal transcription event. It checks that each endpoint answers and reports
 the expected backend before benchmarking.
+
+The mean and median WER for each backend use its successful decodes with a
+`.txt` reference. Clips without a reference contribute latency only. Failed
+decodes count towards `failures` and are excluded from both aggregates, so the
+two summaries can cover different clips. Check the failure counts and compare
+per-utterance results for clips both backends completed. The command can exit
+zero even if every decode failed. Check the report before using the results.
 
 If the endpoints require authentication, set `STT_WS_TOKEN`. The script uses
 that one token for both endpoints.
@@ -39,11 +46,11 @@ uv run --no-sync python scripts/benchmark_asr_ab.py --corpus path/to/corpus \
     --json-out path/to/corpus/asr_ab.json
 ```
 
-The corpus is a directory of same-stem `.wav` (16 kHz mono PCM16) and `.txt`
-reference-transcript pairs. Use synthetic or consented recordings and keep the
-corpus outside the repo. The script refuses corpora under `docs/benchmarks` and
-`~/koda-data` unless `--allow-pii-corpus` is passed. The JSON report includes
-per-utterance text, so keep it with the corpus.
+The corpus is a directory of `.wav` files (16 kHz mono PCM16) with optional
+same-stem `.txt` reference transcripts. Use synthetic or consented recordings
+and keep the corpus outside the repo. The script refuses corpora under
+`docs/benchmarks` and `~/koda-data` unless `--allow-pii-corpus` is passed. The
+JSON report includes per-utterance text, so keep it with the corpus.
 
 ## Moonshine latency
 
@@ -67,19 +74,31 @@ Use `--socket <path>` for a Unix socket endpoint, `--auth-token-file` or
 The script verifies the reported backend before sending audio and fails on a
 server error or a 60 s wait for a terminal event.
 
-## Regression check against main (0.7.0)
+The wire result uses the model served by the agent. The flush test loads a
+separate English `medium-streaming` model by default. When comparing against an
+English agent that serves a different streaming architecture, pass that
+architecture with `--arch` to match it in the flush test. Use `--skip-flush`
+to measure only the wire path. A custom PCM16 WAV must cover the longest
+requested length.
 
-Measured on 2026-12-14 to confirm the 0.7.0 snapshot and language changes did
-not slow decoding. The harness started one supervised-style server per backend
-on `main` (`1a5105e`) and then on the branch head (`7343a7b`), and sent three
-synthetic macOS `say` clips (4.8 s, 14.4 s, 73.2 s, 16 kHz mono) through the
-Unix-socket client. Each figure is the p50 of five warm commit-to-completed
-decodes after one discarded decode, in seconds. The 4.8 s clip is sent with
-`language` unset; with `language=en` it was within noise on every backend.
-The harness is not committed. Same machine, mlx 0.32.5, mlx-audio 0.6.10,
-parakeet-mlx 0.8.0, Apple silicon.
+<a id="regression-check-against-main-070"></a>
 
-| Backend | 4.8 s main / head | 14.4 s main / head | 73.2 s main / head | RSS main / head |
+## 0.7.0 snapshot follow-up comparison
+
+On 2026-12-14, the harness started supervised-style servers for six ASR
+backends at the PR #28 merge (`1a5105e`) and at the last code commit in PR #29
+(`7343a7b`), with two models for Cohere. Both revisions are part of 0.7.0. It
+sent three synthetic macOS `say` clips
+(4.8 s, 14.4 s, and 73.2 s, 16 kHz mono) through the Unix-socket client. Each
+latency is the median of five warm commit-to-completed decodes after one
+discarded decode. The 4.8 s column uses `language` unset. Both revisions ran on
+the same Apple silicon machine. The recorded versions were mlx 0.32.5,
+mlx-audio 0.6.10, and parakeet-mlx 0.8.0.
+
+Each cell shows `1a5105e` / `7343a7b`. Latency is in seconds. For RSS, the
+harness took one process reading per configuration at each revision.
+
+| Backend and model | 4.8 s clip | 14.4 s clip | 73.2 s clip | RSS |
 |---|---|---|---|---|
 | `mlx` | 1.00 / 0.75 | 3.22 / 3.07 | 1.95 / 2.06 | 1792 / 1790 MB |
 | `parakeet` | 0.20 / 0.19 | 0.26 / 0.27 | 1.00 / 0.99 | 822 / 1020 MB |
@@ -89,16 +108,16 @@ parakeet-mlx 0.8.0, Apple silicon.
 | `moonshine` | 0.33 / 0.31 | 0.92 / 0.90 | 4.91 / 4.76 | 1012 / 1052 MB |
 | `kyutai` | 1.59 / 1.41 | 3.96 / 3.62 | 16.7 / 16.3 | 2404 / 2398 MB |
 
-No backend moved by more than the run-to-run spread. The largest relative
-changes are small absolute gaps: Nemotron on the 4.8 s clip (+25 ms, and the
-`language=en` run of the same clip was 4 ms faster on head), and `mlx` on the
-4.8 s clip (faster on head). The transcript text was identical on every
-backend except `mlx` on the 14.4 s clip: Whisper's temperature fallback gives
-different text between runs on this repetitive synthetic clip, on `main` (four
-variants in five runs) and on the branch (three), so it is not a regression.
-Parakeet's RSS differs by about 200 MB between the two runs; the mlx-audio and
-parakeet-mlx versions were the same, and the figure is one sample taken after
-the run, so treat it as noise unless it repeats.
+On the 73.2 s clip, Nemotron's median rose from 5.46 s to 5.83 s. On the 4.8 s
+clip, Whisper's median fell from 1.00 s to 0.75 s. Parakeet's RSS rose from
+822 MB to 1020 MB with the same mlx-audio and parakeet-mlx versions. The table
+records point-in-time results. Assessing whether the differences persist would
+require repeated runs with saved samples. The harness and individual timings
+are absent from the repository.
+
+The transcripts matched across revisions except for Whisper on the 14.4 s clip.
+Whisper's temperature fallback produced four variants in five runs at
+`1a5105e` and three at `7343a7b`.
 
 ## Recorded decode timings
 
