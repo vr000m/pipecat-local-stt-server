@@ -410,7 +410,7 @@ def test_nemotron_without_prompt_dictionary_passes_the_trimmed_string_through(ne
     assert backend._resolve_language(None) == "auto"
 
 
-# The resolver accepts prompt keys case-sensitively from this release on; the
+# From mlx-audio 0.6.10 on the resolver accepts prompt keys case-sensitively; the
 # ``hasattr`` check below detects the private method, not the version.
 NEMOTRON_RESOLVER_MIN_MLX_AUDIO = (0, 6, 10)
 
@@ -437,6 +437,9 @@ def test_nemotron_agrees_with_mlx_audio_s_own_resolver(nemotron_backend):
         try:
             index = mod.Model._resolve_prompt_index(model, lang)
         except ValueError:
+            # Only a non-exact spelling may be rejected upstream: every exact key
+            # is one the server passes on as is.
+            assert lang not in NEMOTRON_PROMPT_DICTIONARY, lang
             continue
         assert NEMOTRON_PROMPT_DICTIONARY[backend._resolve_language(lang)] == index, lang
         compared += 1
@@ -456,6 +459,27 @@ def test_nemotron_no_language_selects_the_checkpoints_own_auto_key(
     backend = nemotron_backend(keys)
     assert backend._resolve_language(value) == (auto_key if auto_key is not None else "")
     assert backend._default_language() == (auto_key if auto_key is not None else "")
+
+
+@pytest.mark.parametrize("value", [None, "", "auto", "AUTO"])
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        (["auto", "en"], "auto"),
+        (["AUTO", "en"], "AUTO"),
+        (["Auto", "en"], "Auto"),
+        (["auto", "Auto"], "auto"),  # the exact spelling wins, as in mlx-audio
+        (["AUTO", "Auto"], ""),  # ambiguous: left to the checkpoint default
+        (["auto-US", "fr"], ""),  # a prefix match would pick the regional key
+        (["en", "fr"], ""),
+    ],
+)
+def test_nemotron_default_language_is_an_exact_key_never_a_prefix_match(
+    nemotron_backend, keys, expected, value
+):
+    backend = nemotron_backend({k: i for i, k in enumerate(keys)})
+    assert backend._resolve_language(value) == expected
+    assert backend._default_language() == expected
 
 
 @pytest.mark.parametrize(

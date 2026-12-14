@@ -53,7 +53,7 @@ from ..snapshot import (
 )
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
-from ._language import LanguageSet, UnsupportedLanguageError, match_language, normalize_language
+from ._language import LanguageSet, match_language, normalize_language
 from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
 from ._mlx_loader import load_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
@@ -110,9 +110,10 @@ DEFAULT_NEMOTRON_LANGUAGE = "auto"
 _BYTES_PER_SECOND = AUDIO_SAMPLE_RATE_HZ * AUDIO_SAMPLE_WIDTH_BYTES * AUDIO_CHANNELS
 
 
-# A model object without the attribute (a test double) counts as having a kernel;
-# mlx-audio's own model always defines it, ``None`` when ``num_prompts`` is 0.
-_HAS_KERNEL = object()
+# A model object without ``prompt_kernel`` (a test double) keeps its language set,
+# which is the behaviour before the kernel check existed. mlx-audio's own model
+# always defines the attribute, ``None`` when ``num_prompts`` is 0.
+_MISSING = object()
 
 
 def nemotron_language_set(model) -> LanguageSet | None:
@@ -127,7 +128,7 @@ def nemotron_language_set(model) -> LanguageSet | None:
     keys = getattr(model, "prompt_dictionary", None)
     if not isinstance(keys, dict) or not keys:
         return None
-    if getattr(model, "prompt_kernel", _HAS_KERNEL) is None:
+    if getattr(model, "prompt_kernel", _MISSING) is None:
         return None
     return LanguageSet(
         "nemotron", frozenset(k for k in keys if isinstance(k, str)), prefix_match=True
@@ -285,8 +286,9 @@ class NemotronBackend(DecodeGuardMixin):
     def _default_language(self) -> str:
         """What to send when the client names no language (after the model loaded).
 
-        The checkpoint's own spelling of ``DEFAULT_NEMOTRON_LANGUAGE`` (the shared
-        matcher is case-insensitive, so a checkpoint may key it ``AUTO``), or
+        The checkpoint's own spelling of ``DEFAULT_NEMOTRON_LANGUAGE`` (a checkpoint
+        may key it ``AUTO``): an exact key, else the one key equal ignoring case.
+        Never a prefix match, which would turn ``"auto"`` into a regional ``"auto-US"``.
         ``DEFAULT_NEMOTRON_LANGUAGE`` itself when mlx-audio ignores the language.
         Otherwise ``""``: mlx-audio treats it as "no language" and takes the
         checkpoint's own ``default_language`` (``language or self.default_language``),
@@ -295,10 +297,10 @@ class NemotronBackend(DecodeGuardMixin):
         lset = self._language_set
         if lset is None:
             return DEFAULT_NEMOTRON_LANGUAGE
-        try:
-            return match_language(DEFAULT_NEMOTRON_LANGUAGE, lset)
-        except UnsupportedLanguageError:
-            return ""
+        if DEFAULT_NEMOTRON_LANGUAGE in lset.codes:
+            return DEFAULT_NEMOTRON_LANGUAGE
+        folded = sorted(c for c in lset.codes if c.lower() == DEFAULT_NEMOTRON_LANGUAGE)
+        return folded[0] if len(folded) == 1 else ""
 
     def _resolve_language(self, language: str | None) -> str:
         """The ``prompt_dictionary`` key for ``language`` (after the model loaded).

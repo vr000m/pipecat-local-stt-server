@@ -561,7 +561,13 @@ def test_the_probe_runs_once_at_model_load_in_the_default_language(backend_env):
 
 
 @pytest.mark.parametrize(
-    ("keys", "expected"), [({"en": 0, "auto": 1}, "auto"), ({"en": 0}, ""), (None, "auto")]
+    ("keys", "expected"),
+    [
+        ({"en": 0, "auto": 1}, "auto"),
+        ({"en": 0}, ""),
+        ({"auto-US": 0, "fr": 1}, ""),
+        (None, "auto"),
+    ],
 )
 def test_the_probe_and_default_decodes_use_a_language_the_checkpoint_accepts(
     backend_env, keys, expected

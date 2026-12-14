@@ -316,13 +316,17 @@ async def _capture_session_echo(extra_session: dict | None) -> dict[str, dict]:
                 )
             wanted = {P_new.EVT_SESSION_UPDATED, P_new.EVT_TRANSCRIPTION_SESSION_UPDATED}
             seen: dict[str, dict] = {}
-            async for ev in client.events():
-                assert ev.get("type") != P_new.EVT_ERROR, ev
-                if ev.get("type") in wanted:
-                    seen[ev["type"]] = _normalize(ev)
-                    if set(seen) == wanted:
-                        return seen
-            raise AssertionError("server closed before both session echoes")
+
+            async def _read_echoes() -> dict[str, dict]:
+                async for ev in client.events():
+                    assert ev.get("type") != P_new.EVT_ERROR, ev
+                    if ev.get("type") in wanted:
+                        seen[ev["type"]] = _normalize(ev)
+                        if set(seen) == wanted:
+                            return seen
+                raise AssertionError("server closed before both session echoes")
+
+            return await asyncio.wait_for(_read_echoes(), timeout=5.0)
         finally:
             await client.close()
     finally:

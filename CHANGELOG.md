@@ -44,9 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   client's value. See [language handling](docs/backends.md#language-handling-by-backend).
 - `session.backend_options`: an optional object of backend-specific settings,
   validated strictly against the keys the active backend declares. A
-  non-object, an unknown key or a wrong type fails with `INVALID_CONFIG` and
-  changes nothing; each update replaces the object, and the echo includes it
-  only once set. The first key is Moonshine's `language_fallback`. See
+  non-object, an unknown key, a wrong type or a non-finite float (`1e400`,
+  `NaN`) fails with `INVALID_CONFIG` and changes nothing; an update that
+  carries the object replaces it, and the echo includes it only once set. The
+  first key is Moonshine's `language_fallback`. See
   [backend options](docs/protocol.md#backend-options).
 - `just stt-install cohere` installs the Cohere LaunchAgent: the justfile maps it
   to label `pipecat.stt-server.cohere` and port 10065, runs it from the main

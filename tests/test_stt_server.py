@@ -2168,6 +2168,15 @@ async def test_both_language_fields_second_wins(contract):
     assert backend.opened[-1][0] == "en"
 
 
+async def test_an_update_without_language_keeps_the_last_language(contract):
+    backend, c = contract
+    await _update(c, _lang_session("input_audio_transcription", "fr"))
+    ev = await _update(c, {"turn_detection": None})
+    assert ev["session"]["input_audio_transcription"]["language"] == "fr"
+    await _commit_once(c)
+    assert backend.opened[-1][0] == "fr"
+
+
 async def test_a_decode_uses_the_language_and_options_in_force_at_commit(contract, monkeypatch):
     """A ``session.update`` applied after a commit must not change how the committed
     audio is decoded: the session values are read at commit. The decode is held at

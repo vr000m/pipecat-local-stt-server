@@ -1255,6 +1255,21 @@ async def _next_of_types(client, types: set[str], *, timeout=5.0) -> dict:
     return await asyncio.wait_for(_read(), timeout=timeout)
 
 
+async def _events_until_terminal(client, *, timeout=5.0) -> list[dict]:
+    """Every event up to the first ``completed``/``failed``, within ``timeout``."""
+    from stt_server import protocol as P
+
+    async def _read() -> list[dict]:
+        seen: list[dict] = []
+        async for ev in client.events():
+            seen.append(ev)
+            if ev["type"] in (P.EVT_TRANSCRIPT_COMPLETED, P.EVT_TRANSCRIPT_FAILED):
+                return seen
+        raise RuntimeError("socket closed before a terminal transcript event")
+
+    return await asyncio.wait_for(_read(), timeout=timeout)
+
+
 async def _wire_commit(backend) -> list[dict]:
     """One real session: append + commit; every event up to ``completed``/``failed``."""
     from stt_server import protocol as P
@@ -1265,12 +1280,7 @@ async def _wire_commit(backend) -> list[dict]:
         await _next_of_types(c, {P.EVT_SESSION_UPDATED})
         await c.send_audio(pcm(SAMPLE_RATE_HZ))
         await c.commit()
-        seen: list[dict] = []
-        async for ev in c.events():
-            seen.append(ev)
-            if ev["type"] in (P.EVT_TRANSCRIPT_COMPLETED, P.EVT_TRANSCRIPT_FAILED):
-                break
-        return seen
+        return await _events_until_terminal(c)
     finally:
         await c.close()
         await srv.shutdown()
@@ -1288,12 +1298,7 @@ async def _wire_commit_with(backend, session: dict) -> tuple[dict, list[dict]]:
         ack = await _next_of_types(c, {P.EVT_SESSION_UPDATED, P.EVT_ERROR})
         await c.send_audio(pcm(SAMPLE_RATE_HZ))
         await c.commit()
-        seen: list[dict] = []
-        async for ev in c.events():
-            seen.append(ev)
-            if ev["type"] in (P.EVT_TRANSCRIPT_COMPLETED, P.EVT_TRANSCRIPT_FAILED):
-                break
-        return ack, seen
+        return ack, await _events_until_terminal(c)
     finally:
         await c.close()
         await srv.shutdown()

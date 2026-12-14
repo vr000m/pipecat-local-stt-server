@@ -99,7 +99,9 @@ and mlx-audio 0.6.10 (2026-12-11):
 
 Case never matters: `EN` is `en` on every backend that uses the language.
 Nemotron sends the checkpoint's own `auto` key for a blank or `auto` language,
-or `""` (the checkpoint's default language) when it has none.
+or `""` (the checkpoint's default language) when it has none. When mlx-audio
+ignores the language (no prompt dictionary, or no prompt kernel) it sends
+`auto` and the library ignores it.
 Moonshine cannot detect a language; see [Language fallback](#language-fallback).
 
 Backend-specific behaviour is set through `session.backend_options`, an object
