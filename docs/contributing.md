@@ -152,10 +152,34 @@ Keep backend selection rows short. Put shared model-cache rules under
 describe backend-specific requirements under that backend. Keep a smoke
 command, its prerequisites, and its outcomes together in Testing. Put
 implementation details in the harness reference and dated test evidence in the
-relevant [development plan](dev_plans/). When recording benchmark results, state
-the model revision, runtime versions, hardware, inputs, and measured interval
-when known. Distinguish process RSS from allocator figures and mark the scope
-of any unverified result.
+relevant [development plan](dev_plans/).
+
+### How much detail to include
+
+Put the reader's first action near the top of a procedure. Use the shortest
+example that works as written, with the prerequisites and expected result
+needed to run it. Add an example for a variation when it changes the steps or
+the result. Keep defaults, limits, and recovery steps next to the command they
+affect. Explain the reason for a setting when it helps the reader choose it or
+diagnose a failure.
+
+### Evidence for commands and results
+
+- Verify an example using the stated working directory, interpreter, and
+  flags. State which output confirms success when exit zero can also mean a
+  skip, a cache miss, or a report with failed decodes. For a command you
+  verified through CLI help, a syntax check, or stubs, record that scope.
+- For benchmarks, record the code and model revisions, hardware, runtime
+  versions, inputs, timing boundary, and run count. Explain warm-up, the
+  aggregate, and which failures it excludes. Use the same successful clips
+  when comparing WER across backends. Distinguish process RSS from allocator
+  figures. Report observed values from single runs or medians alone. Claims
+  about regressions or run-to-run variation need repeated samples and their
+  spread.
+- For smoke results, identify the scenario, backend and model, and audio
+  input. Distinguish generated or recorded speech, live or stubbed execution,
+  and checking for a non-empty response or for expected words. Report skipped
+  cases separately from passes.
 
 ### How to review an update
 

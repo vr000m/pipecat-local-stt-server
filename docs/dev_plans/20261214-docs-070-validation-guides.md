@@ -12,6 +12,8 @@
   inputs, and comparisons those results cover.
 - Match the operator commands and language guidance to the shipped CLI and
   protocol. Keep the existing guide anchors.
+- Put guidance on length, detail, and evidence in the contributor guide and
+  link to it from the repository's agent instructions.
 - Record that PRs #28 and #29 shipped in `v0.7.0`. Track the recorded-speech
   check in the [snapshot follow-up plan](20261213-refactor-snapshot-followups.md#findings).
 
