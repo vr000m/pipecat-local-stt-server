@@ -205,13 +205,11 @@ Keep `CHANGELOG.md` bullets to about 40 words: say what changed and what a user
 must do. Put mechanisms, rationale, and error cases in the relevant guide or
 dev plan, and link to them.
 
-GitHub release notes repeat the changelog section, with three changes. Open
-them with a short paragraph that says what the release adds and what changes
-for users. Add an upgrade note when a default or behaviour changes. Put each
-bullet on one line: `CHANGELOG.md` wraps at about 80 columns, and GitHub shows
-those single newlines as line breaks, so a pasted section renders ragged. Join
-the wrapped lines before running `gh release create`, and compare the published
-body with the previous release.
+Cut GitHub releases with `/skein:release`, which builds the title and body from
+the changelog section. `.release-template.json` sets the shape: it adds the
+What's New summary and drops the Internal and Documentation sections. Keep the
+notes direct by keeping the changelog bullets short. Compare the published body
+with the previous release before announcing it.
 
 ## Verification
 
