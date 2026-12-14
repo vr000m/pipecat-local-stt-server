@@ -91,11 +91,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moonshine fails the decode with `BACKEND_ERROR` for an explicit language it
   does not serve, instead of logging it and falling back to the default
   language. Send `backend_options: {"language_fallback": true}` to keep the old
-  behaviour. `auto`, blank and missing still select `en` when served, else the
-  first listed language.
-- Nemotron accepts a language code in any case (`EN` is `en`); before, codes
-  were case-sensitive and `EN` failed. MLX Whisper now accepts a region tag
-  (`en-US` is `en`), which failed before.
+  behaviour. `auto`, blank, null and a session that never set a language still
+  select `en` when served, else the first listed language.
+- Nemotron accepts a language code in any case (`EN` is `en`) and a bare code
+  with one regional key (`af` is `af-ZA`). An unrecognised code now fails the
+  decode with `BACKEND_ERROR` on every supported mlx-audio version; on older
+  versions it silently used the checkpoint's default language. MLX Whisper now
+  accepts a region tag (`en-US` is `en`), which failed before.
 - Sped up the stubbed `scripts/smoke_launchd.py` tests: the test wrapper
   shortens the 60 s agent-answer timeout to 5 s, so five tests take about 12 s
   each instead of 122 s. Production code is unchanged.

@@ -94,15 +94,17 @@ and mlx-audio 0.6.10 (2026-12-11):
 |---|---|---|---|---|
 | `mlx` | mlx-whisper's 100 codes, plus its language names (`english`) | Yes (`en-US` is `en`) | No | Forces that language: `en` on French audio returns an English translation. |
 | `parakeet` | Ignores `language` | | | Always detects; French audio decodes with any value. |
-| `nemotron` | The model's `prompt_dictionary` keys (121 on the pinned default) | No: `en-GB` and `en-US` are different prompts | Yes (`de` is `de-DE`; `ja` matches `ja-JA` and `ja-JP`, so it fails) | Used as a prompt: `fr` on English audio returns an empty transcript, not an error. |
+| `nemotron` | The model's `prompt_dictionary` keys (121 on the pinned default) | No: `en-GB` and `en-US` are different prompts | Yes, only when no exact or case-insensitive key matches (`af` is `af-ZA`; `ja` matches `ja-JA` and `ja-JP`, so it fails; `de` is an exact key on the pinned default, so it is `de`) | Used as a prompt: `fr` on English audio returns an empty transcript, not an error. |
 | `cohere` | The 14 codes [below](#cohere) | Yes (`zh-TW` is `zh`) | No | A hint: a wrong one still decoded French audio correctly on Nano. |
 | `kyutai` | Ignores `language` | | | The model handles English and French itself. |
 | `moonshine` | The served languages | Yes | No | Selects that language's model: an English model turns French audio into plausible but wrong English. |
 
 Case never matters: `EN` is `en` on every backend that uses the language.
-Nemotron sends the checkpoint's own `auto` key for a blank or `auto` language,
-or `""` (the checkpoint's default language) when it has no `auto` key or more
-than one case spelling of it (for example `AUTO` and `Auto`). When mlx-audio
+For a blank or `auto` language Nemotron sends the checkpoint's exact `auto` key
+if it has one; else the one key equal to `auto` ignoring case (for example
+`AUTO`); else `""` (the checkpoint's default language), which is also what it
+sends when there is no such key or when two or more case spellings exist and
+none is exactly `auto` (for example `AUTO` and `Auto`). When mlx-audio
 ignores the language (no prompt dictionary, or no prompt kernel), a blank or
 `auto` language is sent as `auto`, and an explicit code is sent trimmed and
 otherwise unchanged; the library ignores either.
@@ -147,7 +149,8 @@ audio is a float32 array and is never written to a temporary file. mlx-audio spl
 [default uncommitted audio limit](protocol.md#audio-buffer-limit) is 300 s.
 
 - **Languages:** `ar`, `de`, `el`, `en`, `es`, `fr`, `it`, `ja`, `ko`, `nl`, `pl`,
-  `pt`, `vi`, `zh`. A client `auto`, blank or missing `language` means detect.
+  `pt`, `vi`, `zh`. A client `auto`, blank or null `language`, or a session that
+  never set one, means detect.
   mlx-audio returns no detected-language label. A BCP-47 tag is reduced to its
   primary language, case-insensitively, with `-` or `_` as the separator:
   `en-US` is `en`, `pt-BR` is `pt`, and `zh-CN`, `zh-TW` and `zh-Hant` are all
@@ -234,10 +237,11 @@ your use is your call.
 
 #### Language fallback
 
-Moonshine has no language identification, so a client `auto`, blank or missing
-`language` means `en` if served, else the first listed language. This is the one
-exception to "auto means detect". Any other value is matched against the served
-languages (`EN` and `en-US` are `en`). An explicit language outside the served
+Moonshine has no language identification, so a client `auto`, blank or null
+`language`, or a session that never set one (an update that omits `language`
+keeps the last value), means `en` if served, else the first listed language.
+This is the one exception to "auto means detect". Any other value is matched
+against the served languages (`EN` and `en-US` are `en`). An explicit language outside the served
 set fails the decode with `BACKEND_ERROR`, unless the session sets
 `backend_options: {"language_fallback": true}`: then it is logged as an error
 and the same default language is used, as every unserved code did before 0.7.0.

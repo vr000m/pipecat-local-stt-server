@@ -196,7 +196,10 @@ install may need a prefetch before it starts again:
   outside its served set. Before, it logged an error and fell back to `en` (or
   the first listed language). To keep the fallback, send
   `"backend_options": {"language_fallback": true}` in `session.update`.
-- Nemotron accepts a code in any case (`EN`); before, `EN` failed.
+- Nemotron accepts a code in any case (`EN`) and a bare code with one regional
+  key (`af` is `af-ZA`). An unrecognised code now fails the decode with
+  `backend_error` on every supported mlx-audio version; on older versions it
+  silently used the checkpoint's default language.
 - MLX Whisper accepts a region tag (`en-US` is `en`); before, it failed.
 - A `backend_error` for an unsupported language names the backend and its
   codes, never the value the client sent.

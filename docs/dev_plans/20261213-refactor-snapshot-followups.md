@@ -309,6 +309,7 @@ sequenceDiagram
 - Phase 4: mlx-whisper's 100 codes and 112 names and aliases are copied into `backends/__init__.py` (the registry stays stdlib-only). `tests/test_language_contract.py` checks the copy against `mlx_whisper.tokenizer` (0.4.3); it can still drift on a library upgrade until that test runs.
 - Phase 4 client-visible changes beyond the two listed: a non-string `language` is `INVALID_CONFIG`; mlx accepts a region tag (`en-US`) and a name (`english`). The CHANGELOG and migration note say so.
 - Phase 6 note: the Phase 4 docstring edit to `stt_server/protocol.py` was reverted in the Phase 6 commit, because `test_branch_diff_does_not_touch_koda_surface` forbids touching the Koda-imported file. `docs/protocol.md` carries the text.
+- Plan drift, 2026-12-13: a `session.update` that omits `language` keeps the last value, so "blank, missing or `auto` mean detect" (Phase 4, Architecture Decisions) describes the value the backend receives and a session that never set a language; the same holds for Moonshine's "missing means the default". The plan text above the marker is unchanged by design; `docs/backends.md`, `docs/protocol.md` and the CHANGELOG carry the shipped wording.
 - Process notes: the Phase 1 and 2 boundary commits lack the `Conducted-By: claude` trailer. Syncing the extras upgraded the `.venv` ruff to the locked 0.17.6, whose default rules report 213 pre-existing findings; lint was checked with `uvx --from ruff==0.15.15`.
 
 ## Promoted Decisions

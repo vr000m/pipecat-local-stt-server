@@ -782,11 +782,32 @@ _ENTRY_CLASSES = [
 ]
 
 
+def _entry_gaps(cls) -> list[str]:
+    """What ``cls`` fails to provide. ``describe`` and ``met`` must be its own: the
+    ``_Entry`` base raises ``NotImplementedError`` for both, so an inherited one is
+    a gap (``validate`` defaults to accepting everything, which is a valid choice)."""
+    from stt_server import snapshot
+
+    gaps = [name for name in ("validate", "describe", "met") if not callable(getattr(cls, name))]
+    gaps += [
+        name for name in ("describe", "met") if getattr(cls, name) is getattr(snapshot._Entry, name)
+    ]
+    return gaps
+
+
 @pytest.mark.parametrize("cls", _ENTRY_CLASSES, ids=lambda c: c.__name__)
 def test_every_entry_class_has_validate_describe_and_met(cls):
     """The three callers dispatch through these methods, not through isinstance."""
-    for name in ("validate", "describe", "met"):
-        assert callable(getattr(cls, name)), f"{cls.__name__}.{name}"
+    assert _entry_gaps(cls) == []
+
+
+def test_an_entry_class_that_inherits_describe_and_met_fails_the_interface_check():
+    from stt_server import snapshot
+
+    class _Empty(snapshot._Entry):
+        pass
+
+    assert _entry_gaps(_Empty) == ["describe", "met"]
 
 
 def test_required_entry_is_derived_from_the_entry_base_so_a_new_class_cannot_drift():
@@ -801,7 +822,13 @@ def test_required_entry_is_derived_from_the_entry_base_so_a_new_class_cannot_dri
             yield sub
             yield from subclasses(sub)
 
-    public = {c for c in subclasses(snapshot._Entry) if c is not snapshot._PlainFile}
+    # A throwaway subclass defined in a test (it lingers until collected) is not a
+    # shipped entry class.
+    public = {
+        c
+        for c in subclasses(snapshot._Entry)
+        if c is not snapshot._PlainFile and c.__module__ == snapshot.__name__
+    }
     assert public == set(_ENTRY_CLASSES), "list the new entry class in _ENTRY_CLASSES"
 
 
