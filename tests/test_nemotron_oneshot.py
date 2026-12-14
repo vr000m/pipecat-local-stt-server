@@ -561,6 +561,23 @@ def test_the_probe_runs_once_at_model_load_in_the_default_language(backend_env):
 
 
 @pytest.mark.parametrize(
+    ("keys", "expected"), [({"en": 0, "auto": 1}, "auto"), ({"en": 0}, ""), (None, "auto")]
+)
+def test_the_probe_and_default_decodes_use_a_language_the_checkpoint_accepts(
+    backend_env, keys, expected
+):
+    if keys is not None:
+        backend_env.model.prompt_dictionary = keys
+    backend = backend_env.nemotron.NemotronBackend(model="fake")
+    try:
+        _run(_decode(backend, _pcm_seconds(1.0), language=None))
+    finally:
+        backend.abort()
+    assert backend_env.probe_calls == [expected]
+    assert [lang for _, lang in backend_env.oneshot_calls] == [expected]
+
+
+@pytest.mark.parametrize(
     "exc_factory",
     [
         lambda o: o.OneshotUnavailable("ImportError: moved"),

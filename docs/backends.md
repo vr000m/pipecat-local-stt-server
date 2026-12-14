@@ -143,10 +143,11 @@ audio is a float32 array and is never written to a temporary file. mlx-audio spl
   mlx-audio returns no detected-language label. A BCP-47 tag is reduced to its
   primary language, case-insensitively, with `-` or `_` as the separator:
   `en-US` is `en`, `pt-BR` is `pt`, and `zh-CN`, `zh-TW` and `zh-Hant` are all
-  `zh`, the model's only Chinese code (the shared
-  [language contract](#language-handling-by-backend)). An unsupported language, with or without a
-  region (`hi`, `hi-IN`), fails the decode with `BACKEND_ERROR`. Cohere recommends passing the language for clips
-  under 4 s. On both models, `auto` decoded the 2.2 s English test clip correctly.
+  `zh`, the model's only Chinese code (see the shared
+  [language contract](#language-handling-by-backend)). An unsupported
+  language, with or without a region (`hi`, `hi-IN`), fails the decode with
+  `BACKEND_ERROR`. Cohere recommends passing the language for clips under 4 s.
+  On both models, `auto` decoded the 2.2 s English test clip correctly.
 - **Snapshot check.** Cohere requires `config.json` with
   `model_type: cohere_asr_v2`, `tokenizer.json`, and top-level
   `model*.safetensors` weights. The weight pattern excludes

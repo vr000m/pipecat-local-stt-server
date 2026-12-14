@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [backend options](docs/protocol.md#backend-options).
 - `just stt-install cohere` installs the Cohere LaunchAgent: the justfile maps it
   to label `pipecat.stt-server.cohere` and port 10065, runs it from the main
-  `.venv`, and checks that the cohere extra and mlx-audio 0.6.10 are installed.
+  `.venv`, and checks that the cohere extra and mlx-audio 0.6.10 or later are
+  installed.
 - The installer defaults the Cohere model to `CohereLabs/cohere-transcribe-2.0`.
   The plist renderer writes `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` (`clean` or
   `verbatim`) into the plist for Cohere only and rejects any other value.

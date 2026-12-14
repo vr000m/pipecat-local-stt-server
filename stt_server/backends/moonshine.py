@@ -145,7 +145,9 @@ def resolve_arch(code: str, requested: str | None, catalog: dict) -> Any:
     raise ConfigError(f"moonshine: no {wanted!r} model for language {code!r} (available: {listed})")
 
 
-def resolve_language(lang: Any, served: Any, *, fallback: bool = False) -> tuple[str, str | None]:
+def pick_served_language(
+    lang: Any, served: Any, *, fallback: bool = False
+) -> tuple[str, str | None]:
     """Map a client ``language`` onto a served code: ``(code, note)``.
 
     ``None``/blank/``"auto"`` -> the default (``en`` if served, else the first
@@ -240,8 +242,10 @@ class _MoonshineStream(BufferedDecodeStream):
         # Language resolution and the lazy model load run in the slot, like the
         # decode: concurrent runs gave no speedup and, with two transcribers,
         # differing output.
+        # ``is True``: the stream API is also called directly, bypassing the
+        # session validator, and a truthy ``"false"`` or ``1`` must not opt in.
         return self._backend._transcriber_for(
-            self._language, fallback=self._options.get("language_fallback", False)
+            self._language, fallback=self._options.get("language_fallback") is True
         )
 
     def _decode(self, transcriber: Any, pcm: bytes) -> str:
@@ -333,7 +337,7 @@ class MoonshineBackend(DecodeGuardMixin):
         back; the downloader is only ever called for a served (language, arch).
         """
         self._configure()
-        code, note = resolve_language(language, self._served, fallback=fallback)
+        code, note = pick_served_language(language, self._served, fallback=fallback)
         if note:
             logger.error("moonshine: %s", note)
         arch = self._served[code]

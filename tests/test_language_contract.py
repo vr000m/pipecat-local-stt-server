@@ -402,7 +402,14 @@ def test_nemotron_agrees_with_mlx_audio_s_own_resolver():
     """Wherever mlx-audio's prompt-key rule accepts an input, the shared matcher
     resolves it to a key with the same prompt index; mlx-audio's rule is the
     case-sensitive subset of ours."""
+    from stt_server.backends._mlx_audio import COHERE_MIN_MLX_AUDIO, installed_version, meets_floor
+
     mod = pytest.importorskip("mlx_audio.stt.models.nemotron_asr.nemotron_asr")
+    version = installed_version()
+    if version is None or not meets_floor(version, COHERE_MIN_MLX_AUDIO):
+        pytest.skip(f"mlx-audio {version} predates the 0.6.10 prompt-key resolver")
+    if not hasattr(getattr(mod, "Model", None), "_resolve_prompt_index"):
+        pytest.skip("this mlx-audio has no private _resolve_prompt_index")
     model = SimpleNamespace(prompt_dictionary=NEMOTRON_PROMPT_DICTIONARY, default_language="auto")
     backend = _nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)
     candidates = set(NEMOTRON_PROMPT_DICTIONARY)
@@ -432,13 +439,13 @@ def test_nemotron_agrees_with_mlx_audio_s_own_resolver():
     ],
 )
 def test_moonshine_cells(value, served, expected):
-    from stt_server.backends.moonshine import resolve_language as moonshine_resolve
+    from stt_server.backends.moonshine import pick_served_language as moonshine_resolve
 
     assert moonshine_resolve(value, served) == (expected, None)
 
 
 def test_moonshine_unserved_fails_unless_language_fallback():
-    from stt_server.backends.moonshine import resolve_language as moonshine_resolve
+    from stt_server.backends.moonshine import pick_served_language as moonshine_resolve
 
     with pytest.raises(UnsupportedLanguageError):
         moonshine_resolve("fr", ["en", "es"])

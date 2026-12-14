@@ -19,11 +19,12 @@ text, ``completed`` always).
 
 Language follows the shared contract (``backends/_language.py``): ``None``,
 blank and ``"auto"`` select ``DEFAULT_NEMOTRON_LANGUAGE`` (``"auto"``, the model's
-own language identification). Any other value is matched against the keys of
-the loaded model's ``prompt_dictionary`` (:func:`nemotron_language_set`) with no
-region cut, since ``en-GB`` and ``en-US`` are different prompts and ``ja-JP`` and
-``ja-JA`` both exist, but with a unique ``<code>-`` prefix match (``de`` ->
-``de-DE``), as mlx-audio itself does. The resolved key reaches ``generate()``.
+own language identification; ``""`` when the checkpoint has no such key). Any
+other value is matched against the keys of the loaded model's
+``prompt_dictionary`` (:func:`nemotron_language_set`) with no region cut, since
+``en-GB`` and ``en-US`` are different prompts and ``ja-JP`` and ``ja-JA`` both
+exist, but with a unique ``<code>-`` prefix match (``de`` -> ``de-DE``), as
+mlx-audio itself does. The resolved key reaches ``generate()``.
 """
 
 from __future__ import annotations
@@ -268,24 +269,37 @@ class NemotronBackend(DecodeGuardMixin):
                     spec, backend=self.backend_name, architectures=NEMOTRON_ARCHITECTURES
                 )
                 self._language_set = nemotron_language_set(self._model)
-                self._oneshot_enabled = self._probe_oneshot(self._model)
+                self._oneshot_enabled = self._probe_oneshot(self._model, self._default_language())
             return self._model
+
+    def _default_language(self) -> str:
+        """What to send when the client names no language (after the model loaded).
+
+        ``DEFAULT_NEMOTRON_LANGUAGE`` when the model has no prompt dictionary or
+        has that key. Otherwise ``""``: mlx-audio treats it as "no language" and
+        takes the checkpoint's own ``default_language``, where sending ``"auto"``
+        would be rejected as unsupported.
+        """
+        lset = self._language_set
+        if lset is None or DEFAULT_NEMOTRON_LANGUAGE in lset.codes:
+            return DEFAULT_NEMOTRON_LANGUAGE
+        return ""
 
     def _resolve_language(self, language: str | None) -> str:
         """The ``prompt_dictionary`` key for ``language`` (after the model loaded).
 
-        ``None``/blank/``"auto"`` -> ``DEFAULT_NEMOTRON_LANGUAGE``. A model without
+        ``None``/blank/``"auto"`` -> :meth:`_default_language`. A model without
         a prompt dictionary takes the trimmed value as is (mlx-audio ignores it).
         """
         lang = normalize_language(language)
         if lang is None:
-            return DEFAULT_NEMOTRON_LANGUAGE
+            return self._default_language()
         if self._language_set is None:
             return lang
         return match_language(lang, self._language_set)
 
     @staticmethod
-    def _probe_oneshot(model) -> bool:
+    def _probe_oneshot(model, language: str) -> bool:
         """Decide once, at model load, whether decodes try the one-shot path.
 
         It needs a model :func:`_nemotron_oneshot.oneshot_applies` accepts at the
@@ -298,7 +312,7 @@ class NemotronBackend(DecodeGuardMixin):
         try:
             if not _oneshot.oneshot_applies(model, sample_rate=AUDIO_SAMPLE_RATE_HZ):
                 return False
-            _oneshot.probe(model, DEFAULT_NEMOTRON_LANGUAGE)
+            _oneshot.probe(model, language)
         except Exception as exc:  # noqa: BLE001 -- any failure means "use generate()"
             logger.warning(
                 "nemotron: one-shot decode unavailable (%s); using generate()",

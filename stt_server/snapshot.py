@@ -494,16 +494,7 @@ def check_plain_filenames(names: tuple[str, ...], *, source: str) -> tuple[str, 
 
 # --- completeness ----------------------------------------------------------------
 
-RequiredEntry = (
-    str
-    | SafetensorsWeights
-    | FirstExisting
-    | UsableIfPresent
-    | RequiredIfConfig
-    | NotPhonon
-    | ConfigObject
-    | ConfigIn
-)
+RequiredEntry = str | _Entry
 
 CONFIG = "config.json"
 

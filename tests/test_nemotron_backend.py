@@ -518,6 +518,28 @@ async def test_none_language_falls_back_to_default(nemotron_mod, fake_nemotron):
     assert nemotron_mod.DEFAULT_NEMOTRON_LANGUAGE == "auto"
 
 
+@pytest.mark.parametrize("has_auto", [True, False])
+@pytest.mark.parametrize("language", [None, "", "auto", "en", "EN"])
+async def test_default_language_follows_the_checkpoint_prompt_keys(
+    nemotron_mod, fake_nemotron, has_auto, language
+):
+    """No language names the model's own language identification: ``"auto"`` when
+    the checkpoint has that key, else ``""`` (mlx-audio then takes the checkpoint's
+    default). ``"auto"`` would be rejected by a checkpoint without the key."""
+    keys = {"en": 0, "fr": 1}
+    if has_auto:
+        keys["auto"] = 2
+    fake_nemotron.model.prompt_dictionary = keys
+    backend = nemotron_mod.NemotronBackend(model="fake-nemotron")
+    await backend.start()
+    await _drive(backend, language=language)
+    if language in ("en", "EN"):
+        expected = "en"
+    else:
+        expected = "auto" if has_auto else ""
+    assert fake_nemotron.model.last_language == expected
+
+
 # ---------------------------------------------------------------------------
 # PII / temp-dir + shutdown invariants
 # ---------------------------------------------------------------------------

@@ -8,7 +8,7 @@
   ``completed`` (empty decode: ``completed`` only), failures raise;
 * the constructor stores the spec verbatim and imports nothing; ``start()``
   imports, validates against the catalog and the licence guard (``ConfigError``);
-* pure helpers ``parse_model_spec`` / ``resolve_arch`` / ``resolve_language`` are
+* pure helpers ``parse_model_spec`` / ``resolve_arch`` / ``pick_served_language`` are
   table-tested against the fake catalog;
 * the served set is fixed from the spec: the downloader is never called for an
   unlisted language and the transcriber cache equals the served set;
@@ -254,7 +254,7 @@ async def test_start_missing_package_is_actionable(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Pure helpers: parse_model_spec / resolve_arch / resolve_language
+# Pure helpers: parse_model_spec / resolve_arch / pick_served_language
 # ---------------------------------------------------------------------------
 
 
@@ -493,85 +493,85 @@ def test_resolve_arch_real_catalog_matches_the_guard():
     "lang",
     [None, "", "   ", "auto", "AUTO", " auto ", "en", "EN", " en ", "en-US", "en_GB", "EN-us"],
 )
-def test_resolve_language_maps_to_en(mod, lang):
-    code, note = mod.resolve_language(lang, ["en"])
+def test_pick_served_language_maps_to_en(mod, lang):
+    code, note = mod.pick_served_language(lang, ["en"])
     assert code == "en"
     assert not note
 
 
 @pytest.mark.parametrize("lang", ["zh-CN", "zh_CN", "zh-Hans-CN", "ZH", " zh-cn "])
-def test_resolve_language_strips_region(mod, lang):
-    code, note = mod.resolve_language(lang, ["en", "zh"])
+def test_pick_served_language_strips_region(mod, lang):
+    code, note = mod.pick_served_language(lang, ["en", "zh"])
     assert code == "zh"
     assert not note
 
 
 @pytest.mark.parametrize("lang", ["xx", "ko", "uk", "fr", "ja", "es"])
-def test_resolve_language_outside_served_set_raises(mod, lang):
+def test_pick_served_language_outside_served_set_raises(mod, lang):
     # Old: an unserved code returned ("en", note). New: it raises UnsupportedLanguageError
     # unless ``fallback`` (backend_options.language_fallback) is set.
     from stt_server.backends._language import UnsupportedLanguageError
 
     with pytest.raises(UnsupportedLanguageError):
-        mod.resolve_language(lang, ["en"])
+        mod.pick_served_language(lang, ["en"])
 
 
 @pytest.mark.parametrize("lang", ["xx", "ko", "uk", "fr", "ja", "es"])
-def test_resolve_language_outside_served_set_falls_back_with_a_note_when_opted_in(mod, lang):
-    code, note = mod.resolve_language(lang, ["en"], fallback=True)
+def test_pick_served_language_outside_served_set_falls_back_with_a_note_when_opted_in(mod, lang):
+    code, note = mod.pick_served_language(lang, ["en"], fallback=True)
     assert code == "en"
     assert note, "an opted-in fallback must still return an error note"
 
 
 @pytest.mark.parametrize("fallback", [False, True])
 @pytest.mark.parametrize("lang", [123, 1.5, b"en", ["en"]])
-def test_resolve_language_non_string_raises_type_error(mod, lang, fallback):
+def test_pick_served_language_non_string_raises_type_error(mod, lang, fallback):
     # Old: a non-string returned ("en", note). New: stage 1 raises TypeError, and
     # ``fallback`` never covers it (the server rejects it with INVALID_CONFIG first).
     with pytest.raises(TypeError):
-        mod.resolve_language(lang, ["en"], fallback=fallback)
+        mod.pick_served_language(lang, ["en"], fallback=fallback)
 
 
-def test_resolve_language_fallback_is_first_listed_when_en_not_served(mod):
+def test_pick_served_language_fallback_is_first_listed_when_en_not_served(mod):
     # Old: fallback without opting in. New: the same fallback, but only with fallback=True.
     from stt_server.backends._language import UnsupportedLanguageError
 
-    code, note = mod.resolve_language("xx", ["es", "de"], fallback=True)
+    code, note = mod.pick_served_language("xx", ["es", "de"], fallback=True)
     assert code == "es" and note
     # an explicit ``en`` that is not served is an error note and falls back too
-    code, note = mod.resolve_language("en", ["de", "es"], fallback=True)
+    code, note = mod.pick_served_language("en", ["de", "es"], fallback=True)
     assert code == "de" and note
     with pytest.raises(UnsupportedLanguageError):
-        mod.resolve_language("en", ["de", "es"])
+        mod.pick_served_language("en", ["de", "es"])
 
 
 @pytest.mark.parametrize("lang", [None, "", "  ", "auto", "AUTO", " auto "])
-def test_resolve_language_default_maps_to_the_fallback_without_a_note(mod, lang):
+def test_pick_served_language_default_maps_to_the_fallback_without_a_note(mod, lang):
     """``None``/blank/``auto`` is the normal default, not an error: no note, whatever is served."""
-    assert mod.resolve_language(lang, ["en"]) == ("en", None)
-    assert mod.resolve_language(lang, ["es", "en"]) == ("en", None)
-    assert mod.resolve_language(lang, ["de", "es"]) == ("de", None)
-    assert mod.resolve_language(lang, ["ja"]) == ("ja", None)
+    assert mod.pick_served_language(lang, ["en"]) == ("en", None)
+    assert mod.pick_served_language(lang, ["es", "en"]) == ("en", None)
+    assert mod.pick_served_language(lang, ["de", "es"]) == ("de", None)
+    assert mod.pick_served_language(lang, ["ja"]) == ("ja", None)
 
 
-def test_resolve_language_prefers_en_over_first_listed(mod):
+def test_pick_served_language_prefers_en_over_first_listed(mod):
     # Old: no opt-in needed. New: the fallback needs fallback=True; it still prefers en.
-    code, note = mod.resolve_language("xx", ["es", "en"], fallback=True)
+    code, note = mod.pick_served_language("xx", ["es", "en"], fallback=True)
     assert code == "en" and note
 
 
-def test_resolve_language_served_language_has_no_note(mod):
-    code, note = mod.resolve_language("es", ["en", "es"])
+def test_pick_served_language_served_language_has_no_note(mod):
+    code, note = mod.pick_served_language("es", ["en", "es"])
     assert code == "es" and not note
 
 
-def test_resolve_language_is_pure(mod, fake):
+def test_pick_served_language_is_pure(mod, fake):
     # Old: "xx" returned a fallback. New: it raises without fallback; neither path touches the library.
     from stt_server.backends._language import UnsupportedLanguageError
 
     with pytest.raises(UnsupportedLanguageError):
-        mod.resolve_language("xx", ["en"])
-    mod.resolve_language("xx", ["en"], fallback=True)
+        mod.pick_served_language("xx", ["en"])
+    mod.pick_served_language("xx", ["en"], fallback=True)
     assert fake.downloads == [] and fake.loads == []
 
 
@@ -1149,6 +1149,34 @@ async def test_language_fallback_false_is_the_default_and_fails(mod, fake):
     with pytest.raises(UnsupportedLanguageError):
         await _drive(backend, language="xx", options={"language_fallback": False})
     assert fake.downloads == []
+
+
+_FALLBACK_VALUES = [True, False, "false", "true", "", 1, 0, 1.0, None, [], {}, "absent"]
+
+
+@pytest.mark.parametrize("language", ["es", "fr"])
+@pytest.mark.parametrize("value", _FALLBACK_VALUES, ids=repr)
+async def test_only_a_real_true_enables_language_fallback_on_the_direct_stream_api(
+    mod, fake, caplog, language, value
+):
+    """Whole space: every ``language_fallback`` value x served/unserved language.
+    Only ``True`` makes an unserved language fall back; any other value fails it."""
+    from stt_server.backends._language import UnsupportedLanguageError
+
+    backend = _backend(mod, "small-streaming@en,es")
+    await backend.start()
+    options = {} if value == "absent" else {"language_fallback": value}
+    if language == "es" or value is True:
+        with caplog.at_level(logging.ERROR):
+            _s, events = await _drive(backend, language=language, options=options)
+        assert events[-1].kind == "completed"
+        expected = ("es" if language == "es" else "en", "small-streaming")
+        assert fake.downloads == [expected]
+        assert bool([r for r in caplog.records if r.levelno >= logging.ERROR]) == (language == "fr")
+    else:
+        with pytest.raises(UnsupportedLanguageError):
+            await _drive(backend, language=language, options=options)
+        assert fake.downloads == []
 
 
 async def test_unlisted_language_falls_back_to_first_listed_when_en_not_served(mod, fake, caplog):

@@ -789,6 +789,22 @@ def test_every_entry_class_has_validate_describe_and_met(cls):
         assert callable(getattr(cls, name)), f"{cls.__name__}.{name}"
 
 
+def test_required_entry_is_derived_from_the_entry_base_so_a_new_class_cannot_drift():
+    import typing
+
+    from stt_server import snapshot
+
+    assert typing.get_args(snapshot.RequiredEntry) == (str, snapshot._Entry)
+
+    def subclasses(cls):
+        for sub in cls.__subclasses__():
+            yield sub
+            yield from subclasses(sub)
+
+    public = {c for c in subclasses(snapshot._Entry) if c is not snapshot._PlainFile}
+    assert public == set(_ENTRY_CLASSES), "list the new entry class in _ENTRY_CLASSES"
+
+
 @pytest.mark.parametrize(("entry", "words"), _ENTRY_DESCRIPTIONS, ids=lambda v: str(v)[:40])
 def test_describe_required_words_are_unchanged_for_every_entry(entry, words):
     """The words in an error message are the user-visible half of the verdict."""

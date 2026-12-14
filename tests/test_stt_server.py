@@ -2168,26 +2168,33 @@ async def test_both_language_fields_second_wins(contract):
     assert backend.opened[-1][0] == "en"
 
 
-async def test_a_decode_uses_the_language_and_options_in_force_at_commit(contract):
-    """A ``session.update`` sent right behind a commit must not change how the
-    committed audio is decoded: the session values are read at commit."""
+async def test_a_decode_uses_the_language_and_options_in_force_at_commit(contract, monkeypatch):
+    """A ``session.update`` applied after a commit must not change how the committed
+    audio is decoded: the session values are read at commit. The decode is held at
+    its start until the update has been applied, so a decode that read the session
+    when it started would see the new values."""
     backend, c = contract
+    gate = asyncio.Event()
+    original = TranscriptionServer._run_decode
+
+    async def held(self, *args, **kwargs):
+        await gate.wait()
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TranscriptionServer, "_run_decode", held)
     await _update(
         c, {"input_audio_transcription": {"language": "en"}, "backend_options": {"count": 1}}
     )
     await c.send_audio(_pcm(1600))
     await c.commit()
-    await c._ws.send(  # type: ignore[attr-defined]
-        json.dumps(
-            {
-                "type": P.EVT_SESSION_UPDATE,
-                "session": {
-                    "input_audio_transcription": {"language": "fr"},
-                    "backend_options": {"count": 2},
-                },
-            }
-        )
+    updated = await _update(
+        c,
+        {"input_audio_transcription": {"language": "fr"}, "backend_options": {"count": 2}},
     )
+    assert updated["type"] == P.EVT_SESSION_UPDATED
+    assert updated["session"]["input_audio_transcription"]["language"] == "fr"
+    assert backend.opened == [], "the decode is still held"
+    gate.set()
     done = await _next_event_of_types(c, {P.EVT_TRANSCRIPT_COMPLETED, P.EVT_TRANSCRIPT_FAILED})
     assert done["type"] == P.EVT_TRANSCRIPT_COMPLETED
     assert done["transcript"] == "lang=en"
