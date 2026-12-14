@@ -21,15 +21,11 @@ from stt_server.env import env_bool_first, env_float_first
 from stt_server.text_quality import dominant_unigram_ratio, is_degenerate
 
 from ..snapshot import ConfigObject, FirstExisting, SnapshotSpec
-from . import (
-    DEFAULT_MLX_MODEL,
-    WHISPER_LANGUAGE_EXTRA_NAMES,
-    WHISPER_LANGUAGES,
-    pinned_revision,
-)
+from . import DEFAULT_MLX_MODEL, pinned_revision
 from ._language import LanguageSet, resolve_language
 from ._mlx_loader import resolve_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
+from ._whisper_languages import WHISPER_LANGUAGE_EXTRA_NAMES, WHISPER_LANGUAGES
 
 logger = logging.getLogger("stt_server.backends.mlx")
 

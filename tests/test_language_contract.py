@@ -211,7 +211,10 @@ def whisper_tables():
     """The checked-in tables, shaped like mlx-whisper's ``LANGUAGES`` and
     ``TO_LANGUAGE_CODE``. ``test_whisper_tables_equal_mlx_whisper_s_own`` pins them
     to mlx-whisper's own, so the cells below need no MLX import (and no Metal)."""
-    from stt_server.backends import WHISPER_LANGUAGE_EXTRA_NAMES, WHISPER_LANGUAGES
+    from stt_server.backends._whisper_languages import (
+        WHISPER_LANGUAGE_EXTRA_NAMES,
+        WHISPER_LANGUAGES,
+    )
 
     to_code = {name: code for code, name in WHISPER_LANGUAGES.items()}
     to_code.update(WHISPER_LANGUAGE_EXTRA_NAMES)
@@ -219,7 +222,10 @@ def whisper_tables():
 
 
 def test_whisper_tables_equal_mlx_whisper_s_own(whisper_tokenizer):
-    from stt_server.backends import WHISPER_LANGUAGE_EXTRA_NAMES, WHISPER_LANGUAGES
+    from stt_server.backends._whisper_languages import (
+        WHISPER_LANGUAGE_EXTRA_NAMES,
+        WHISPER_LANGUAGES,
+    )
 
     assert WHISPER_LANGUAGES == whisper_tokenizer.LANGUAGES
     names = set(whisper_tokenizer.LANGUAGES.values())

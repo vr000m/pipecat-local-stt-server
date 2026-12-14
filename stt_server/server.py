@@ -62,7 +62,7 @@ from .backend import (
     check_backend_options,
     option_schema_of,
 )
-from .backends._language import UnsupportedLanguageError, normalize_language
+from .backends import UnsupportedLanguageError, normalize_language
 from .errors import ConfigError
 
 # OpenAI Realtime groups errors into a coarse "type" field (e.g.
@@ -1598,7 +1598,7 @@ class TranscriptionServer:
         # Language may be supplied either nested (legacy) or at the session
         # root (pragmatic; OpenAI keeps it under input_audio_transcription); the
         # latter wins when both are sent. Stage 1 of the shared contract
-        # (``backends._language``) rejects a non-string here; the echo keeps the
+        # (``stt_server.backends``) rejects a non-string here; the echo keeps the
         # client's own value.
         languages: list[Any] = []
         if "language" in audio_in:
@@ -1767,7 +1767,7 @@ class TranscriptionServer:
     ) -> None:
         stream: BackendStream | None = None
         try:
-            # Stage 1 of the shared language contract (``backends._language``):
+            # Stage 1 of the shared language contract (``stt_server.backends``):
             # the stream gets a trimmed string, or ``None`` for blank/``"auto"``
             # (detect). The backend matches it against its own ``LanguageSet``
             # (stage 2) and raises ``UnsupportedLanguageError`` on no match.
