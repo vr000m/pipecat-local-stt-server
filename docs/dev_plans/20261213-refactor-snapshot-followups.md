@@ -294,10 +294,15 @@ sequenceDiagram
 - [ ] Phase 5: Real-speech checks (manual gate, waits for user audio)
 - [x] Phase 6: Docs (0cb7a0f)
 - [x] Phase 7: Full smoke and release readiness (smoke re-run on `50d7748`, 2026-12-14; first run at `0cb7a0f`)
-- [ ] After the reviews: decision records via `/update-docs`, one approved record at a time (manual)
+- [x] After the reviews: decision records written in `6c17ff4`
 
 ## Findings
 
+- 2026-12-14 release record. PR #29 merged at `0a359e0`, which `v0.7.0` tags.
+  The implementation and synthetic smoke checks shipped, and Phase 5 still
+  awaits recorded speech. The [published benchmark](../benchmarks.md#070-snapshot-follow-up-comparison)
+  reports medians for the two 0.7.0 revisions. Its run-to-run spread was not
+  published, so the data cannot establish the significance of the differences.
 - Open, needs the user: Phase 5 needs real recorded speech (English with fillers, and short non-English clips). No audio fixture exists in the repo; the smoke harness builds its clip with macOS `say`.
 - Open, needs the user: the menu bar app's input on `backend_options`, the non-string `language` error and the stricter Moonshine behaviour. The plan assumes a client that sends no `backend_options` sees only Moonshine's change and Nemotron's new case-insensitivity.
 - Unverified: the reason Moonshine fell back on an unserved code was not checked. Phase 4 should read `moonshine.py:140-171` and its docs before removing it.

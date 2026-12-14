@@ -142,10 +142,17 @@ Only one `smoke_launchd.py` run at a time: it takes an exclusive lock on
 `$HOME`) before touching anything, and a second run is refused. The lock is
 released when the run exits; the file stays.
 
-The launchd harness uses spare port 9998 by default; when that port is busy, run
-it on another spare port with `scripts/smoke_launchd.py --port <port>` (the guard
-still refuses a canonical port, a port recorded by an installed or loaded agent,
-and a port that is already listening). Its socket-rollback check always uses
+The launchd harness uses spare port 9998 by default. If that port is busy, run
+the harness from the repository root with another free port, such as 19998.
+
+```bash
+PIPECAT_STT_LABEL=pipecat.stt-server.smoke \
+KODA_STT_LABEL=pipecat.stt-server.smoke \
+  .venv/bin/python scripts/smoke_launchd.py --port 19998
+```
+
+The harness refuses canonical ports, ports recorded by installed or loaded
+agents, and ports that already have a listener. Its socket-rollback check uses
 the fixed spare socket `$HOME/Library/Caches/pipecat-stt-smoke-launchd/spare.sock`
 (`PIPECAT_STT_SOCKET` is not read), so it can never be a real agent's socket.
 

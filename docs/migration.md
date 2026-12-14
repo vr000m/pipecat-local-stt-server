@@ -196,10 +196,11 @@ install may need a prefetch before it starts again:
   outside its served set. Before, it logged an error and fell back to `en` (or
   the first listed language). To keep the fallback, send
   `"backend_options": {"language_fallback": true}` in `session.update`.
-- Nemotron now fails an unrecognised code with `backend_error` on every
-  supported mlx-audio version; on older versions it silently used the
-  checkpoint's default language. It also accepts a code in any letter case and
-  a bare code with one regional key (`af` is `af-ZA`).
+- For Nemotron checkpoints with a prompt dictionary and a prompt kernel, an
+  unrecognised code now fails with `backend_error` on every supported mlx-audio
+  version. Older versions could use the checkpoint's default language silently.
+  The matcher also accepts a code in any letter case and a bare code with one
+  regional key (`af` is `af-ZA`). Checkpoints without prompting ignore the code.
 - MLX Whisper accepts a region tag (`en-US` is `en`); before, it failed.
 
 The matching rules are in
@@ -213,8 +214,17 @@ Python code that imports `stt_server.prefetch` must now pass the backend name:
 needs it to apply that backend's file rules, so a call without it raises
 `TypeError`.
 
-To check the snapshot before restarting an agent, run
-`uv run --no-sync python -m stt_server prefetch --backend <backend> --check`.
+Before restarting an agent, check the snapshot with `prefetch --check --json`.
+Use the backend and model from the agent's configuration. Omitting `--model`
+checks the backend default. This example checks the Cohere Nano snapshot.
+
+```bash
+uv run --no-sync python -m stt_server prefetch --backend cohere \
+  --model CohereLabs/cohere-transcribe-2.0-nano --check --json
+```
+
+Use `.venv-kyutai/bin/python` in place of `uv run --no-sync python` for Kyutai.
+Read `cached` in the `summary` event, since exit zero means the check ran.
 If a Hub model is missing, run the same command without `--check` to fetch it.
 For a local checkpoint, repair or replace the files in the model directory.
 The cache check verifies snapshot structure. Use a

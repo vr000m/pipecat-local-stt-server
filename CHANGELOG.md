@@ -33,12 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MLX Whisper's check follows its loader: `weights.npz` counts only when
   `weights.safetensors` does not exist. Cohere's `processor_config.json` and
   `hf_quant_config.json`, when present, must be JSON objects.
-- One `language` contract for every backend. A non-string `language` now fails
-  `session.update` with `invalid_config`, and each backend matches the value
-  against its own code set with one shared ladder; an unsupported code fails
-  that decode with `backend_error`. A commit decodes with the language and
-  options in force at that moment. The `session.updated` echo still returns the
-  client's value. See [language handling](docs/backends.md#language-handling-by-backend).
+- One `language` contract for every backend. `session.update` accepts a string
+  or null and returns `invalid_config` for other JSON values. Backends that use
+  a language hint share one matching rule. When a backend rejects a code, the
+  decode fails with `backend_error`. A commit uses the language and options in
+  force at that moment. The `session.updated` echo still returns the client's
+  value. See [language handling](docs/backends.md#language-handling-by-backend).
 - `session.backend_options`: an optional object of backend-specific settings,
   validated strictly against the keys the active backend declares. A
   non-object, an unknown key, a wrong type or a non-finite float (`1e400`,

@@ -1,13 +1,13 @@
 # Task: Cohere Transcribe 2 backend and the shared snapshot check (retroactive)
 
-**Status**: In Review
+**Status**: Shipped
 **Component**: ASR Backends
 **Plan format**: 2
 **Assigned to**: Varun Singh
 **Priority**: High
 **Branch**: feat/cohere-backend
 **Created**: 2026-12-12
-**Completed**: 2026-12-12 (fill when done)
+**Completed**: 2026-12-12
 
 ## Objective
 
@@ -172,3 +172,7 @@ Retroactive: each phase lists what shipped. Nothing here is to be run again by `
 
 ### Summary
 PR #28 merged to `main` at `1a5105e`; this plan records its decisions.
+
+**2026-12-14:** PR #28 shipped in `v0.7.0`. The [snapshot follow-up plan](20261213-refactor-snapshot-followups.md#findings)
+records the resolution of the deferred Hub, snapshot, and language work in PR
+#29. Cohere recorded-speech validation remains open there.

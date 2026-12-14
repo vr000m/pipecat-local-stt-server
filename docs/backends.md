@@ -72,20 +72,19 @@ call in the other backends runs to completion.
 Every backend follows one contract for `language`, in two steps.
 
 1. **The server.** `language` must be a string or null; any other JSON value
-   fails `session.update` with `invalid_config` and changes nothing. The value
-   is trimmed, and blank, null or `auto` (any case) mean detect, and so does
-   a session that never set a language. A later `session.update` that omits
-   `language` keeps the last value (send `null` to go back to detect). The
-   `session.updated` echo keeps the value the client sent.
-2. **The backend.** A backend that uses the language matches the trimmed value
-   against its own code set with one ladder: an exact code or name, else the
-   unique case-insensitive match, else (if the backend cuts regions) the
-   primary subtag before the first `-` or `_`, else (if the backend allows
-   prefixes) the unique code that starts `<value>-`. No match, or more than one
-   at a step, fails that decode with `backend_error`; the error names the
-   backend and its codes, never the client's value, and the session stays open.
-   A backend that ignores the language (`echo`, `parakeet`, `kyutai`) accepts
-   any value and ignores it, so it never fails a decode for the language.
+   fails `session.update` with `invalid_config` and changes nothing. Blank,
+   null, and `auto` (any case) select the backend's automatic behaviour, as
+   does a session that never set a language. An update that omits `language`
+   keeps the last value. Send `null` to reset it. The `session.updated` echo
+   keeps the value the client sent.
+2. **The backend.** A backend that uses an explicit language matches the
+   trimmed value against its own code set. It tries an exact code or name,
+   then a unique case-insensitive match. If the backend cuts regions, it tries
+   the primary subtag before the first `-` or `_`. If the backend allows
+   prefixes, it looks for one code that starts `<value>-`. A missing or ambiguous
+   match fails that decode with `backend_error` unless the backend has a
+   fallback enabled. The error names the backend and its codes, and the session
+   stays open. Echo, Parakeet, and Kyutai ignore the language hint.
 
 `language` is a hint: the server does not check it against the audio, and what
 a backend does with a code that does not match the audio is backend-defined
@@ -260,14 +259,12 @@ your use is your call.
 
 #### Language fallback
 
-Moonshine has no language identification, so detect means `en` if served,
-else the first listed language. This is the one exception to "auto means
-detect". An explicit language outside the served set fails the decode, unless
-the session sets `backend_options: {"language_fallback": true}`: then it is
-logged as an error and the same default language is used, as every unserved
-code did before 0.7.0. Nothing is downloaded for an unserved language either
-way. The [language contract](#language-handling-by-backend) has the matching
-rules.
+Moonshine chooses `en` for an automatic request if the agent serves `en`, or
+the first listed language otherwise. An explicit language outside the served
+set fails the decode. With `backend_options: {"language_fallback": true}`,
+Moonshine logs the fallback and uses its default language, as it did
+before 0.7.0. Moonshine downloads models only for languages it serves. See the
+[language matching rules](#language-handling-by-backend).
 
 `ja` and `zh` models are downloadable and servable with
 `--model <arch>@ja`, but carry no verified-support claim, and line texts are

@@ -15,15 +15,18 @@
 
 ### Session language
 
-`session.update` takes `language` under `input_audio_transcription` (or the
-legacy `audio.input.language`). It must be a string or null; any other JSON
-value fails with `invalid_config` and leaves the session unchanged. Blank,
-null or `auto` mean detect, and so does a session that never set a language. An
-update that omits `language` keeps the last value (send `null` to go back to
-detect). The `session.updated` echo returns the value the client sent. An
-unsupported code fails that decode with
-`conversation.item.input_audio_transcription.failed` (`backend_error`). Which
-codes each backend accepts is in
+`session.update` takes `language` at `session.input_audio_transcription.language`
+or the legacy `session.audio.input.language`. The value must be a string or
+null. Other JSON values fail with `invalid_config` and leave the session
+unchanged. Blank, null, and `auto` select the backend's automatic behaviour.
+A new session starts in that mode. An update that omits `language` keeps the
+previous value. Send `null` to reset it. The `session.updated` echo returns the
+value the client sent.
+
+When the backend rejects a language code, the server emits
+`conversation.item.input_audio_transcription.failed` with `backend_error` for
+that decode. Some backends ignore the hint, and Moonshine can fall back when
+the client enables `language_fallback`. See
 [language handling by backend](backends.md#language-handling-by-backend).
 
 ### Backend options
