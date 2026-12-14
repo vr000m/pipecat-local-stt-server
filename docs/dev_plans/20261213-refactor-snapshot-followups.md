@@ -316,6 +316,11 @@ sequenceDiagram
 
 Links to the `docs/decisions/` records `/update-docs` promoted from this plan, one line per approved record. This section sits below the marker, so adding a link does not invalidate the review.
 
+- `docs/decisions/20261213-one-hub-seam-and-one-resolve-function.md`: One Hub download seam, one local-or-Hub rule and one resolve function
+- `docs/decisions/20261213-snapshot-entries-own-their-behaviour.md`: Snapshot entries own their behaviour, and the snapshot layer imports no backends
+- `docs/decisions/20261213-one-language-contract-for-every-backend.md`: One language contract for every backend
+- `docs/decisions/20261213-backend-options-are-declared-and-strict.md`: Backend-specific settings go through declared, strict backend_options
+
 ## Issues & Solutions
 
 - Phase 6 full-suite check failed `test_branch_diff_does_not_touch_koda_surface` after Phase 4 edited a docstring in `stt_server/protocol.py`. Reverted the docstring; the guard passes.

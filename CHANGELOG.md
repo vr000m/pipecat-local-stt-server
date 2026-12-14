@@ -101,8 +101,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code now fails the decode with `backend_error` on every supported mlx-audio
   version; on older versions it silently used the checkpoint's default
   language. A checkpoint whose model ignores the language (no prompt
-  dictionary, or `prompt.num_prompts` of 0) accepts and ignores any code. MLX
-  Whisper now accepts a region tag (`en-US` is `en`), which failed before.
+  dictionary, or `prompt.num_prompts` of 0) accepts and ignores any code. With
+  no language set, Nemotron sends the checkpoint's `auto` key, else the one key
+  equal to it ignoring case, else an empty string. MLX Whisper now accepts a
+  region tag (`en-US` is `en`), which failed before.
+- `check_spec` and `fetch_spec` in `stt_server.prefetch` now take the backend
+  name as an argument, and `SnapshotSpec.local_path` is gone. See the
+  [migration guide](docs/migration.md).
 - Sped up the stubbed `scripts/smoke_launchd.py` tests: the test wrapper
   shortens the 60 s agent-answer timeout to 5 s, so five tests take about 12 s
   each instead of 122 s. Production code is unchanged.

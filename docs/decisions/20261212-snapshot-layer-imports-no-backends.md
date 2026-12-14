@@ -1,10 +1,10 @@
 # The snapshot layer imports nothing from the backends
 
-**Status**: active
+**Status**: superseded
 **Date**: 2026-12-12
 **Applies to**: stt_server/snapshot.py, stt_server/backends/_mlx_audio.py
 **Supersedes**: none
-**Superseded by**: none
+**Superseded by**: 20261213-snapshot-entries-own-their-behaviour.md
 **Source plan**: docs/dev_plans/20261212-feature-cohere-backend-snapshot-check.md
 
 ## Decision
