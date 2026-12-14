@@ -39,7 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matches it against its own code set with one shared ladder (exact,
   case-insensitive, region cut or unique prefix where the backend allows it); an
   unsupported code fails that decode with `BACKEND_ERROR`, whose message never
-  quotes the client's value. The `session.updated` echo still returns the
+  quotes the client's value. A commit decodes with the language and options in
+  force at that moment. The `session.updated` echo still returns the
   client's value. See [language handling](docs/backends.md#language-handling-by-backend).
 - `session.backend_options`: an optional object of backend-specific settings,
   validated strictly against the keys the active backend declares. A

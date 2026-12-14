@@ -12,6 +12,7 @@ decode, ``events()`` may yield a single large ``delta`` followed by
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
@@ -116,11 +117,11 @@ def check_backend_options(value: object, schema: Mapping[str, type], backend: st
 
     Returns a copy of the object. Raises ``TypeError`` for a non-object and
     ``ValueError`` for an unknown key or a value whose JSON type is not exactly
-    the declared one: ``"true"`` is not ``true``, and a boolean is not an
-    integer. The server turns either into ``INVALID_CONFIG``. The non-object and
-    unknown-key messages list the accepted keys; the wrong-type message names the
-    declared key (one the backend accepts) and its type. None quotes a client
-    key or value.
+    the declared one: ``"true"`` is not ``true``, a boolean is not an
+    integer, and a float must be finite. The server turns either into
+    ``INVALID_CONFIG``. The non-object and unknown-key messages list the accepted
+    keys; the wrong-type message names the declared key (one the backend accepts)
+    and its type. None quotes a client key or value.
     """
     accepted = ", ".join(f"{k} ({t.__name__})" for k, t in sorted(schema.items())) or "none"
     if not isinstance(value, dict):
@@ -134,7 +135,9 @@ def check_backend_options(value: object, schema: Mapping[str, type], backend: st
                 f"backend_options has a key the {backend} backend does not accept "
                 f"(accepted: {accepted})"
             )
-        if type(item) is not expected:
+        # ``json.loads`` turns ``1e400`` into ``inf`` and ``NaN`` into ``nan``; stored,
+        # either would be echoed in ``session.updated`` as an invalid JSON token.
+        if type(item) is not expected or (type(item) is float and not math.isfinite(item)):
             raise ValueError(
                 f"backend_options.{key} must be a {expected.__name__} for the {backend} backend"
             )

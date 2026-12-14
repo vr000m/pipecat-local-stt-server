@@ -204,6 +204,11 @@ install may need a prefetch before it starts again:
 The `session.updated` echo is unchanged for such a client: it still returns the
 `language` the client sent and has no `backend_options` field.
 
+Python code that imports `stt_server.prefetch` must now pass the backend name:
+`check_spec(spec, backend)` and `fetch_spec(spec, emit, backend)`. The check
+needs it to apply that backend's file rules, so a call without it raises
+`TypeError`.
+
 To check the snapshot before restarting an agent, run
 `uv run --no-sync python -m stt_server prefetch --backend <backend> --check`.
 If a Hub model is missing, run the same command without `--check` to fetch it.

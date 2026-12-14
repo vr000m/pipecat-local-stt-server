@@ -6,7 +6,9 @@
 
 - `session.update`
 - `input_audio_buffer.append` (base64 compat mode; binary frames are the V1 default)
-- `input_audio_buffer.commit`
+- `input_audio_buffer.commit` (the audio decodes with the `language` and
+  `backend_options` in force at the commit; a later `session.update` does not
+  change it)
 - `server.status`
 - `session.close`
 - `session.cancel`

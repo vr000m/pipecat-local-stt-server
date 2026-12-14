@@ -98,6 +98,8 @@ and mlx-audio 0.6.10 (2026-12-11):
 | `moonshine` | The served languages | Yes | No | Selects that language's model: an English model turns French audio into plausible but wrong English. |
 
 Case never matters: `EN` is `en` on every backend that uses the language.
+Nemotron sends the checkpoint's own `auto` key for a blank or `auto` language,
+or `""` (the checkpoint's default language) when it has none.
 Moonshine cannot detect a language; see [Language fallback](#language-fallback).
 
 Backend-specific behaviour is set through `session.backend_options`, an object

@@ -13,6 +13,7 @@ take their expected values from sources independent of the code under test:
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -308,14 +309,25 @@ def test_cohere_unsupported_cells(value):
 # ---------------------------------------------------------------------------
 
 
-def _nemotron_backend(prompt_dictionary):
+@pytest.fixture
+def nemotron_backend():
+    """Build a ``NemotronBackend`` with a loaded model's language set; aborts every
+    one it built, since each constructor creates a private temp dir."""
     from stt_server.backends.nemotron import NemotronBackend, nemotron_language_set
 
-    backend = NemotronBackend(model="fake")
-    backend._language_set = nemotron_language_set(
-        SimpleNamespace(prompt_dictionary=prompt_dictionary)
-    )
-    return backend
+    built = []
+
+    def build(prompt_dictionary, **model_attrs):
+        backend = NemotronBackend(model="fake")
+        built.append(backend)
+        backend._language_set = nemotron_language_set(
+            SimpleNamespace(prompt_dictionary=prompt_dictionary, **model_attrs)
+        )
+        return backend
+
+    yield build
+    for backend in built:
+        backend.abort()
 
 
 def test_fixture_matches_the_pinned_snapshot_when_cached():
@@ -367,8 +379,8 @@ def test_fixture_shape():
         ("haw", "haw-US"),
     ],
 )
-def test_nemotron_cells(value, expected):
-    backend = _nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)
+def test_nemotron_cells(nemotron_backend, value, expected):
+    backend = nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)
     assert backend._resolve_language(value) == expected
     assert expected in NEMOTRON_PROMPT_DICTIONARY
 
@@ -384,43 +396,88 @@ def test_nemotron_cells(value, expected):
         "english",
     ],
 )
-def test_nemotron_unsupported_cells(value):
-    backend = _nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)
+def test_nemotron_unsupported_cells(nemotron_backend, value):
+    backend = nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)
     with pytest.raises(UnsupportedLanguageError):
         backend._resolve_language(value)
 
 
-def test_nemotron_without_prompt_dictionary_passes_the_trimmed_string_through():
-    backend = _nemotron_backend({})
+def test_nemotron_without_prompt_dictionary_passes_the_trimmed_string_through(nemotron_backend):
+    backend = nemotron_backend({})
     assert backend._language_set is None
     assert backend._resolve_language(" xx-anything ") == "xx-anything"
     assert backend._resolve_language(" auto ") == "auto"
     assert backend._resolve_language(None) == "auto"
 
 
-def test_nemotron_agrees_with_mlx_audio_s_own_resolver():
+# The resolver accepts prompt keys case-sensitively from this release on; the
+# ``hasattr`` check below detects the private method, not the version.
+NEMOTRON_RESOLVER_MIN_MLX_AUDIO = (0, 6, 10)
+
+
+def test_nemotron_agrees_with_mlx_audio_s_own_resolver(nemotron_backend):
     """Wherever mlx-audio's prompt-key rule accepts an input, the shared matcher
     resolves it to a key with the same prompt index; mlx-audio's rule is the
     case-sensitive subset of ours."""
-    from stt_server.backends._mlx_audio import COHERE_MIN_MLX_AUDIO, installed_version, meets_floor
+    from stt_server.backends._mlx_audio import installed_version, meets_floor
 
     mod = pytest.importorskip("mlx_audio.stt.models.nemotron_asr.nemotron_asr")
     version = installed_version()
-    if version is None or not meets_floor(version, COHERE_MIN_MLX_AUDIO):
+    if version is None or not meets_floor(version, NEMOTRON_RESOLVER_MIN_MLX_AUDIO):
         pytest.skip(f"mlx-audio {version} predates the 0.6.10 prompt-key resolver")
     if not hasattr(getattr(mod, "Model", None), "_resolve_prompt_index"):
         pytest.skip("this mlx-audio has no private _resolve_prompt_index")
     model = SimpleNamespace(prompt_dictionary=NEMOTRON_PROMPT_DICTIONARY, default_language="auto")
-    backend = _nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)
+    backend = nemotron_backend(NEMOTRON_PROMPT_DICTIONARY)
     candidates = set(NEMOTRON_PROMPT_DICTIONARY)
     candidates |= {k.split("-", 1)[0] for k in NEMOTRON_PROMPT_DICTIONARY}
     candidates |= {"xx", "en_US", "ja", "zh", "EN", "th"}
+    compared = 0
     for lang in sorted(candidates):
         try:
             index = mod.Model._resolve_prompt_index(model, lang)
         except ValueError:
             continue
         assert NEMOTRON_PROMPT_DICTIONARY[backend._resolve_language(lang)] == index, lang
+        compared += 1
+    assert compared, "mlx-audio's resolver accepted no candidate, so nothing was compared"
+
+
+@pytest.mark.parametrize("auto_key", ["auto", "AUTO", "Auto", None])
+@pytest.mark.parametrize("value", [None, "", " ", "auto", "AUTO", " Auto "])
+def test_nemotron_no_language_selects_the_checkpoints_own_auto_key(
+    nemotron_backend, auto_key, value
+):
+    """The checkpoint's own spelling of the auto key, so a mixed-case ``AUTO`` prompt
+    is not bypassed; ``""`` (mlx-audio's "no language") only when no key matches."""
+    keys = {"en": 1, "fr": 2}
+    if auto_key is not None:
+        keys[auto_key] = 0
+    backend = nemotron_backend(keys)
+    assert backend._resolve_language(value) == (auto_key if auto_key is not None else "")
+    assert backend._default_language() == (auto_key if auto_key is not None else "")
+
+
+@pytest.mark.parametrize(
+    ("model_attrs", "ignored"),
+    [
+        ({}, False),  # a model double without the attribute
+        ({"prompt_kernel": [object()]}, False),
+        ({"prompt_kernel": None}, True),  # prompt.num_prompts == 0
+    ],
+)
+def test_nemotron_ignores_the_language_when_mlx_audio_does(nemotron_backend, model_attrs, ignored):
+    """``apply_prompt`` returns before resolving the language when ``prompt_kernel`` is
+    ``None``, so a checkpoint keeping a dictionary there still decodes any hint."""
+    backend = nemotron_backend({"en": 0}, **model_attrs)
+    if ignored:
+        assert backend._language_set is None
+        assert backend._resolve_language(" fr ") == "fr"
+        assert backend._resolve_language(None) == "auto"
+    else:
+        assert backend._language_set is not None
+        with pytest.raises(UnsupportedLanguageError):
+            backend._resolve_language("fr")
 
 
 # ---------------------------------------------------------------------------
@@ -487,6 +544,42 @@ def test_check_backend_options_accepts_exact_types_and_copies(value):
 def test_check_backend_options_rejects_wrong_types_and_unknown_keys(value):
     with pytest.raises(ValueError):
         check_backend_options(value, _SCHEMA, "stub")
+
+
+_INF, _NAN = float("inf"), float("nan")
+_OPTION_TYPES = {"float": float, "int": int, "bool": bool, "str": str}
+_OPTION_VALUES = {
+    "float": 0.5,
+    "int": 3,
+    "bool": True,
+    "str": "x",
+    "inf": _INF,
+    "-inf": -_INF,
+    "nan": _NAN,
+}
+
+
+@pytest.mark.parametrize("value_name", list(_OPTION_VALUES))
+@pytest.mark.parametrize("option_name", list(_OPTION_TYPES))
+def test_check_backend_options_whole_space(option_name, value_name):
+    """Every (value, declared type) cell: only an exact type passes, and a float must
+    be finite, since ``inf`` and ``nan`` echo as invalid JSON in ``session.updated``."""
+    declared = _OPTION_TYPES[option_name]
+    value = _OPTION_VALUES[value_name]
+    accepted = type(value) is declared and (type(value) is not float or math.isfinite(value))
+    if accepted:
+        assert check_backend_options({"k": value}, {"k": declared}, "stub") == {"k": value}
+        return
+    with pytest.raises(ValueError) as exc:
+        check_backend_options({"k": value}, {"k": declared}, "stub")
+    assert "inf" not in str(exc.value) and "nan" not in str(exc.value)
+
+
+def test_a_parsed_overflowing_float_is_rejected():
+    parsed = json.loads('{"ratio": 1e400}')
+    assert parsed["ratio"] == _INF
+    with pytest.raises(ValueError):
+        check_backend_options(parsed, _SCHEMA, "stub")
 
 
 @pytest.mark.parametrize("value", [None, [], ["flag"], "flag", 5, True])
