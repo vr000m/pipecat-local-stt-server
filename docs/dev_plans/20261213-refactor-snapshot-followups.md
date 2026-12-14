@@ -293,7 +293,7 @@ sequenceDiagram
 - [x] Phase 4: Shared language contract and backend_options (a4d5409)
 - [ ] Phase 5: Real-speech checks (manual gate, waits for user audio)
 - [x] Phase 6: Docs (0cb7a0f)
-- [x] Phase 7: Full smoke and release readiness (smoke re-run on `19d4d8c`, 2026-12-13; first run at `0cb7a0f`)
+- [x] Phase 7: Full smoke and release readiness (smoke re-run on `50d7748`, 2026-12-14; first run at `0cb7a0f`)
 - [ ] After the reviews: decision records via `/update-docs`, one approved record at a time (manual)
 
 ## Findings
@@ -333,9 +333,9 @@ Links to the `docs/decisions/` records `/update-docs` promoted from this plan, o
 
 Phases 1 to 4, 6 and 7 are committed on `feat/snapshot-followups` (`121026a`, `e5104fa`, `66cf2d5`, `a4d5409`, `0cb7a0f`). The review gauntlet ran 8 rounds (terminal `non-converge`), its fixes and the holistic follow-ups are committed (`6dfb9bc` to `163e751`, `19d4d8c`), and the four decision records are written (`6c17ff4`). Phase 5 (real-speech checks) waits for the user's audio or a recorded waiver.
 
-Full suite at `19d4d8c`: 4617 passed, 23 skipped (0cb7a0f: 4471 passed, 23 skipped). Ruff 0.15.15 check and format are clean.
+Full suite at `7343a7b`: 4617 passed, 23 skipped (0cb7a0f: 4471 passed, 23 skipped). Benchmark of branch head against `main` (1a5105e) on all seven backends: no significant change, see `docs/benchmarks.md`. Ruff 0.15.15 check and format are clean.
 
-Supervised smoke at `19d4d8c` (the last commit that changes code), 2026-12-13, all green, same counts as the first run at `0cb7a0f`: echo 14/14, mlx 19/19, parakeet 19/19, nemotron 19/19, cohere 2B 19/19, cohere Nano 19/19, moonshine 18/18, kyutai 18/18. Versions: mlx 0.32.5, mlx-whisper 0.4.3, mlx-audio 0.6.10, parakeet-mlx 0.8.0, moonshine-voice 0.1.6; `.venv-kyutai` has mlx 0.26.5, moshi_mlx 0.3.0, huggingface-hub 0.28.1.
+Supervised smoke at `50d7748` (code unchanged since `7343a7b`, the last commit that changes code), 2026-12-14, all green, same counts as the first run at `0cb7a0f`: echo 14/14, mlx 19/19, parakeet 19/19, nemotron 19/19, cohere 2B 19/19, cohere Nano 19/19, moonshine 18/18, kyutai 18/18. Versions: mlx 0.32.5, mlx-whisper 0.4.3, mlx-audio 0.6.10, parakeet-mlx 0.8.0, moonshine-voice 0.1.6; `.venv-kyutai` has mlx 0.26.5, moshi_mlx 0.3.0, huggingface-hub 0.28.1.
 
 ### Outcomes
 

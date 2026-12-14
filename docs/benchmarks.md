@@ -7,6 +7,8 @@ Nemotron results describe specific environments and clips.
   error rate and commit-to-result latency across two live servers.
 - [Moonshine latency](#moonshine-latency) measures paced commit-to-result
   latency on one live server and library flush time in-process.
+- [Regression check against main](#regression-check-against-main-070) compares
+  all seven backends on `main` and the 0.7.0 branch.
 - [Recorded decode timings](#recorded-decode-timings) cover warm in-process
   decode and memory for Cohere and Nemotron.
 
@@ -64,6 +66,39 @@ Use `--socket <path>` for a Unix socket endpoint, `--auth-token-file` or
 `--lengths` or select a source file with `--wav`.
 The script verifies the reported backend before sending audio and fails on a
 server error or a 60 s wait for a terminal event.
+
+## Regression check against main (0.7.0)
+
+Measured on 2026-12-14 to confirm the 0.7.0 snapshot and language changes did
+not slow decoding. The harness started one supervised-style server per backend
+on `main` (`1a5105e`) and then on the branch head (`7343a7b`), and sent three
+synthetic macOS `say` clips (4.8 s, 14.4 s, 73.2 s, 16 kHz mono) through the
+Unix-socket client. Each figure is the p50 of five warm commit-to-completed
+decodes after one discarded decode, in seconds. The 4.8 s clip is sent with
+`language` unset; with `language=en` it was within noise on every backend.
+The harness is not committed. Same machine, mlx 0.32.5, mlx-audio 0.6.10,
+parakeet-mlx 0.8.0, Apple silicon.
+
+| Backend | 4.8 s main / head | 14.4 s main / head | 73.2 s main / head | RSS main / head |
+|---|---|---|---|---|
+| `mlx` | 1.00 / 0.75 | 3.22 / 3.07 | 1.95 / 2.06 | 1792 / 1790 MB |
+| `parakeet` | 0.20 / 0.19 | 0.26 / 0.27 | 1.00 / 0.99 | 822 / 1020 MB |
+| `nemotron` | 0.11 / 0.14 | 0.32 / 0.34 | 5.46 / 5.83 | 1379 / 1377 MB |
+| `cohere` (2B) | 0.17 / 0.19 | 0.38 / 0.37 | 1.67 / 1.64 | 4256 / 4256 MB |
+| `cohere` (Nano) | 0.12 / 0.10 | 0.15 / 0.17 | 0.66 / 0.62 | 1013 / 1012 MB |
+| `moonshine` | 0.33 / 0.31 | 0.92 / 0.90 | 4.91 / 4.76 | 1012 / 1052 MB |
+| `kyutai` | 1.59 / 1.41 | 3.96 / 3.62 | 16.7 / 16.3 | 2404 / 2398 MB |
+
+No backend moved by more than the run-to-run spread. The largest relative
+changes are small absolute gaps: Nemotron on the 4.8 s clip (+25 ms, and the
+`language=en` run of the same clip was 4 ms faster on head), and `mlx` on the
+4.8 s clip (faster on head). The transcript text was identical on every
+backend except `mlx` on the 14.4 s clip: Whisper's temperature fallback gives
+different text between runs on this repetitive synthetic clip, on `main` (four
+variants in five runs) and on the branch (three), so it is not a regression.
+Parakeet's RSS differs by about 200 MB between the two runs; the mlx-audio and
+parakeet-mlx versions were the same, and the figure is one sample taken after
+the run, so treat it as noise unless it repeats.
 
 ## Recorded decode timings
 
