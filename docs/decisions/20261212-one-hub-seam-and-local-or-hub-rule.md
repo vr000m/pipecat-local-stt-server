@@ -1,10 +1,10 @@
 # One Hub download seam and one local-or-Hub rule
 
-**Status**: active
+**Status**: superseded
 **Date**: 2026-12-12
 **Applies to**: stt_server/_hub.py, stt_server/prefetch.py, stt_server/backends/__init__.py, stt_server/backends/_mlx_loader.py, stt_server/backends/mlx_whisper.py
 **Supersedes**: none
-**Superseded by**: none
+**Superseded by**: 20261213-one-hub-seam-and-one-resolve-function.md
 **Source plan**: docs/dev_plans/20261212-feature-cohere-backend-snapshot-check.md
 
 ## Decision

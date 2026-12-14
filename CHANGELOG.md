@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.7.0] - 2026-12-11
+## [0.7.0] - 2026-12-14
 
 ### Added
 
@@ -33,6 +33,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MLX Whisper's check follows its loader: `weights.npz` counts only when
   `weights.safetensors` does not exist. Cohere's `processor_config.json` and
   `hf_quant_config.json`, when present, must be JSON objects.
+- One `language` contract for every backend. A non-string `language` now fails
+  `session.update` with `invalid_config`, and each backend matches the value
+  against its own code set with one shared ladder; an unsupported code fails
+  that decode with `backend_error`. A commit decodes with the language and
+  options in force at that moment. The `session.updated` echo still returns the
+  client's value. See [language handling](docs/backends.md#language-handling-by-backend).
+- `session.backend_options`: an optional object of backend-specific settings,
+  validated strictly against the keys the active backend declares. A
+  non-object, an unknown key, a wrong type or a non-finite float (`1e400`,
+  `NaN`) fails with `invalid_config` and changes nothing; an update that
+  carries the object replaces it, and the echo includes it only once set. The
+  first key is Moonshine's `language_fallback`. See
+  [backend options](docs/protocol.md#backend-options).
+- `just stt-install cohere` installs the Cohere LaunchAgent: the justfile maps it
+  to label `pipecat.stt-server.cohere` and port 10065, runs it from the main
+  `.venv`, and checks that the cohere extra and mlx-audio 0.6.10 or later are
+  installed.
+- The installer defaults the Cohere model to `CohereLabs/cohere-transcribe-2.0`.
+  The plist renderer writes `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` (`clean` or
+  `verbatim`) into the plist for Cohere only and rejects any other value.
 
 ### Fixed
 
@@ -63,6 +83,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [smoke harness reference](docs/smoke-harness.md). The
   [backend guide](docs/backends.md) puts selection options and model
   trade-offs up front.
+- Moonshine fails the decode with `backend_error` for an explicit language it
+  does not serve, instead of logging it and falling back to the default
+  language. Send `backend_options: {"language_fallback": true}` to keep the old
+  behaviour. `auto`, blank, null and a session that never set a language still
+  select `en` when served, else the first listed language.
+- Nemotron matches a language code in any letter case (`EN` is `en`) and a bare
+  code with one regional key (`af` is `af-ZA`). For a checkpoint with a prompt
+  dictionary and a prompt kernel, an unrecognised code now fails the decode
+  with `backend_error` on every supported mlx-audio version; on older versions
+  it silently used the checkpoint's default language. MLX Whisper now accepts a
+  region tag (`en-US` is `en`), which failed before.
+- `check_spec` and `fetch_spec` in `stt_server.prefetch` now take the backend
+  name as an argument, and `SnapshotSpec.local_path` is gone. See the
+  [migration guide](docs/migration.md).
 - Sped up the stubbed `scripts/smoke_launchd.py` tests: the test wrapper
   shortens the 60 s agent-answer timeout to 5 s, so five tests take about 12 s
   each instead of 122 s. Production code is unchanged.
@@ -87,7 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clips, and the text matches 0.4.4. Peak memory rises to about 3.0 GB at 60 s
   (2.2 GB before). Nothing to configure; see
   [Backends and models](docs/backends.md),
-  [timings](docs/testing.md#nemotron-decode-timings) and
+  [timings](docs/benchmarks.md#nemotron-decode-timings) and
   [mlx-audio#1285](https://github.com/Neywa-Labs/mlx-audio/issues/1285).
 - Nemotron logs each decode's audio length, decode time and path at DEBUG,
   without the transcript. `--log-level DEBUG` also turns on `websockets`

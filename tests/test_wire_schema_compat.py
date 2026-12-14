@@ -266,3 +266,88 @@ def test_old_vs_new_wire_frame_schema_match():
         assert base_frames["status"] == new_frames["status"], (
             "server.status schema drifted between stt-extraction-base and extracted package"
         )
+
+
+# ---------------------------------------------------------------------------
+# session.updated echo: unchanged for a client that sends no backend_options
+# ---------------------------------------------------------------------------
+
+# The echo as ``_session_snapshot`` built it before ``backend_options`` existed
+# (66cf2d5), for ``update_session(turn_detection=None, language=...)``.
+# ``id`` (the session id) is checked separately: it is a fresh string per session.
+_PRE_BACKEND_OPTIONS_SESSION = {
+    "object": "realtime.transcription_session",
+    "type": "transcription",
+    "input_audio_format": "pcm16",
+    "turn_detection": None,
+    "input_audio_transcription": {"language": " EN-us "},
+    "audio": {
+        "input": {
+            "format": {"encoding": "pcm16", "rate": 16000, "channels": 1},
+            "turn_detection": None,
+            "language": " EN-us ",
+        }
+    },
+}
+
+
+async def _capture_session_echo(extra_session: dict | None) -> dict[str, dict]:
+    import json
+
+    srv = TranscriptionServer_new(
+        stt_server_new.EchoBackend(),
+        ServerConfig_new(host="127.0.0.1", port=0, reject_browser_origins=False),
+    )
+    await srv.start()
+    try:
+        client = stt_server_new.TranscriptionClient(host="127.0.0.1", port=srv.listening_port())
+        await client.connect()
+        try:
+            if extra_session is None:
+                await client.update_session(turn_detection=None, language=" EN-us ")
+            else:
+                session = {
+                    "type": "transcription",
+                    "audio": {"input": {"turn_detection": None, "language": " EN-us "}},
+                    **extra_session,
+                }
+                await client._ws.send(  # type: ignore[attr-defined]
+                    json.dumps({"type": P_new.EVT_SESSION_UPDATE, "session": session})
+                )
+            wanted = {P_new.EVT_SESSION_UPDATED, P_new.EVT_TRANSCRIPTION_SESSION_UPDATED}
+            seen: dict[str, dict] = {}
+
+            async def _read_echoes() -> dict[str, dict]:
+                async for ev in client.events():
+                    assert ev.get("type") != P_new.EVT_ERROR, ev
+                    if ev.get("type") in wanted:
+                        seen[ev["type"]] = _normalize(ev)
+                        if set(seen) == wanted:
+                            return seen
+                raise AssertionError("server closed before both session echoes")
+
+            return await asyncio.wait_for(_read_echoes(), timeout=5.0)
+        finally:
+            await client.close()
+    finally:
+        await srv.shutdown()
+
+
+def test_session_updated_echo_is_unchanged_without_backend_options():
+    echoes = asyncio.run(_capture_session_echo(None))
+    for evt_type, ev in echoes.items():
+        assert ev["type"] == evt_type
+        assert ev["event_id"] == ("__type__", "str")
+        assert set(ev) == {"type", "event_id", "session"}
+        session = dict(ev["session"])
+        assert isinstance(session.pop("id"), str)
+        assert session == _PRE_BACKEND_OPTIONS_SESSION
+
+
+def test_session_updated_echo_adds_only_backend_options_once_set():
+    echoes = asyncio.run(_capture_session_echo({"backend_options": {}}))
+    for ev in echoes.values():
+        session = dict(ev["session"])
+        assert isinstance(session.pop("id"), str)
+        assert session.pop("backend_options") == {}
+        assert session == _PRE_BACKEND_OPTIONS_SESSION

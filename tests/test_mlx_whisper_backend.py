@@ -150,7 +150,8 @@ def test_transcribe_forwards_default_suppression_kwargs(fake_mlx, monkeypatch):
     "client_language, expected_kwarg",
     [
         ("en", "en"),
-        ("es-ES", "es-ES"),
+        # Old: "es-ES" passed through verbatim. New: the shared ladder cuts the region to "es".
+        ("es-ES", "es"),
         ("auto", None),
         ("AUTO", None),
         ("  auto  ", None),
@@ -164,7 +165,7 @@ def test_auto_and_blank_language_recast_to_none(
     """The backend recasts the cross-backend ``"auto"``/blank sentinel to
     ``None`` (Whisper's auto-detect) so a client need not know which backend is
     behind the socket; Whisper would otherwise raise on an ``"auto"`` token.
-    Real language codes pass through unchanged."""
+    Real language codes resolve through the shared ladder (``_language``)."""
     monkeypatch.setenv("PIPECAT_STT_WHISPER_DEGENERATE_TOKEN_RATIO", "1.1")
     backend = MLXWhisperBackend(model="fake-model")
 

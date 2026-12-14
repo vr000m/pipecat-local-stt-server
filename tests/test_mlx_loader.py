@@ -21,6 +21,7 @@ from _fake_mlx_loader import CONFIGS, install_whisper_model_holder, mlx_audio_cl
 
 from stt_server import backends, supervise
 from stt_server.backends import BACKENDS, PINNED_REVISIONS
+from stt_server.snapshot import local_model_path
 
 # The backends that load through ``mlx_audio.stt.load``, and what each
 # additionally requires beside its weights.
@@ -206,6 +207,39 @@ def fake_load(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("backend", sorted(_MLX_AUDIO_BACKENDS))
+def test_cache_check_fetch_and_serving_all_ask_one_resolve_function(
+    backend, tmp_path, monkeypatch, fake_load
+):
+    """``prefetch --check``, ``prefetch``'s fetch and serving each reach the
+    local-or-Hub answer through ``_mlx_loader.resolve_snapshot``: a stand-in for
+    it is the only thing that tells any of them where the model lives."""
+    from stt_server import prefetch
+    from stt_server.backends import _mlx_loader
+
+    snap = tmp_path / "local"
+    _write(
+        snap,
+        {
+            "config.json": CONFIGS[backend],
+            "tokenizer.json": "{}",
+            **_WEIGHT_LAYOUTS["single file"][0],
+        },
+    )
+    calls: list[tuple[str, bool]] = []
+
+    def resolve(spec, *, backend, local_files_only=False):
+        calls.append((spec.repo_id, local_files_only))
+        return snap
+
+    monkeypatch.setattr(_mlx_loader, "resolve_snapshot", resolve)
+    (spec,) = _backend_module(backend).prefetch_specs(str(snap))
+    prefetch.check_spec(spec, backend)
+    prefetch.fetch_spec(spec, None, backend)
+    _mlx_loader.resolve_checked(spec, backend=backend)
+    assert calls == [(str(snap), True), (str(snap), False), (str(snap), False)]
+
+
+@pytest.mark.parametrize("backend", sorted(_MLX_AUDIO_BACKENDS))
 @pytest.mark.parametrize("layout", sorted(_WEIGHT_LAYOUTS))
 def test_prefetch_and_serve_agree_on_every_layout(backend, layout, tmp_path, fake_load):
     """Cached iff complete, and the loader loads iff complete: an incomplete
@@ -217,7 +251,7 @@ def test_prefetch_and_serve_agree_on_every_layout(backend, layout, tmp_path, fak
     snap = tmp_path / "local"
     _write(snap, {"config.json": CONFIGS[backend], "tokenizer.json": "{}", **files})
     (spec,) = local_specs_for(backend, str(snap))
-    assert check_spec(spec)["cached"] is complete
+    assert check_spec(spec, backend)["cached"] is complete
     (serve_spec,) = _backend_module(backend).prefetch_specs(str(snap))
     if complete:
         _load_checked(serve_spec, backend)
@@ -320,7 +354,7 @@ def test_a_local_checkpoint_in_a_directory_named_hub_loads(backend, form, tmp_pa
     monkeypatch.setitem(sys.modules, "mlx_audio", pkg)
     monkeypatch.setitem(sys.modules, "mlx_audio.stt", stt)
     (spec,) = local_specs_for(backend, model)
-    assert check_spec(spec)["cached"] is True
+    assert check_spec(spec, backend)["cached"] is True
     (serve_spec,) = _backend_module(backend).prefetch_specs(model)
     _load_checked(serve_spec, backend)
     assert loads == [str(snap)]
@@ -538,8 +572,8 @@ def test_serve_resolves_what_prefetch_reports(backend, form, tmp_path, monkeypat
             else:
                 asyncio.run(_decode_once(b))
                 # Every library is given the absolute path (``local_model_path``).
-                assert hub_libraries.loaded == [spec.local_path]
-                assert Path(spec.local_path).is_absolute()
+                assert hub_libraries.loaded == [str(local_model_path(model))]
+                assert Path(hub_libraries.loaded[0]).is_absolute()
             assert hub_libraries.hub.downloads == []
         else:
             (spec,) = specs_for(backend, model)
@@ -616,7 +650,7 @@ def test_unreadable_snapshot_is_incomplete_not_a_crash(backend, unreadable, tmp_
     target.chmod(0)
     try:
         (spec,) = local_specs_for(backend, str(snap))
-        assert check_spec(spec)["cached"] is False
+        assert check_spec(spec, backend)["cached"] is False
         (serve_spec,) = _backend_module(backend).prefetch_specs(str(snap))
         with pytest.raises(FileNotFoundError) as exc:
             _load_checked(serve_spec, backend)
@@ -629,18 +663,16 @@ def test_unreadable_snapshot_is_incomplete_not_a_crash(backend, unreadable, tmp_
 # --- what resolve_checked accepts -------------------------------------------------
 
 
-@pytest.mark.parametrize("field", ["local_path", "resolve", "check and fetch"])
+@pytest.mark.parametrize("field", ["resolve", "check and fetch"])
 def test_resolve_checked_refuses_spec_fields_it_does_not_apply(field, fake_load):
-    """``prefetch`` honours ``local_path``/``resolve``/``check``/``fetch``;
+    """``prefetch`` honours ``resolve``/``check``/``fetch``;
     serve-time resolution does not (local or Hub is ``model_is_local``'s
     decision alone), so a spec carrying one is refused instead of silently
     diverging."""
     from stt_server.backends._mlx_loader import resolve_checked
 
     (spec,) = _backend_module("cohere").prefetch_specs(None)
-    if field == "local_path":
-        spec = replace(spec, local_path="/elsewhere")
-    elif field == "resolve":
+    if field == "resolve":
         spec = replace(spec, resolve=lambda _config: ("config.json",))
     else:
         spec = replace(spec, check=lambda _s: None, fetch=lambda _s, _p: "")
@@ -709,7 +741,7 @@ def test_a_checkpoint_mlx_audio_would_load_as_phonon_is_refused_before_load(
         | extra_files,
     )
     (spec,) = local_specs_for(backend, str(snap))
-    assert check_spec(spec)["cached"] is False
+    assert check_spec(spec, backend)["cached"] is False
     (serve_spec,) = _backend_module(backend).prefetch_specs(str(snap))
     with pytest.raises(FileNotFoundError, match="Phonon") as exc:
         _load_checked(serve_spec, backend)
@@ -755,7 +787,7 @@ def test_nemotron_serves_only_its_own_model_types(config, tmp_path, fake_load):
     snap = tmp_path / "owner" / "nemotron_asr"
     _write(snap, {"config.json": _OTHER_ARCHITECTURES[config], "model.safetensors": "x"})
     (spec,) = local_specs_for("nemotron", str(snap))
-    assert check_spec(spec)["cached"] is False
+    assert check_spec(spec, "nemotron")["cached"] is False
     (serve_spec,) = _backend_module("nemotron").prefetch_specs(str(snap))
     with pytest.raises(FileNotFoundError, match="model_type") as exc:
         _load_checked(serve_spec, "nemotron")

@@ -299,26 +299,28 @@ def test_non_string_language_fails_loudly(mod, bad):
         mod._normalize_language(bad)
 
 
-# The rejected value is client-controlled and the server logs the error: the
-# message may quote only a short, plain primary subtag, never the raw string.
+# The rejected value is client-controlled and the server logs the error and sends
+# it to the client: the message quotes no part of the client's string.
 _HOSTILE_LANGUAGES = {
-    "short code": ("hi", "'hi'"),
-    "plain word": ("english", "'english'"),
-    "long word": ("x" * 9, None),
-    "huge": ("y" * 100_000, None),
-    "newline": ("hi\nFORGED log line", None),
-    "control chars": ("h\x1b[31mi", None),
-    "nul": ("hi\x00", None),
-    "carriage return in region": ("xx-\rforged", "'xx'"),
-    "quote": ("x'y", None),
-    "non-ascii": ("\u0127i", None),
-    "digits": ("x1", None),
+    "short code": "hi",
+    "plain word": "english",
+    "long word": "x" * 9,
+    "huge": "y" * 100_000,
+    "newline": "hi\nFORGED log line",
+    "control chars": "h\x1b[31mi",
+    "nul": "hi\x00",
+    "carriage return in region": "xx-\rforged",
+    "quote": "x'y",
+    "non-ascii": "\u0127i",
+    "digits": "x1",
 }
 
 
 @pytest.mark.parametrize("case", sorted(_HOSTILE_LANGUAGES))
 def test_unsupported_language_message_never_quotes_the_raw_value(mod, case):
-    raw, shown = _HOSTILE_LANGUAGES[case]
+    # Old: a short plain primary subtag ('hi', 'english', 'xx') was quoted. New: no
+    # client text is quoted at all, the primary subtag included.
+    raw = _HOSTILE_LANGUAGES[case]
     with pytest.raises(ValueError, match="unsupported language") as exc:
         mod._normalize_language(raw)
     message = str(exc.value)
@@ -326,12 +328,10 @@ def test_unsupported_language_message_never_quotes_the_raw_value(mod, case):
     assert len(message) < 200
     for language in sorted(mod.SUPPORTED_LANGUAGES):
         assert repr(language) in message  # the supported list stays
-    if shown is None:
-        assert "unsupported language (" in message, message
-    else:
-        assert f"unsupported language {shown} (" in message, message
-    if raw not in ("hi", "english"):
-        assert raw not in message
+    assert "unsupported language (" in message, message
+    primary = raw.strip().replace("_", "-").split("-", 1)[0]
+    assert repr(primary) not in message
+    assert raw not in message
 
 
 @pytest.mark.parametrize("bad", ["hi", "xx", "english"])

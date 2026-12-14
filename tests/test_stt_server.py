@@ -2026,3 +2026,352 @@ async def test_client_connect_transport_unchanged(monkeypatch, kwargs, want, tok
     assert calls == [
         (want[0], want[1], {"additional_headers": headers, "max_size": P.MAX_APPEND_BYTES})
     ]
+
+
+# ---------------------------------------------------------------------------
+# Shared language contract and backend_options on the wire
+# ---------------------------------------------------------------------------
+
+
+class _ContractStream:
+    """Records what ``open_stream`` received; raises the backend's typed error
+    for any language outside ``{"en", "fr"}`` (stage 2 stand-in)."""
+
+    def __init__(self, language, options) -> None:
+        self.language = language
+        self.options = options
+
+    async def feed(self, chunk: bytes) -> None:
+        return None
+
+    async def end(self) -> None:
+        from stt_server.backends._language import UnsupportedLanguageError
+
+        if self.language not in (None, "en", "fr"):
+            raise UnsupportedLanguageError("stub", {"en", "fr"})
+
+    async def cancel(self) -> None:
+        return None
+
+    async def events(self):
+        yield TranscriptEvent(kind="completed", text=f"lang={self.language}")
+
+
+class _ContractBackend:
+    backend_name = "stub"
+    model = None
+    option_schema = {"flag": bool, "count": int}
+
+    def __init__(self) -> None:
+        self.opened: list[tuple] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def open_stream(self, *, language=None, options=None) -> _ContractStream:
+        self.opened.append((language, options))
+        return _ContractStream(language, options)
+
+    async def close(self) -> None:
+        return None
+
+
+_SEEDED_TURN_DETECTION = "seeded-not-null"
+
+
+@pytest.fixture
+def seeded_turn_detection(monkeypatch):
+    """New sessions start with a turn_detection the wire cannot set (only null is
+    accepted), so an update that wrongly wrote its own null early is visible.
+    Request it before ``contract``: the server reads ``_SessionState`` per connection."""
+    import dataclasses
+
+    from stt_server import server as server_module
+
+    @dataclasses.dataclass
+    class _Seeded(server_module._SessionState):
+        config: dict = dataclasses.field(
+            default_factory=lambda: {"turn_detection": _SEEDED_TURN_DETECTION}
+        )
+
+    monkeypatch.setattr(server_module, "_SessionState", _Seeded)
+
+
+@pytest.fixture
+async def contract():
+    backend = _ContractBackend()
+    srv = TranscriptionServer(
+        backend, ServerConfig(host="127.0.0.1", port=0, reject_browser_origins=False)
+    )
+    await srv.start()
+    c = TranscriptionClient(host="127.0.0.1", port=srv.listening_port())
+    await c.connect()
+    try:
+        yield backend, c
+    finally:
+        await c.close()
+        await srv.shutdown()
+
+
+async def _update(c: TranscriptionClient, session: dict) -> dict:
+    """Send a raw ``session.update``; return the ``session.updated`` or ``error``."""
+    await c._ws.send(json.dumps({"type": P.EVT_SESSION_UPDATE, "session": session}))  # type: ignore[attr-defined]
+    return await _next_event_of_types(c, {P.EVT_SESSION_UPDATED, P.EVT_ERROR})
+
+
+async def _echo(c: TranscriptionClient) -> dict:
+    """The current session state, read back through an empty update."""
+    ev = await _update(c, {})
+    assert ev["type"] == P.EVT_SESSION_UPDATED
+    return ev["session"]
+
+
+async def _commit_once(c: TranscriptionClient) -> dict:
+    await c.send_audio(_pcm(1600))
+    await c.commit()
+    return await _next_event_of_types(c, {P.EVT_TRANSCRIPT_COMPLETED, P.EVT_TRANSCRIPT_FAILED})
+
+
+def _lang_session(where: str, value) -> dict:
+    if where == "audio.input":
+        return {"audio": {"input": {"language": value}}}
+    return {"input_audio_transcription": {"language": value}}
+
+
+@pytest.mark.parametrize("where", ["audio.input", "input_audio_transcription"])
+@pytest.mark.parametrize("value", [5, 1.5, True, ["en"], {"code": "en"}])
+async def test_non_string_language_is_invalid_config(contract, where, value):
+    _backend, c = contract
+    err = await _update(c, _lang_session(where, value))
+    assert err["type"] == P.EVT_ERROR
+    assert err["error"]["code"] == P.ErrorCode.INVALID_CONFIG.value
+    assert json.dumps(value) not in err["error"]["message"]
+
+
+@pytest.mark.parametrize("where", ["audio.input", "input_audio_transcription"])
+async def test_null_language_is_accepted(contract, where):
+    _backend, c = contract
+    ev = await _update(c, _lang_session(where, None))
+    assert ev["type"] == P.EVT_SESSION_UPDATED
+    assert ev["session"]["input_audio_transcription"]["language"] is None
+
+
+@pytest.mark.parametrize(
+    ("client_value", "stream_value"),
+    [
+        (" EN ", "EN"),
+        ("auto", None),
+        (" AUTO ", None),
+        ("", None),
+        ("en-US", "en-US"),
+        (None, None),
+    ],
+)
+async def test_echo_keeps_the_client_value_and_the_stream_gets_stage_one(
+    contract, client_value, stream_value
+):
+    backend, c = contract
+    ev = await _update(c, _lang_session("input_audio_transcription", client_value))
+    assert ev["session"]["input_audio_transcription"]["language"] == client_value
+    assert ev["session"]["audio"]["input"]["language"] == client_value
+    await _commit_once(c)
+    assert backend.opened[-1][0] == stream_value
+
+
+async def test_both_language_fields_second_wins(contract):
+    backend, c = contract
+    ev = await _update(
+        c,
+        {"audio": {"input": {"language": "fr"}}, "input_audio_transcription": {"language": "en"}},
+    )
+    assert ev["session"]["input_audio_transcription"]["language"] == "en"
+    await _commit_once(c)
+    assert backend.opened[-1][0] == "en"
+
+
+async def test_an_update_without_language_keeps_the_last_language(contract):
+    backend, c = contract
+    await _update(c, _lang_session("input_audio_transcription", "fr"))
+    ev = await _update(c, {"turn_detection": None})
+    assert ev["session"]["input_audio_transcription"]["language"] == "fr"
+    await _commit_once(c)
+    assert backend.opened[-1][0] == "fr"
+
+
+async def test_a_decode_uses_the_language_and_options_in_force_at_commit(contract, monkeypatch):
+    """A ``session.update`` applied after a commit must not change how the committed
+    audio is decoded: the session values are read at commit. The decode is held at
+    its start until the update has been applied, so a decode that read the session
+    when it started would see the new values."""
+    backend, c = contract
+    gate = asyncio.Event()
+    original = TranscriptionServer._run_decode
+
+    async def held(self, *args, **kwargs):
+        await gate.wait()
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(TranscriptionServer, "_run_decode", held)
+    await _update(
+        c, {"input_audio_transcription": {"language": "en"}, "backend_options": {"count": 1}}
+    )
+    await c.send_audio(_pcm(1600))
+    await c.commit()
+    updated = await _update(
+        c,
+        {"input_audio_transcription": {"language": "fr"}, "backend_options": {"count": 2}},
+    )
+    assert updated["type"] == P.EVT_SESSION_UPDATED
+    assert updated["session"]["input_audio_transcription"]["language"] == "fr"
+    assert backend.opened == [], "the decode is still held"
+    gate.set()
+    done = await _next_event_of_types(c, {P.EVT_TRANSCRIPT_COMPLETED, P.EVT_TRANSCRIPT_FAILED})
+    assert done["type"] == P.EVT_TRANSCRIPT_COMPLETED
+    assert done["transcript"] == "lang=en"
+    assert backend.opened[-1] == ("en", {"count": 1})
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        {"audio": {"input": {"language": 5}}, "input_audio_transcription": {"language": "en"}},
+        {"audio": {"input": {"language": "en"}}, "input_audio_transcription": {"language": 5}},
+    ],
+)
+async def test_both_language_fields_are_each_validated(contract, session):
+    _backend, c = contract
+    err = await _update(c, session)
+    assert err["error"]["code"] == P.ErrorCode.INVALID_CONFIG.value
+    assert (await _echo(c))["input_audio_transcription"]["language"] is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"input_audio_transcription": {"language": 5}},
+        {"backend_options": {"flag": "true"}},
+        {"backend_options": {"unknown": True}},
+        {"backend_options": None},
+        # The rejection comes from turn detection, so the valid-looking language
+        # and options in the same update must not be written either.
+        {"turn_detection": {"type": "server_vad"}},
+        {"audio": {"input": {"turn_detection": {"type": "server_vad"}, "language": "en"}}},
+    ],
+)
+async def test_a_rejected_update_changes_no_state(seeded_turn_detection, contract, bad):
+    _backend, c = contract
+    assert (await _echo(c))["turn_detection"] == _SEEDED_TURN_DETECTION
+    ok = await _update(
+        c, {"input_audio_transcription": {"language": "fr"}, "backend_options": {"count": 1}}
+    )
+    assert ok["type"] == P.EVT_SESSION_UPDATED
+    # Every other field of the rejected update is valid and would change state.
+    update = {
+        "turn_detection": None,
+        "audio": {"input": {"turn_detection": None, "language": "en"}},
+        "input_audio_transcription": {"language": "en"},
+        "backend_options": {"flag": True},
+    }
+    update.update(bad)
+    err = await _update(c, update)
+    assert err["type"] == P.EVT_ERROR
+    assert err["error"]["code"] == P.ErrorCode.INVALID_CONFIG.value
+    after = await _echo(c)
+    assert after["input_audio_transcription"]["language"] == "fr"
+    assert after["audio"]["input"]["language"] == "fr"
+    # The update's own turn_detection (null) differs from the stored value, so a
+    # write made before the rest of the update validated would show here.
+    assert after["turn_detection"] == _SEEDED_TURN_DETECTION
+    assert after["audio"]["input"]["turn_detection"] == _SEEDED_TURN_DETECTION
+    assert after["backend_options"] == {"count": 1}
+
+
+async def test_unsupported_language_fails_that_decode_only(contract):
+    backend, c = contract
+    secret = "xx-secret-lang"
+    await _update(c, _lang_session("input_audio_transcription", secret))
+    failed = await _commit_once(c)
+    assert failed["type"] == P.EVT_TRANSCRIPT_FAILED
+    assert failed["error"]["code"] == P.ErrorCode.BACKEND_ERROR.value
+    message = failed["error"]["message"]
+    assert "unsupported language" in message
+    assert secret not in message and "'xx'" not in message
+    # The session keeps working.
+    await _update(c, _lang_session("input_audio_transcription", "fr"))
+    done = await _commit_once(c)
+    assert done["type"] == P.EVT_TRANSCRIPT_COMPLETED
+    assert done["transcript"] == "lang=fr"
+
+
+async def test_backend_options_absent_is_not_echoed_and_the_stream_gets_none_set(contract):
+    backend, c = contract
+    ev = await _update(c, {"turn_detection": None})
+    assert "backend_options" not in ev["session"]
+    await _commit_once(c)
+    assert backend.opened[-1][1] == {}
+
+
+@pytest.mark.parametrize("value", [{}, {"flag": True}, {"flag": False, "count": 3}])
+async def test_valid_backend_options_are_echoed_and_reach_the_stream(contract, value):
+    backend, c = contract
+    ev = await _update(c, {"backend_options": value})
+    assert ev["type"] == P.EVT_SESSION_UPDATED
+    assert ev["session"]["backend_options"] == value
+    await _commit_once(c)
+    assert backend.opened[-1][1] == value
+
+
+async def test_backend_options_update_replaces_not_merges(contract):
+    backend, c = contract
+    await _update(c, {"backend_options": {"flag": True, "count": 2}})
+    ev = await _update(c, {"backend_options": {"count": 3}})
+    assert ev["session"]["backend_options"] == {"count": 3}
+    # An update without the field keeps the last object.
+    assert (await _echo(c))["backend_options"] == {"count": 3}
+    await _commit_once(c)
+    assert backend.opened[-1][1] == {"count": 3}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"flag": "true"},
+        {"flag": 1},
+        {"count": True},
+        {"count": 1.5},
+        {"secret_key_zz": True},
+        [],
+        None,
+        "flag",
+        5,
+    ],
+)
+async def test_invalid_backend_options_are_invalid_config(contract, value):
+    _backend, c = contract
+    err = await _update(c, {"backend_options": value})
+    assert err["type"] == P.EVT_ERROR
+    assert err["error"]["code"] == P.ErrorCode.INVALID_CONFIG.value
+    message = err["error"]["message"]
+    assert "secret_key_zz" not in message
+    if isinstance(value, dict) and set(value) <= set(_ContractBackend.option_schema):
+        # A wrong type names the declared key and its type.
+        (key,) = value
+        assert f"{key} must be a {_ContractBackend.option_schema[key].__name__}" in message
+    else:
+        assert "flag" in message and "count" in message, "the message lists the accepted keys"
+    assert "backend_options" not in await _echo(c)
+
+
+async def test_a_backend_without_option_schema_rejects_any_key(client):
+    await client._ws.send(  # type: ignore[attr-defined]
+        json.dumps(
+            {
+                "type": P.EVT_SESSION_UPDATE,
+                "session": {"backend_options": {"language_fallback": True}},
+            }
+        )
+    )
+    err = await _next_event_of_types(client, {P.EVT_SESSION_UPDATED, P.EVT_ERROR})
+    assert err["type"] == P.EVT_ERROR
+    assert err["error"]["code"] == P.ErrorCode.INVALID_CONFIG.value
+    assert "language_fallback" not in err["error"]["message"]

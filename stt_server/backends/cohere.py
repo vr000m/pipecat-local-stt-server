@@ -13,8 +13,8 @@ two deliberate differences:
 * ``transcript_mode`` ("clean" drops fillers and repeats; "verbatim" keeps them).
 
 Language: Transcribe 2 takes one of 14 codes, or ``"auto"`` / ``None`` to detect.
-The cross-backend ``"auto"``/blank maps to ``"auto"``, and a region tag to its
-primary subtag (``en-US`` -> ``en``). mlx-audio returns no
+The shared contract (``_language``) applies: ``"auto"``/blank/``None`` map to
+``"auto"``, and a region tag to its primary subtag (``en-US`` -> ``en``). mlx-audio returns no
 detected-language label. Cohere recommends passing the language explicitly for
 clips under 4 s.
 
@@ -25,13 +25,13 @@ Live-verified on mlx-audio 0.6.10 with both the 2B and Nano checkpoints.
 from __future__ import annotations
 
 import logging
-import re
 import threading
 
 from ..env import env_first
 from ..protocol import AUDIO_SAMPLE_RATE_HZ
 from ..snapshot import ConfigIn, NotPhonon, SafetensorsWeights, SnapshotSpec, UsableIfPresent
 from . import DEFAULT_COHERE_MODEL, normalize_cohere_transcript_mode, pinned_revision
+from ._language import LanguageSet, resolve_language
 from ._mlx_audio import (
     ALLOW_PATTERNS,
     COHERE_MIN_MLX_AUDIO,
@@ -76,37 +76,20 @@ SUPPORTED_LANGUAGES = frozenset(
     {"ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"}
 )
 
-# A primary subtag short and plain enough to quote in a logged error message.
-_SAFE_SUBTAG = re.compile(r"[a-z-]{1,8}")
+#: Cohere's ``LanguageSet``: a region tag cuts to its primary subtag (``en-US`` and
+#: ``en_us`` -> ``en``, ``zh-TW`` -> ``zh``): the model has one prompt token per
+#: language (``<|zh|>`` is its only Chinese one).
+COHERE_LANGUAGE_SET = LanguageSet("cohere", SUPPORTED_LANGUAGES, cut_region=True)
 
 
 def _normalize_language(language: str | None) -> str:
     """``None``/blank/``"auto"`` -> ``"auto"`` (detect); otherwise a supported code.
 
-    A BCP-47 tag reduces to its primary subtag (``en-US`` and ``en_us`` -> ``en``,
-    ``zh-TW`` -> ``zh``): the server passes the client's value verbatim, and the
-    model has one prompt token per language (``<|zh|>`` is its only Chinese one).
+    The shared contract (``_language``); an unsupported code raises
+    ``UnsupportedLanguageError`` (``transcript.failed`` / ``BACKEND_ERROR``), as
+    mlx-audio itself does, instead of silently mis-transcribing.
     """
-    if language is None:
-        return "auto"
-    if not isinstance(language, str):
-        raise TypeError(f"cohere: language must be a string, not {type(language).__name__}")
-    code = language.strip().lower()
-    if code in ("", "auto"):
-        return "auto"
-    primary = code.replace("_", "-").split("-", 1)[0]
-    # An unsupported code raises (surfacing as transcript.failed / BACKEND_ERROR),
-    # as mlx-audio itself does ("Unsupported language: hi"), so the failure is
-    # loud and names the supported set instead of silently mis-transcribing.
-    if primary not in SUPPORTED_LANGUAGES:
-        # The server logs this message, and ``language`` is whatever the client
-        # sent (up to the message size limit, control characters included): quote
-        # only a short, plain primary subtag, never the raw value.
-        shown = f" {primary!r}" if _SAFE_SUBTAG.fullmatch(primary) else ""
-        raise ValueError(
-            f"cohere: unsupported language{shown} (supported: {sorted(SUPPORTED_LANGUAGES)})"
-        )
-    return primary
+    return resolve_language(language, COHERE_LANGUAGE_SET) or "auto"
 
 
 class _CohereStream(BufferedDecodeStream):

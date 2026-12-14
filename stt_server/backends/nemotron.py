@@ -17,22 +17,14 @@ lock pair, an in-flight drain in ``close()`` for SIGTERM-mid-decode crash
 isolation, and the same empty-decode contract (``delta`` only on non-empty
 text, ``completed`` always).
 
-Three-way ``language`` contract across backends:
-  * ``parakeet`` accepts-and-ignores ``language`` (``parakeet.py:62-68``) —
-    its TDT models are language-pinned by model id and ``transcribe`` exposes
-    no per-call language kwarg;
-  * ``mlx_whisper`` forwards ``language`` to its decoder, but first recasts the
-    cross-backend ``"auto"``/blank sentinel to ``None`` (Whisper's own
-    auto-detect; it has no ``"auto"`` token and would raise on one) — see
-    ``mlx_whisper._normalize_language``;
-  * ``nemotron`` (this module) forwards ``language`` to the decoder (either
-    path) and, when the client sends ``None``, falls back to ``DEFAULT_NEMOTRON_LANGUAGE``
-    (``"auto"`` — the model's own LID-over-40-locales default), so a client
-    ``"auto"`` and a client ``None`` both reach the model's LID mode here.
-There is deliberately no shared abstraction/registry — the per-call kwarg plus
-the named ``DEFAULT_NEMOTRON_LANGUAGE`` constant is the minimal call. The net
-effect across all three is that a uniform client ``"auto"`` (or ``None``) means
-"auto-detect" everywhere, without the client needing to know the backend.
+Language follows the shared contract (``backends/_language.py``): ``None``,
+blank and ``"auto"`` select ``DEFAULT_NEMOTRON_LANGUAGE`` (``"auto"``, the model's
+own language identification; ``""`` when the checkpoint has no such key). Any
+other value is matched against the keys of the loaded model's
+``prompt_dictionary`` (:func:`nemotron_language_set`) with no region cut, since
+``en-GB`` and ``en-US`` are different prompts and ``ja-JP`` and ``ja-JA`` both
+exist, but with a unique ``<code>-`` prefix match (``af`` -> ``af-ZA``), as
+mlx-audio itself does. The resolved key reaches ``generate()``.
 """
 
 from __future__ import annotations
@@ -45,6 +37,7 @@ import tempfile
 import threading
 import time
 import wave
+from dataclasses import replace
 
 from ..protocol import (
     AUDIO_CHANNELS,
@@ -61,6 +54,7 @@ from ..snapshot import (
 )
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
+from ._language import LanguageSet, UnsupportedLanguageError, match_language, normalize_language
 from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
 from ._mlx_loader import load_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
@@ -117,20 +111,40 @@ DEFAULT_NEMOTRON_LANGUAGE = "auto"
 _BYTES_PER_SECOND = AUDIO_SAMPLE_RATE_HZ * AUDIO_SAMPLE_WIDTH_BYTES * AUDIO_CHANNELS
 
 
+# A model object without ``prompt_kernel`` (a test double) keeps its language set,
+# which is the behaviour before the kernel check existed. mlx-audio's own model
+# always defines the attribute, ``None`` when ``num_prompts`` is 0.
+_MISSING = object()
+
+
+def nemotron_language_set(model) -> LanguageSet | None:
+    """The loaded model's ``prompt_dictionary`` keys as a ``LanguageSet``.
+
+    ``None`` when mlx-audio ignores the language, so there is nothing to match
+    against: the model has no prompt dictionary (prompt index 0), or no
+    ``prompt_kernel`` (``apply_prompt`` returns the encoding before it resolves
+    the language, and a checkpoint with ``prompt.num_prompts == 0`` can still
+    carry a dictionary).
+    """
+    keys = getattr(model, "prompt_dictionary", None)
+    if not isinstance(keys, dict) or not keys:
+        return None
+    if getattr(model, "prompt_kernel", _MISSING) is None:
+        return None
+    return LanguageSet(
+        "nemotron", frozenset(k for k in keys if isinstance(k, str)), prefix_match=True
+    )
+
+
 class _NemotronStream(BufferedDecodeStream):
-    # ``language`` IS forwarded to the decoder (unlike Parakeet, which
-    # accepts-and-ignores it). Nemotron 3.5 ASR does per-call language
-    # selection / identification, so the client-supplied value is honoured.
-    # ``None`` means "client did not specify" -> at decode time we fall back to
-    # ``DEFAULT_NEMOTRON_LANGUAGE`` ("auto") rather than passing ``None``,
-    # keeping the model's LID default explicit at the call site.
     thread_name = "nemotron-decode"
 
     def _load(self):
-        return self._backend._get_model()
+        model = self._backend._get_model()
+        return model, self._backend._resolve_language(self._language)
 
-    def _decode(self, model, pcm: bytes) -> str:
-        lang = self._language if self._language is not None else DEFAULT_NEMOTRON_LANGUAGE
+    def _decode(self, loaded, pcm: bytes) -> str:
+        model, lang = loaded
         seconds = len(pcm) / _BYTES_PER_SECOND
         # Timed after the load so a first-decode model load is excluded.
         started = time.perf_counter()
@@ -169,11 +183,6 @@ class _NemotronStream(BufferedDecodeStream):
         """
         if not self._backend._oneshot_enabled:
             return None
-        # ``language`` is whatever JSON the client sent. A non-string reaches
-        # ``apply_prompt`` and raises there; ``generate()`` then fails just this
-        # session with a clear error, so leave it to that path.
-        if not isinstance(lang, str):
-            return None
         if not _oneshot.ONESHOT_MIN_SECONDS <= seconds <= _oneshot.ONESHOT_MAX_SECONDS:
             # Too short for the mel front end (``generate()`` yields "" quietly) or
             # long enough that one-shot memory is unbounded: ``generate()`` either way.
@@ -181,9 +190,9 @@ class _NemotronStream(BufferedDecodeStream):
         try:
             # ``frombuffer`` needs a whole number of int16 samples.
             return _oneshot.transcribe_oneshot(model, pcm[: len(pcm) & ~1], lang)
-        except Exception as exc:  # noqa: BLE001 -- includes a bad client ``language``
+        except Exception as exc:  # noqa: BLE001 -- any failure means "use generate()"
             # The type name only: mlx-audio's messages (and so any traceback) can
-            # quote the client's ``language``.
+            # quote the language it was given.
             if not self._is_cancelled():
                 logger.warning(
                     "nemotron: one-shot decode failed (%s); falling back to generate()",
@@ -238,6 +247,9 @@ class NemotronBackend(DecodeGuardMixin):
         # Written only by ``_get_model()`` when the model loads; nothing a client
         # sends can change it.
         self._oneshot_enabled = False
+        # The model's ``prompt_dictionary`` keys, built when the model loads
+        # (``None`` before, or when the model has none).
+        self._language_set: LanguageSet | None = None
         # Decode-lock pair + in-flight counter (see ``DecodeGuardMixin``): the
         # lock pair is shared across every stream so concurrent sessions truly
         # serialize on the MLX/Metal side, and the in-flight counter backs the
@@ -268,11 +280,46 @@ class NemotronBackend(DecodeGuardMixin):
                 self._model = load_checked(
                     spec, backend=self.backend_name, architectures=NEMOTRON_ARCHITECTURES
                 )
-                self._oneshot_enabled = self._probe_oneshot(self._model)
+                self._language_set = nemotron_language_set(self._model)
+                self._oneshot_enabled = self._probe_oneshot(self._model, self._default_language())
             return self._model
 
+    def _default_language(self) -> str:
+        """What to send when the client names no language (after the model loaded).
+
+        The checkpoint's own spelling of ``DEFAULT_NEMOTRON_LANGUAGE`` (a checkpoint
+        may key it ``AUTO``): an exact key, else the one key equal ignoring case.
+        Never a prefix match, which would turn ``"auto"`` into a regional ``"auto-US"``.
+        ``DEFAULT_NEMOTRON_LANGUAGE`` itself when mlx-audio ignores the language.
+        Otherwise ``""``: mlx-audio treats it as "no language" and takes the
+        checkpoint's own ``default_language`` (``language or self.default_language``),
+        where sending ``"auto"`` would be rejected as unsupported.
+        """
+        lset = self._language_set
+        if lset is None:
+            return DEFAULT_NEMOTRON_LANGUAGE
+        try:
+            # The shared ladder with the prefix step off (it would turn "auto" into
+            # "auto-US"): an exact key, else the one key equal ignoring case.
+            return match_language(DEFAULT_NEMOTRON_LANGUAGE, replace(lset, prefix_match=False))
+        except UnsupportedLanguageError:
+            return ""
+
+    def _resolve_language(self, language: str | None) -> str:
+        """The ``prompt_dictionary`` key for ``language`` (after the model loaded).
+
+        ``None``/blank/``"auto"`` -> :meth:`_default_language`. A model without
+        a prompt dictionary takes the trimmed value as is (mlx-audio ignores it).
+        """
+        lang = normalize_language(language)
+        if lang is None:
+            return self._default_language()
+        if self._language_set is None:
+            return lang
+        return match_language(lang, self._language_set)
+
     @staticmethod
-    def _probe_oneshot(model) -> bool:
+    def _probe_oneshot(model, language: str) -> bool:
         """Decide once, at model load, whether decodes try the one-shot path.
 
         It needs a model :func:`_nemotron_oneshot.oneshot_applies` accepts at the
@@ -285,7 +332,7 @@ class NemotronBackend(DecodeGuardMixin):
         try:
             if not _oneshot.oneshot_applies(model, sample_rate=AUDIO_SAMPLE_RATE_HZ):
                 return False
-            _oneshot.probe(model, DEFAULT_NEMOTRON_LANGUAGE)
+            _oneshot.probe(model, language)
         except Exception as exc:  # noqa: BLE001 -- any failure means "use generate()"
             logger.warning(
                 "nemotron: one-shot decode unavailable (%s); using generate()",

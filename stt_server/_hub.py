@@ -1,10 +1,11 @@
-"""The one call into ``huggingface_hub.snapshot_download``.
+"""The Hub downloads: every ``huggingface_hub`` fetch goes through this module.
 
 ``prefetch`` (cache check and fetch) and serve-time resolution
 (``backends._mlx_loader``) both fetch or find a snapshot through
 :func:`snapshot_download`, so an option such as the empty-pattern rule is
-defined once. Tests replace this module's ``snapshot_download``; callers look
-it up on the module at call time so that one patch covers both.
+defined once. Kyutai fetches single files through :func:`file_download`. Tests
+replace this module's functions; callers look them up on the module at call
+time so that one patch covers every caller.
 
 Imports ``huggingface_hub`` only when called: ``prefetch`` and the backends
 import this module at load time.
@@ -35,3 +36,14 @@ def snapshot_download(spec: SnapshotSpec, *, local_files_only: bool = False) -> 
         local_files_only=local_files_only,
     )
     return str(Path(path).absolute())
+
+
+def file_download(repo_id: str, filename: str, *, revision: str) -> str:
+    """The path of one file of ``repo_id`` at ``revision``, fetched if absent.
+
+    Uses only ``hf_hub_download(repo, filename, revision=...)``, which every
+    ``huggingface_hub`` version the extras allow (Kyutai's ``<0.29`` included)
+    accepts."""
+    from huggingface_hub import hf_hub_download  # type: ignore
+
+    return str(hf_hub_download(repo_id, filename, revision=revision))

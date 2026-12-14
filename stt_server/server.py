@@ -51,14 +51,18 @@ from websockets.asyncio.server import (
 
 from . import protocol as P
 from ._peercred import peer_uid
+from .auth import LOOPBACK_HOSTS
 from .backend import (
     BackendStream,
     EchoBackend,
     IdleAwareBackend,
+    OptionsBackend,
     TranscriptionBackend,
     abort_backend,
+    check_backend_options,
+    option_schema_of,
 )
-from .auth import LOOPBACK_HOSTS
+from .backends import UnsupportedLanguageError, normalize_language
 from .errors import ConfigError
 
 # OpenAI Realtime groups errors into a coarse "type" field (e.g.
@@ -1571,13 +1575,16 @@ class TranscriptionServer:
                 )
                 return
 
+        # Everything below is validated before any of it is assigned, so a
+        # rejected update changes no session state.
+        #
         # ``turn_detection`` — accept at the OpenAI session root OR nested
         # under ``session.audio.input``. Either must be null (server VAD
         # unimplemented).
+        set_turn_detection = False
         for td_container in (session, audio_in):
             if "turn_detection" in td_container:
-                td = td_container["turn_detection"]
-                if td is not None:
+                if td_container["turn_detection"] is not None:
                     await self._error(
                         ws,
                         state,
@@ -1586,15 +1593,59 @@ class TranscriptionServer:
                         client_event_id=client_event_id,
                     )
                     return
-                state.config["turn_detection"] = None
+                set_turn_detection = True
 
         # Language may be supplied either nested (legacy) or at the session
-        # root (pragmatic; OpenAI keeps it under input_audio_transcription).
+        # root (pragmatic; OpenAI keeps it under input_audio_transcription); the
+        # latter wins when both are sent. Stage 1 of the shared contract
+        # (``stt_server.backends``) rejects a non-string here; the echo keeps the
+        # client's own value.
+        languages: list[Any] = []
         if "language" in audio_in:
-            state.config["language"] = audio_in["language"]
+            languages.append(audio_in["language"])
         transcription = session.get("input_audio_transcription")
         if isinstance(transcription, dict) and "language" in transcription:
-            state.config["language"] = transcription["language"]
+            languages.append(transcription["language"])
+        for language in languages:
+            try:
+                normalize_language(language)
+            except TypeError as exc:
+                await self._error(
+                    ws,
+                    state,
+                    P.ErrorCode.INVALID_CONFIG,
+                    str(exc),
+                    client_event_id=client_event_id,
+                )
+                return
+
+        # ``backend_options`` — validated against the active backend's
+        # ``option_schema`` (none declared: no key is accepted). An update
+        # replaces the previous object.
+        backend_options: dict | None = None
+        if "backend_options" in session:
+            try:
+                backend_options = check_backend_options(
+                    session["backend_options"],
+                    option_schema_of(self._backend),
+                    getattr(self._backend, "backend_name", "active"),
+                )
+            except (TypeError, ValueError) as exc:
+                await self._error(
+                    ws,
+                    state,
+                    P.ErrorCode.INVALID_CONFIG,
+                    str(exc),
+                    client_event_id=client_event_id,
+                )
+                return
+
+        if set_turn_detection:
+            state.config["turn_detection"] = None
+        if languages:
+            state.config["language"] = languages[-1]
+        if backend_options is not None:
+            state.config["backend_options"] = backend_options
 
         session_snapshot = _session_snapshot(state)
         for evt_type in (P.EVT_SESSION_UPDATED, P.EVT_TRANSCRIPTION_SESSION_UPDATED):
@@ -1666,7 +1717,14 @@ class TranscriptionServer:
             # without making clients track server-minted ids.
             payload["previous_event_id"] = client_event_id
         await self._send(ws, state, payload)
-        decode_task = asyncio.create_task(self._run_decode(ws, state, audio, item))
+        # The session's language and options are read here, at commit, not when the
+        # task first runs: a ``session.update`` already queued behind this commit
+        # must not change how this audio is decoded.
+        language = state.config.get("language")
+        options = dict(state.config.get("backend_options") or {})
+        decode_task = asyncio.create_task(
+            self._run_decode(ws, state, audio, item, language=language, options=options)
+        )
         state.in_flight_task = decode_task
         self._track(decode_task, "session")  # live work from creation (the one registry)
 
@@ -1703,18 +1761,22 @@ class TranscriptionServer:
         state: _SessionState,
         audio: bytes,
         item_id: str,
+        *,
+        language: Any = None,
+        options: dict[str, Any] | None = None,
     ) -> None:
         stream: BackendStream | None = None
         try:
-            # The client ``language`` is passed through verbatim; each backend
-            # translates it into its own idiom. Accepted values: ``None`` /
-            # ``"auto"`` (detect) or an ISO/BCP-47 code. Per-backend handling:
-            # mlx_whisper recasts ``"auto"``/blank -> ``None`` (auto-detect),
-            # parakeet ignores it (model is language-pinned), cohere maps
-            # ``"auto"``/blank to its own ``"auto"``, reduces a region tag to its
-            # primary subtag and rejects unsupported codes, nemotron forwards it (``"auto"`` is a real LID prompt key; ``None`` -> its ``"auto"``
-            # default). A new backend MUST decide how it maps ``"auto"``.
-            stream = await self._backend.open_stream(language=state.config.get("language"))
+            # Stage 1 of the shared language contract (``stt_server.backends``):
+            # the stream gets a trimmed string, or ``None`` for blank/``"auto"``
+            # (detect). The backend matches it against its own ``LanguageSet``
+            # (stage 2) and raises ``UnsupportedLanguageError`` on no match.
+            # ``language`` and ``options`` are the session's values at commit.
+            language = normalize_language(language)
+            if isinstance(self._backend, OptionsBackend):
+                stream = await self._backend.open_stream(language=language, options=options or {})
+            else:
+                stream = await self._backend.open_stream(language=language)
             state.current_stream = stream
             await stream.feed(audio)
             await stream.end()
@@ -1752,11 +1814,18 @@ class TranscriptionServer:
                 except Exception:
                     pass
             raise
-        except Exception:
-            # Log full detail server-side; send a generic message to the
-            # client (exception text can leak filesystem paths, model names,
-            # or misconfigured backend secrets).
-            logger.exception("stt_server: backend decode failed")
+        except Exception as exc:
+            if isinstance(exc, UnsupportedLanguageError):
+                # The message names the backend and its codes, never the
+                # client's string, so it is safe to log and to send.
+                logger.warning("stt_server: %s", exc)
+                message = str(exc)
+            else:
+                # Log full detail server-side; send a generic message to the
+                # client (exception text can leak filesystem paths, model
+                # names, or misconfigured backend secrets).
+                logger.exception("stt_server: backend decode failed")
+                message = "backend decode failed"
             await self._send(
                 ws,
                 state,
@@ -1768,7 +1837,7 @@ class TranscriptionServer:
                     "error": {
                         "type": _ERROR_TYPE_FOR_CODE[P.ErrorCode.BACKEND_ERROR],
                         "code": P.ErrorCode.BACKEND_ERROR.value,
-                        "message": "backend decode failed",
+                        "message": message,
                     },
                 },
                 force=True,
@@ -1942,8 +2011,9 @@ class TranscriptionServer:
 def _session_snapshot(state: _SessionState) -> dict[str, Any]:
     """Build a ``session`` payload that names both legacy nested fields
     and the OpenAI transcription-mode flat fields, so clients of either
-    shape get the values they expect."""
-    return {
+    shape get the values they expect. ``backend_options`` appears only once
+    the session set it, so a client that never sends it sees the same echo."""
+    snapshot: dict[str, Any] = {
         "id": state.session_id,
         "object": "realtime.transcription_session",
         "type": "transcription",
@@ -1962,6 +2032,9 @@ def _session_snapshot(state: _SessionState) -> dict[str, Any]:
             }
         },
     }
+    if "backend_options" in state.config:
+        snapshot["backend_options"] = dict(state.config["backend_options"])
+    return snapshot
 
 
 def _pending_write_bytes(ws: ServerConnection) -> int | None:

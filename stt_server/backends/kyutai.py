@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import threading
 
+from .. import _hub
 from ..snapshot import (
     SnapshotSpec,
     check_plain_filenames,
@@ -88,7 +89,7 @@ class KyutaiBackend(DecodeGuardMixin):
     backend_name = "kyutai"
 
     def __init__(self, *, model: str = DEFAULT_KYUTAI_MODEL) -> None:
-        # The loader fetches by Hub id only (``hf_hub_download``): refuse a local
+        # The loader fetches by Hub id only (``_hub.file_download``): refuse a local
         # path here exactly as ``prefetch`` does, rather than sending it to the Hub.
         if model_is_local(model, self.backend_name):
             raise local_paths_refused(self.backend_name)
@@ -112,12 +113,11 @@ class KyutaiBackend(DecodeGuardMixin):
                 return self._loaded
             import mlx.core as mx  # type: ignore
             import sentencepiece  # type: ignore
-            from huggingface_hub import hf_hub_download  # type: ignore
             from mlx import nn  # type: ignore
             from moshi_mlx import models, utils  # type: ignore
 
             with download_phase():
-                config_path = hf_hub_download(
+                config_path = _hub.file_download(
                     self._model_id, "config.json", revision=self._revision
                 )
             # A fetched config that does not parse or name its files is an
@@ -133,9 +133,13 @@ class KyutaiBackend(DecodeGuardMixin):
                 mark_model_invalid(exc)
                 raise
             with download_phase():
-                mimi_weights = hf_hub_download(self._model_id, mimi_name, revision=self._revision)
-                lm_weights = hf_hub_download(self._model_id, moshi_name, revision=self._revision)
-                tokenizer = hf_hub_download(self._model_id, tokenizer_name, revision=self._revision)
+                mimi_weights = _hub.file_download(
+                    self._model_id, mimi_name, revision=self._revision
+                )
+                lm_weights = _hub.file_download(self._model_id, moshi_name, revision=self._revision)
+                tokenizer = _hub.file_download(
+                    self._model_id, tokenizer_name, revision=self._revision
+                )
 
             lm = models.Lm(models.LmConfig.from_config_dict(raw))
             lm.set_dtype(mx.bfloat16)

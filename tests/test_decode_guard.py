@@ -356,6 +356,52 @@ def test_stream_events_contract(cls, text, kinds):
         assert got == ["completed"] and stages == []
 
 
+# --- backend_options: declared per backend, copied per stream ------------------
+
+# Backend -> its ``option_schema``; every other backend declares none.
+_OPTION_SCHEMAS = {"moonshine": {"language_fallback": bool}}
+
+
+@pytest.mark.parametrize("cls", BACKENDS)
+def test_option_schema_per_backend(cls):
+    from stt_server.backend import OptionsBackend, option_schema_of
+
+    backend = cls()
+    try:
+        declared = cls.backend_name in _OPTION_SCHEMAS
+        assert isinstance(backend, OptionsBackend) is declared
+        assert dict(option_schema_of(backend)) == _OPTION_SCHEMAS.get(cls.backend_name, {})
+    finally:
+        getattr(backend, "abort", lambda: None)()
+
+
+def test_stream_copies_its_options():
+    """A later ``session.update`` (a new or mutated object) cannot change the
+    options of a decode that is already open."""
+    backend = MLXWhisperBackend()
+    options = {"language_fallback": True}
+    stream = BufferedDecodeStream(None, backend, options)
+    options["language_fallback"] = False
+    options["other"] = 1
+    assert stream._options == {"language_fallback": True}
+    assert BufferedDecodeStream(None, backend)._options == {}
+
+
+@pytest.mark.parametrize("name", sorted(_OPTION_SCHEMAS))
+def test_options_backend_stream_copies_its_options(name):
+    cls = import_backend(name).cls
+
+    async def run():
+        backend = cls()
+        options = {"language_fallback": True}
+        stream = await backend.open_stream(language=None, options=options)
+        options["language_fallback"] = False
+        getattr(backend, "abort", lambda: None)()
+        return stream
+
+    assert asyncio.run(run())._options == {"language_fallback": True}
+
+
 # --- MLX thread affinity: every MLX backend materialises its loaded model ------
 
 # Backend -> how its loaded parameters are evaluated on the loading thread.

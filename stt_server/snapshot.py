@@ -41,10 +41,56 @@ import stat
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
+
+
+class _Entry:
+    """What every ``required`` entry offers the three callers
+    (:func:`_check_required`, :func:`describe_required`, :func:`missing_required`):
+    ``validate`` (refuse a malformed entry), ``describe`` (the words an error
+    message uses) and ``met`` (whether a snapshot directory satisfies it).
+
+    ``needs_config`` marks an entry that calls a bad ``config.json`` met and
+    leaves it to a config entry; ``provides_config`` marks that config entry.
+    The "needs one" rule is over the whole ``required`` tuple, so it lives in
+    :func:`_check_required`."""
+
+    needs_config: ClassVar[bool] = False
+    provides_config: ClassVar[bool] = False
+
+    def validate(self, *, source: str) -> None:
+        """``ValueError`` if the entry is malformed. Default: nothing to check."""
+
+    def describe(self) -> str:
+        raise NotImplementedError
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        """Whether ``root`` (whose top-level ``entries`` are given) meets the
+        entry. May raise ``OSError``; :func:`missing_required` treats that as
+        unmet."""
+        raise NotImplementedError
 
 
 @dataclass(frozen=True)
-class SafetensorsWeights:
+class _PlainFile(_Entry):
+    """A ``required`` entry written as a string: one literal file name that must
+    be a usable file (:func:`file_state`). The one place a bare string is handled
+    (:func:`_entry` wraps it)."""
+
+    name: str
+
+    def validate(self, *, source: str) -> None:
+        check_plain_filenames((self.name,), source=source)
+
+    def describe(self) -> str:
+        return self.name
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        return _usable(root / self.name)
+
+
+@dataclass(frozen=True)
+class SafetensorsWeights(_Entry):
     """A ``required`` entry for a loader's weight files, sharded or not.
 
     The entry checks exactly the files the loader reads. ``W`` is the set of
@@ -100,9 +146,42 @@ class SafetensorsWeights:
     #: unaffected.
     globbed_path: bool = False
 
+    def describe(self) -> str:
+        npz = ", or *.npz" if self.npz_fallback else ""
+        path = "; the directory path must not contain *, ? or [" if self.globbed_path else ""
+        return f"{self.pattern} weights (every shard of a sharded set, exactly the files {self.index} names{npz}{path})"
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        """Total: never raises for any directory or index content."""
+        if self.globbed_path and glob.has_magic(str(root)):
+            return False
+        matched = [
+            p for p in entries if p.name != self.index and _glob_matches(p.name, self.pattern)
+        ]
+        if not all(_usable(p) for p in matched):
+            return False
+        weights = {p.name for p in matched}
+        index = root / self.index
+        index_state = file_state(index)
+        if index_state is FileState.UNUSABLE:
+            return False
+        if index_state is FileState.USABLE:
+            # Compared as a set of names against what is on disk: a path, a glob or
+            # a non-weight file in the index can never equal a top-level weight file.
+            return _index_names(index) == weights and _shard_sets_complete(weights)
+        if weights:
+            return _shard_sets_complete(weights)
+        npz = [p for p in entries if _glob_matches(p.name, "*.npz")]
+        return (
+            self.npz_fallback
+            and bool(npz)
+            and all(_usable(p) for p in npz)
+            and _shard_sets_complete(p.name for p in npz)
+        )
+
 
 @dataclass(frozen=True)
-class RequiredIfConfig:
+class RequiredIfConfig(_Entry):
     """A ``required`` entry that applies only to one checkpoint format: when the
     snapshot's ``config.json`` is a JSON object whose ``key`` equals ``equals``,
     every name in ``files`` must be a usable file (the same rule as a plain
@@ -120,9 +199,22 @@ class RequiredIfConfig:
     equals: object
     files: tuple[str, ...]
 
+    needs_config: ClassVar[bool] = True
+
+    def validate(self, *, source: str) -> None:
+        check_plain_filenames(self.files, source=source)
+
+    def describe(self) -> str:
+        return f"{' and '.join(self.files)} (config.json {self.key} is {self.equals!r})"
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        return not _config_value_in(root, self.key, (self.equals,)) or all(
+            _usable(root / f) for f in self.files
+        )
+
 
 @dataclass(frozen=True)
-class FirstExisting:
+class FirstExisting(_Entry):
     """A ``required`` entry for a loader that opens the first of ``names`` that
     exists, the way ``Path.exists`` sees it (following a symlink, so a dangling
     link does not exist and the next name is tried). Met when that first
@@ -137,9 +229,23 @@ class FirstExisting:
 
     names: tuple[str, ...]
 
+    def validate(self, *, source: str) -> None:
+        check_plain_filenames(self.names, source=source)
+        if not self.names:
+            raise ValueError(f"{source}: FirstExisting names no file")
+
+    def describe(self) -> str:
+        return " (or, when it does not exist, ".join(self.names) + ")" * (len(self.names) - 1)
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        for name in self.names:
+            if os.path.exists(root / name):
+                return _usable(root / name)
+        return False
+
 
 @dataclass(frozen=True)
-class UsableIfPresent:
+class UsableIfPresent(_Entry):
     """A ``required`` entry for files a loader opens only when they are there
     (Cohere's ``processor_config.json``; mlx-audio's ``hf_quant_config.json``
     sidecar). Absent is met; present in any form, it must be usable
@@ -158,16 +264,38 @@ class UsableIfPresent:
     json_objects: tuple[str, ...] = ()
     nested_objects: tuple[tuple[str, str], ...] = ()
 
+    def validate(self, *, source: str) -> None:
+        check_plain_filenames(self.files, source=source)
+        named = {f for f, _ in self.nested_objects} | set(self.json_objects)
+        if not named <= set(self.files) or not {f for f, _ in self.nested_objects} <= set(
+            self.json_objects
+        ):
+            raise ValueError(
+                f"{source}: UsableIfPresent json_objects/nested_objects must name its files"
+            )
 
-#: ``mlx_audio.stt.load`` loads a snapshot as Phonon (``is_phonon_model``),
-#: whatever ``model_type`` says, when ``config.json`` carries this schema or a
-#: ``packed_manifest.json`` names a packed format.
-PHONON_CONFIG_SCHEMA = "fermion.phonon/1"
-PACKED_MANIFEST = "packed_manifest.json"
+    def describe(self) -> str:
+        objects = f"; {' and '.join(self.json_objects)} a JSON object" if self.json_objects else ""
+        return f"{' and '.join(self.files)} (usable when present{objects})"
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        if any(file_state(root / f) is FileState.UNUSABLE for f in self.files):
+            return False
+        for name in self.json_objects:
+            if (
+                file_state(root / name) is FileState.USABLE
+                and read_json_object(root / name) is None
+            ):
+                return False
+        for name, key in self.nested_objects:
+            doc = read_json_object(root / name)
+            if doc is not None and key in doc and not isinstance(doc[key], dict):
+                return False
+        return True
 
 
 @dataclass(frozen=True)
-class NotPhonon:
+class NotPhonon(_Entry):
     """A ``required`` entry for a backend that loads through ``mlx_audio.stt.load``
     and must not be redirected to its Phonon transport: met when ``config.json``
     has no Phonon ``config_schema`` and no ``packed_manifest.json`` exists in any
@@ -177,18 +305,42 @@ class NotPhonon:
     Like :class:`RequiredIfConfig`, met when ``config.json`` is not a JSON
     object: its own entry reports that."""
 
+    #: ``mlx_audio.stt.load`` loads a snapshot as Phonon (``is_phonon_model``),
+    #: whatever ``model_type`` says, when ``config.json`` carries this schema or
+    #: a ``packed_manifest.json`` names a packed format.
+    PHONON_CONFIG_SCHEMA: ClassVar[str] = "fermion.phonon/1"
+    PACKED_MANIFEST: ClassVar[str] = "packed_manifest.json"
+    needs_config: ClassVar[bool] = True
+
+    def describe(self) -> str:
+        return f"a checkpoint mlx-audio does not load as Phonon (no {self.PACKED_MANIFEST})"
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        doc = read_json_object(root / CONFIG)
+        if doc is not None and doc.get("config_schema") == self.PHONON_CONFIG_SCHEMA:
+            return False
+        return file_state(root / self.PACKED_MANIFEST) is FileState.ABSENT
+
 
 @dataclass(frozen=True)
-class ConfigObject:
+class ConfigObject(_Entry):
     """A ``required`` entry for a ``config.json`` the loader parses as a mapping:
     met only when it is usable (:func:`file_state`) and parses to a JSON object.
     Absent, unusable, not UTF-8, not JSON, or valid JSON that is not an object
     are all unmet, so ``prefetch --check`` never calls ready a snapshot whose
     loader would fail on its config."""
 
+    provides_config: ClassVar[bool] = True
+
+    def describe(self) -> str:
+        return f"{CONFIG} (a JSON object)"
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        return read_json_object(root / CONFIG) is not None
+
 
 @dataclass(frozen=True)
-class ConfigIn:
+class ConfigIn(_Entry):
     """A ``required`` entry naming the checkpoint's architecture: met only when
     ``config.json`` meets :class:`ConfigObject` and its ``key`` is one of
     ``values``. A missing key or any other value is unmet.
@@ -201,6 +353,14 @@ class ConfigIn:
 
     key: str
     values: tuple[object, ...]
+
+    provides_config: ClassVar[bool] = True
+
+    def describe(self) -> str:
+        return f"{CONFIG} (a JSON object whose {self.key} is one of {list(self.values)!r})"
+
+    def met(self, root: Path, entries: list[Path]) -> bool:
+        return _config_value_in(root, self.key, self.values)
 
 
 @dataclass(frozen=True)
@@ -226,9 +386,6 @@ class SnapshotSpec:
     #: partial snapshot folder from ``local_files_only=True``.
     required: tuple[RequiredEntry, ...] = ()
     kind: str = "model"
-    #: Set only for an explicit local model reference. It bypasses Hub calls but
-    #: still uses this backend-owned spec's ``required`` completeness patterns.
-    local_path: str | None = None
     #: For repos whose weight filenames live in their own ``config.json`` (Kyutai:
     #: ``moshi_name`` may be a ``.q4``/``.q8`` variant). Called with the parsed
     #: config, it returns the exact filenames to fetch and require, replacing
@@ -337,74 +494,35 @@ def check_plain_filenames(names: tuple[str, ...], *, source: str) -> tuple[str, 
 
 # --- completeness ----------------------------------------------------------------
 
-RequiredEntry = (
-    str
-    | SafetensorsWeights
-    | FirstExisting
-    | UsableIfPresent
-    | RequiredIfConfig
-    | NotPhonon
-    | ConfigObject
-    | ConfigIn
-)
+RequiredEntry = str | _Entry
 
 CONFIG = "config.json"
 
-#: Entries that call a bad ``config.json`` met and leave it to a config entry.
-_NEEDS_CONFIG_ENTRY = (RequiredIfConfig, NotPhonon)
+
+def _entry(required_entry: RequiredEntry, *, source: str = "required") -> _Entry:
+    """``required_entry`` as an object with ``validate``/``describe``/``met``: a
+    bare string becomes a plain-file entry (the one place strings are handled);
+    anything that is not a known entry is a ``ValueError``."""
+    if isinstance(required_entry, str):
+        return _PlainFile(required_entry)
+    if isinstance(required_entry, _Entry):
+        return required_entry
+    raise ValueError(f"{source}: unknown required entry {required_entry!r}")
 
 
 def _check_required(required: tuple[RequiredEntry, ...], *, source: str) -> None:
     """``ValueError`` unless every entry is a known type with literal plain file
     names, and an entry that defers to the config entry has one."""
-    for entry in required:
-        if isinstance(entry, str):
-            check_plain_filenames((entry,), source=source)
-        elif isinstance(entry, RequiredIfConfig):
-            check_plain_filenames(entry.files, source=source)
-        elif isinstance(entry, UsableIfPresent):
-            check_plain_filenames(entry.files, source=source)
-            named = {f for f, _ in entry.nested_objects} | set(entry.json_objects)
-            if not named <= set(entry.files) or not {f for f, _ in entry.nested_objects} <= set(
-                entry.json_objects
-            ):
-                raise ValueError(
-                    f"{source}: UsableIfPresent json_objects/nested_objects must name its files"
-                )
-        elif isinstance(entry, FirstExisting):
-            check_plain_filenames(entry.names, source=source)
-            if not entry.names:
-                raise ValueError(f"{source}: FirstExisting names no file")
-        elif not isinstance(entry, (SafetensorsWeights, NotPhonon, ConfigObject, ConfigIn)):
-            raise ValueError(f"{source}: unknown required entry {entry!r}")  # noqa: TRY004 - every refusal of a spec is a ValueError
-    if any(isinstance(e, _NEEDS_CONFIG_ENTRY) for e in required) and not any(
-        isinstance(e, (ConfigObject, ConfigIn)) for e in required
-    ):
+    entries = [_entry(e, source=source) for e in required]
+    for e in entries:
+        e.validate(source=source)
+    if any(e.needs_config for e in entries) and not any(e.provides_config for e in entries):
         raise ValueError(f"{source}: a config-dependent entry needs ConfigObject or ConfigIn")
 
 
 def describe_required(entry: RequiredEntry) -> str:
     """``entry`` as the words an error message uses for it."""
-    if isinstance(entry, SafetensorsWeights):
-        npz = ", or *.npz" if entry.npz_fallback else ""
-        path = "; the directory path must not contain *, ? or [" if entry.globbed_path else ""
-        return f"{entry.pattern} weights (every shard of a sharded set, exactly the files {entry.index} names{npz}{path})"
-    if isinstance(entry, FirstExisting):
-        return " (or, when it does not exist, ".join(entry.names) + ")" * (len(entry.names) - 1)
-    if isinstance(entry, UsableIfPresent):
-        objects = (
-            f"; {' and '.join(entry.json_objects)} a JSON object" if entry.json_objects else ""
-        )
-        return f"{' and '.join(entry.files)} (usable when present{objects})"
-    if isinstance(entry, RequiredIfConfig):
-        return f"{' and '.join(entry.files)} (config.json {entry.key} is {entry.equals!r})"
-    if isinstance(entry, NotPhonon):
-        return f"a checkpoint mlx-audio does not load as Phonon (no {PACKED_MANIFEST})"
-    if isinstance(entry, ConfigObject):
-        return f"{CONFIG} (a JSON object)"
-    if isinstance(entry, ConfigIn):
-        return f"{CONFIG} (a JSON object whose {entry.key} is one of {list(entry.values)!r})"
-    return entry
+    return _entry(entry).describe()
 
 
 _SHARD_RE = re.compile(r"(?P<stem>.+)-(?P<n>[0-9]{5})-of-(?P<total>[0-9]{5})(?P<ext>\.[^.]+)")
@@ -527,67 +645,12 @@ def _index_names(index: Path) -> set[str] | None:
     return set(names)
 
 
-def _weights_present(root: Path, entries: list[Path], entry: SafetensorsWeights) -> bool:
-    """Whether ``root`` (whose top-level ``entries`` are given) meets ``entry``.
-    Total: never raises for any directory or index content."""
-    if entry.globbed_path and glob.has_magic(str(root)):
-        return False
-    matched = [p for p in entries if p.name != entry.index and _glob_matches(p.name, entry.pattern)]
-    if not all(_usable(p) for p in matched):
-        return False
-    weights = {p.name for p in matched}
-    index = root / entry.index
-    index_state = file_state(index)
-    if index_state is FileState.UNUSABLE:
-        return False
-    if index_state is FileState.USABLE:
-        # Compared as a set of names against what is on disk: a path, a glob or
-        # a non-weight file in the index can never equal a top-level weight file.
-        return _index_names(index) == weights and _shard_sets_complete(weights)
-    if weights:
-        return _shard_sets_complete(weights)
-    npz = [p for p in entries if _glob_matches(p.name, "*.npz")]
-    return (
-        entry.npz_fallback
-        and bool(npz)
-        and all(_usable(p) for p in npz)
-        and _shard_sets_complete(p.name for p in npz)
-    )
-
-
 def _config_value_in(root: Path, key: str, values: tuple[object, ...]) -> bool:
     """Whether ``root/config.json`` is an object whose ``key`` is one of
     ``values`` (see :class:`RequiredIfConfig` for why anything else is
     ``False``)."""
     doc = read_json_object(root / CONFIG)
     return doc is not None and key in doc and any(doc[key] == v for v in values)
-
-
-def _first_existing_usable(root: Path, names: tuple[str, ...]) -> bool:
-    for name in names:
-        if os.path.exists(root / name):
-            return _usable(root / name)
-    return False
-
-
-def _optional_files_met(root: Path, entry: UsableIfPresent) -> bool:
-    if any(file_state(root / f) is FileState.UNUSABLE for f in entry.files):
-        return False
-    for name in entry.json_objects:
-        if file_state(root / name) is FileState.USABLE and read_json_object(root / name) is None:
-            return False
-    for name, key in entry.nested_objects:
-        doc = read_json_object(root / name)
-        if doc is not None and key in doc and not isinstance(doc[key], dict):
-            return False
-    return True
-
-
-def _not_phonon(root: Path) -> bool:
-    doc = read_json_object(root / CONFIG)
-    if doc is not None and doc.get("config_schema") == PHONON_CONFIG_SCHEMA:
-        return False
-    return file_state(root / PACKED_MANIFEST) is FileState.ABSENT
 
 
 def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> list[str]:
@@ -604,29 +667,13 @@ def missing_required(path: str | Path, required: tuple[RequiredEntry, ...]) -> l
 
     missing = []
     for entry in required:
+        e = _entry(entry)
         try:
-            if isinstance(entry, SafetensorsWeights):
-                met = _weights_present(root, entries, entry)
-            elif isinstance(entry, FirstExisting):
-                met = _first_existing_usable(root, entry.names)
-            elif isinstance(entry, UsableIfPresent):
-                met = _optional_files_met(root, entry)
-            elif isinstance(entry, RequiredIfConfig):
-                met = not _config_value_in(root, entry.key, (entry.equals,)) or all(
-                    _usable(root / f) for f in entry.files
-                )
-            elif isinstance(entry, NotPhonon):
-                met = _not_phonon(root)
-            elif isinstance(entry, ConfigIn):
-                met = _config_value_in(root, entry.key, entry.values)
-            elif isinstance(entry, ConfigObject):
-                met = read_json_object(root / CONFIG) is not None
-            else:
-                met = _usable(root / entry)
+            met = e.met(root, entries)
         except OSError:
             met = False
         if not met:
-            missing.append(describe_required(entry))
+            missing.append(e.describe())
     return missing
 
 

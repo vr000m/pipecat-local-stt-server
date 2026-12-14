@@ -4,12 +4,10 @@ V1 is commit-oriented: we accumulate PCM16LE audio until ``end()`` is called,
 then run a single decode and emit one ``delta`` plus one ``completed`` event.
 True streaming partials are deferred to future backends.
 
-Language handling: this backend recasts the cross-backend ``"auto"``/blank
-sentinel to ``None`` (Whisper's own auto-detect; it has no ``"auto"`` token and
-would raise on one) via ``_normalize_language``, then forwards. This is one arm
-of the three-way ``language`` contract across backends — see the module
-docstring of ``stt_server/backends/nemotron.py`` for the full table (parakeet
-ignores / mlx_whisper recasts-then-forwards / nemotron forwards-with-default).
+Language handling follows the shared contract in ``backends/_language.py``:
+``None``/blank/``"auto"`` become ``None`` (Whisper's own auto-detect), and any
+other value is matched against mlx-whisper's codes and names
+(``WHISPER_LANGUAGE_SET``) before it reaches ``transcribe``.
 """
 
 from __future__ import annotations
@@ -24,8 +22,10 @@ from stt_server.text_quality import dominant_unigram_ratio, is_degenerate
 
 from ..snapshot import ConfigObject, FirstExisting, SnapshotSpec
 from . import DEFAULT_MLX_MODEL, pinned_revision
+from ._language import LanguageSet, resolve_language
 from ._mlx_loader import resolve_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
+from ._whisper_languages import WHISPER_LANGUAGE_EXTRA_NAMES, WHISPER_LANGUAGES
 
 logger = logging.getLogger("stt_server.backends.mlx")
 
@@ -43,26 +43,29 @@ _FLOAT_DEFAULT_LOGPROB = -1.0
 _FLOAT_DEFAULT_NO_SPEECH = 0.6
 
 
+#: mlx-whisper's codes, with its language names as aliases (``english`` -> ``en``).
+#: Region tags cut to the primary subtag (``en-US`` -> ``en``): Whisper has one
+#: token per language.
+WHISPER_LANGUAGE_SET = LanguageSet(
+    "mlx",
+    frozenset(WHISPER_LANGUAGES),
+    aliases={
+        **{name: code for code, name in WHISPER_LANGUAGES.items()},
+        **WHISPER_LANGUAGE_EXTRA_NAMES,
+    },
+    cut_region=True,
+)
+
+
 def _normalize_language(language: str | None) -> str | None:
-    """Recast the cross-backend ``"auto"`` sentinel (and blank) to ``None``.
+    """``None`` (Whisper's own auto-detect) or one of mlx-whisper's codes.
 
-    Clients connect to a *socket* and don't know which backend is behind it,
-    so a uniform ``"auto"`` is the natural "detect the language" request. But
-    Whisper has no ``"auto"`` token: ``mlx_whisper.transcribe(language="auto")``
-    raises ``ValueError: Unsupported language: auto`` in its tokenizer (which
-    accepts only real codes/names), and ``language=None`` is how Whisper itself
-    asks for auto-detection. We translate here — server-side, in the one
-    backend that needs it — rather than pushing the quirk onto every client.
-    A real code (``"en"``, ``"es"``) passes through unchanged.
-
-    The sibling backends need no such translation: ``parakeet`` ignores
-    ``language`` entirely, and ``nemotron`` accepts ``"auto"`` as a first-class
-    prompt key — so the sentinel is recast only here, not generically, to avoid
-    coupling it to those backends' own defaults.
+    The shared contract (``_language``): blank and ``"auto"`` mean detect, which
+    Whisper asks for with ``language=None`` (it has no ``"auto"`` token and would
+    raise on one). Anything else must match mlx-whisper's set, else
+    ``UnsupportedLanguageError``.
     """
-    if language is None:
-        return None
-    return None if language.strip().lower() in ("", "auto") else language
+    return resolve_language(language, WHISPER_LANGUAGE_SET)
 
 
 #: ``fp16`` passed to ``transcribe``; the model is loaded in the dtype it picks.
@@ -77,11 +80,15 @@ class _MLXStream(BufferedDecodeStream):
     # skips the decode: the audio is copied and converted only afterwards.
     # ``mlx_whisper``'s loader (``load_models.load_model``) evaluates the
     # parameters, so nothing stays bound to the loading thread.
-    def _load(self) -> str:
-        return self._backend._load_model()
+    def _load(self) -> tuple[str, str | None]:
+        # The language is resolved first, so an unsupported one costs no load.
+        language = _normalize_language(self._language)
+        return self._backend._load_model(), language
 
-    def _decode(self, model_path: str, pcm: bytes) -> str:
+    def _decode(self, loaded: tuple[str, str | None], pcm: bytes) -> str:
         import mlx_whisper  # type: ignore
+
+        model_path, language = loaded
 
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
         if audio.size == 0:
@@ -116,9 +123,7 @@ class _MLXStream(BufferedDecodeStream):
         result = mlx_whisper.transcribe(
             audio,
             path_or_hf_repo=model_path,
-            # "auto"/blank -> None so Whisper auto-detects instead of raising on
-            # an unknown language token (see _normalize_language).
-            language=_normalize_language(self._language),
+            language=language,
             fp16=_FP16,
             verbose=False,
             condition_on_previous_text=condition_on_previous_text,

@@ -27,6 +27,11 @@ The base suite uses fake backend modules and needs no model downloads. Some
 checks need local sockets or platform-specific tools. Inspect skips and
 failures before treating a run as complete.
 
+The test that compares the Nemotron language matcher with mlx-audio's own prompt
+resolver skips when mlx-audio is missing or older than 0.6.10. The macOS CI job
+installs the `nemotron` extra and sets `REQUIRE_MLX_AUDIO=1`, which turns that
+skip into a failure. Set the same variable locally to check that the test runs.
+
 The [live Nemotron test](../tests/test_nemotron_oneshot.py) compares one-shot and
 `generate()` text and decode time on one clip. CI skips it. After an mlx-audio
 lockfile bump, run it on macOS with the Nemotron extra, `say` and `afconvert`,
@@ -152,7 +157,8 @@ followed by `exit 2` and the command. The block's own status is nonzero if any
 run failed or was skipped.
 
 Kyutai runs from its own `.venv-kyutai`. Result with every default model cached (mlx 0.32.5,
-mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
+mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-14 at
+commit `50d7748` (code unchanged since `7343a7b`):
 
 | Backend | Scenarios passed |
 |---|---|
@@ -165,10 +171,8 @@ mlx-audio 0.6.10, parakeet-mlx 0.8.0; Kyutai on its own pins), 2026-12-11:
 | `moonshine` | 18 of 18 |
 | `kyutai` | 18 of 18 |
 
-The run used an earlier rule for choosing real or delayed warm-up in S9. The
-table records scenario counts for that run. Moonshine and Kyutai have one
-scenario fewer because S0c checks a nonexistent local model path and those
-backends require other model selectors.
+Moonshine and Kyutai have one scenario fewer because S0c checks a nonexistent
+local model path and those backends require other model selectors.
 
 ## References
 

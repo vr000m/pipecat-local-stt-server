@@ -173,8 +173,9 @@ def transcribe_oneshot(model: Any, pcm: bytes, language: str) -> str:
     Mirrors the non-streaming branch of ``NemotronASR.decode()`` (mlx-audio 0.6.10).
 
     Raises :class:`OneshotUnavailable` if the internals are missing. Anything raised
-    while decoding propagates unchanged, including ``AttributeError`` /
-    ``TypeError`` / ``ValueError`` from a bad client-supplied ``language``: the
+    while decoding propagates unchanged (``language`` is already a key of the
+    model's prompt dictionary, resolved by the backend, or ``""`` for "no
+    language": mlx-audio then takes the checkpoint's ``default_language``): the
     caller falls back to ``generate()`` for that utterance only.
     """
     k = _load_internals()

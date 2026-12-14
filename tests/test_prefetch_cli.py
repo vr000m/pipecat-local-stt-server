@@ -1161,6 +1161,49 @@ def test_one_local_or_hub_rule_and_one_path_conversion():
     assert not hasattr(PF, "is_local_model")
 
 
+# --- fetch_spec on a local directory goes through the one resolve ------------------
+
+
+def _local_snapshot(root: Path, files: dict[str, bytes]) -> Path:
+    root.mkdir(parents=True)
+    for name, data in files.items():
+        (root / name).write_bytes(data)
+    return root
+
+
+def test_fetch_spec_on_a_missing_local_directory_is_model_invalid(tmp_path):
+    from stt_server import supervise
+
+    missing = tmp_path / "nowhere"
+    (spec,) = PF.local_specs_for("parakeet", str(missing))
+    with pytest.raises(FileNotFoundError) as exc:
+        PF.fetch_spec(spec, None, "parakeet")
+    assert supervise.classify_startup_error(exc.value)[0] == "ModelInvalidError"
+
+
+def test_fetch_spec_on_an_incomplete_local_directory_is_model_invalid(tmp_path):
+    from stt_server import supervise
+
+    snap = _local_snapshot(tmp_path / "partial", {"config.json": b"{}"})
+    (spec,) = PF.local_specs_for("parakeet", str(snap))
+    with pytest.raises(Exception) as exc:
+        PF.fetch_spec(spec, None, "parakeet")
+    assert supervise.classify_startup_error(exc.value)[0] == "ModelInvalidError"
+
+
+def test_fetch_spec_on_a_complete_local_directory_emits_done_with_a_str_path(tmp_path):
+    snap = _local_snapshot(
+        tmp_path / "whole",
+        {"config.json": _FILES["config.json"], "model.safetensors": _FILES["model.safetensors"]},
+    )
+    (spec,) = PF.local_specs_for("parakeet", str(snap))
+    events: list[dict] = []
+    row = PF.fetch_spec(spec, events.append, "parakeet")
+    done = [e for e in events if e["event"] == "done"]
+    assert len(done) == 1 and done[0] == row
+    assert isinstance(row["path"], str) and Path(row["path"]) == snap.absolute()
+
+
 # --- the prefetch-repo tag: one named attribute, set through one helper -------------
 
 

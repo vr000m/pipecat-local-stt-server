@@ -6,10 +6,50 @@
 
 - `session.update`
 - `input_audio_buffer.append` (base64 compat mode; binary frames are the V1 default)
-- `input_audio_buffer.commit`
+- `input_audio_buffer.commit` (the audio decodes with the `language` and
+  `backend_options` in force at the commit; a later `session.update` does not
+  change it)
 - `server.status`
 - `session.close`
 - `session.cancel`
+
+### Session language
+
+`session.update` takes `language` under `input_audio_transcription` (or the
+legacy `audio.input.language`). It must be a string or null; any other JSON
+value fails with `invalid_config` and leaves the session unchanged. Blank,
+null or `auto` mean detect, and so does a session that never set a language. An
+update that omits `language` keeps the last value (send `null` to go back to
+detect). The `session.updated` echo returns the value the client sent. An
+unsupported code fails that decode with
+`conversation.item.input_audio_transcription.failed` (`backend_error`). Which
+codes each backend accepts is in
+[language handling by backend](backends.md#language-handling-by-backend).
+
+### Backend options
+
+`session.update` may carry `session.backend_options`, an object of
+backend-specific settings. The active backend declares the keys it accepts and
+each key's JSON type; validation is strict (`"true"` is not `true`). A
+non-object, an unknown key or a wrong type fails with `invalid_config`, and
+nothing in that update is applied. The non-object and unknown-key messages list
+the accepted keys and their types; the wrong-type message names only the
+offending key and its expected type. No message quotes a client key or value. A
+backend that declares no options accepts only an empty object. A float must be
+finite: `1e400` and `NaN` fail with `invalid_config`. An update that carries
+`backend_options` replaces the previous object (send `{}` to clear it); one
+that omits it keeps the last object. The `session.updated` echo includes
+`backend_options` only once the session has set it, so a client that never
+sends it sees the same echo as before.
+
+| Backend | Key | Type | Default | Effect |
+|---|---|---|---|---|
+| `moonshine` | `language_fallback` | boolean | `false` | An unserved explicit `language` falls back to the default language (logged) instead of failing the decode. |
+
+`TranscriptionClient.update_session` has no `backend_options` argument yet, so
+a Python client sends the field in its own `session.update` message. A later
+release adds the argument together with a bump of the client version that
+downstream apps pin.
 
 ### Audio buffer limit
 
@@ -42,6 +82,7 @@ Compared with the transcription snapshot used by this implementation (2026-04-20
   disabled)
 - custom events: `server.hello`, `server.status`, `session.close`,
   `session.cancel`, `session.closed`
+- custom session field: `backend_options`
 
 ## Connection rejection (pre-handshake)
 

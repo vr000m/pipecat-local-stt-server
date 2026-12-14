@@ -18,6 +18,8 @@ from pathlib import Path
 from types import ModuleType
 
 from ..errors import ConfigError
+from ._language import UnsupportedLanguageError as UnsupportedLanguageError
+from ._language import normalize_language as normalize_language
 
 # Default model per backend: single definitions, re-exported by each backend
 # module (``backends.parakeet.DEFAULT_PARAKEET_MODEL`` etc.).
@@ -106,7 +108,7 @@ BACKENDS: dict[str, BackendEntry] = {
         "stt_server.backends.nemotron", "NemotronBackend", DEFAULT_NEMOTRON_MODEL
     ),
     "cohere": BackendEntry("stt_server.backends.cohere", "CohereBackend", DEFAULT_COHERE_MODEL),
-    # The kyutai loader fetches by Hub repo id (``hf_hub_download``) only.
+    # The kyutai loader fetches by Hub repo id (``_hub.file_download``) only.
     "kyutai": BackendEntry(
         "stt_server.backends.kyutai",
         "KyutaiBackend",
@@ -147,6 +149,14 @@ def model_is_local(model: str, backend: str | None = None) -> bool:
     if model in PINNED_REVISIONS or (entry is not None and not entry.local_model_paths):
         return False
     return Path(model).exists()
+
+
+def local_reference(model: str) -> str:
+    """``model`` as an explicit local path: unchanged when it already has a path
+    form (``/``, ``./``, ``../``, ``~``), else ``./<model>``. For a caller that
+    already knows the user asked for a local directory, so the one local-or-Hub
+    decision (``model_is_local``) cannot turn a bare name into a Hub id."""
+    return model if model.startswith(_EXPLICIT_PATH_PREFIXES) else f"./{model}"
 
 
 def local_paths_refused(backend: str) -> ConfigError:

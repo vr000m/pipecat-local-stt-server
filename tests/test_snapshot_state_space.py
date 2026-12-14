@@ -43,9 +43,14 @@ from pathlib import Path
 import pytest
 
 from stt_server.snapshot import (
+    ConfigIn,
+    ConfigObject,
     FirstExisting,
+    NotPhonon,
     RequiredIfConfig,
     SafetensorsWeights,
+    UsableIfPresent,
+    describe_required,
     missing_required,
     read_json_object,
 )
@@ -250,7 +255,7 @@ def test_prefetch_check_and_serve_agree_with_the_loader_in_every_cell(backend, t
         _write_cell(root, index_state, weight_state, fp8, BACKEND_CONFIGS[backend])
         expected = _loader_verdict(root, pattern, npz)
         (local,) = local_specs_for(backend, str(root))
-        cached = check_spec(local)["cached"]
+        cached = check_spec(local, backend)["cached"]
         (serve_spec,) = module.prefetch_specs(str(root))
         try:
             resolve_checked(serve_spec, backend=backend)
@@ -449,7 +454,7 @@ def test_every_file_kind_agrees_with_the_loader(backend, kind, target, tmp_path)
         def verdicts():
             bare = missing_required(root, serve_spec.required) == []
             (local,) = local_specs_for(backend, str(root))
-            cached = check_spec(local)["cached"]
+            cached = check_spec(local, backend)["cached"]
             try:
                 resolve_checked(serve_spec, backend=backend)
                 served = True
@@ -614,7 +619,7 @@ def test_whisper_weights_follow_the_loaders_precedence(safetensors, npz, tmp_pat
         def verdicts():
             bare = missing_required(root, spec.required) == []
             (local,) = local_specs_for("mlx", str(root))
-            cached = check_spec(local)["cached"]
+            cached = check_spec(local, "mlx")["cached"]
             try:
                 resolve_checked(spec, backend="mlx")
                 served = True
@@ -728,6 +733,233 @@ def test_string_entries_match_one_top_level_name_only(tmp_path):
     assert missing_required(tmp_path, (".hidden.json",)) == []
 
 
+# --- each required entry owns validate / describe / met ------------------------------
+
+#: One of each entry class, built so its words are the interesting ones.
+_ENTRY_DESCRIPTIONS = [
+    ("plain.json", "plain.json"),
+    (
+        SafetensorsWeights(),
+        "*.safetensors weights (every shard of a sharded set, exactly the files "
+        "model.safetensors.index.json names)",
+    ),
+    (
+        SafetensorsWeights(pattern="model*.safetensors", npz_fallback=True, globbed_path=True),
+        "model*.safetensors weights (every shard of a sharded set, exactly the files "
+        "model.safetensors.index.json names, or *.npz; the directory path must not "
+        "contain *, ? or [)",
+    ),
+    (
+        RequiredIfConfig("model_type", "x", ("a.json", "b.json")),
+        "a.json and b.json (config.json model_type is 'x')",
+    ),
+    (FirstExisting(("a.json",)), "a.json"),
+    (
+        FirstExisting(("a.json", "b.json", "c.json")),
+        "a.json (or, when it does not exist, b.json (or, when it does not exist, c.json))",
+    ),
+    (UsableIfPresent(("a.json", "b.json")), "a.json and b.json (usable when present)"),
+    (
+        UsableIfPresent(("a.json", "b.json"), json_objects=("a.json", "b.json")),
+        "a.json and b.json (usable when present; a.json and b.json a JSON object)",
+    ),
+    (NotPhonon(), "a checkpoint mlx-audio does not load as Phonon (no packed_manifest.json)"),
+    (ConfigObject(), "config.json (a JSON object)"),
+    (
+        ConfigIn("model_type", ("a", "b")),
+        "config.json (a JSON object whose model_type is one of ['a', 'b'])",
+    ),
+]
+
+_ENTRY_CLASSES = [
+    SafetensorsWeights,
+    RequiredIfConfig,
+    FirstExisting,
+    UsableIfPresent,
+    NotPhonon,
+    ConfigObject,
+    ConfigIn,
+]
+
+
+def _entry_gaps(cls) -> list[str]:
+    """What ``cls`` fails to provide. ``describe`` and ``met`` must be its own: the
+    ``_Entry`` base raises ``NotImplementedError`` for both, so an inherited one is
+    a gap (``validate`` defaults to accepting everything, which is a valid choice)."""
+    from stt_server import snapshot
+
+    gaps = [name for name in ("validate", "describe", "met") if not callable(getattr(cls, name))]
+    gaps += [
+        name for name in ("describe", "met") if getattr(cls, name) is getattr(snapshot._Entry, name)
+    ]
+    return gaps
+
+
+@pytest.mark.parametrize("cls", _ENTRY_CLASSES, ids=lambda c: c.__name__)
+def test_every_entry_class_has_validate_describe_and_met(cls):
+    """The three callers dispatch through these methods, not through isinstance."""
+    assert _entry_gaps(cls) == []
+
+
+def test_an_entry_class_that_inherits_describe_and_met_fails_the_interface_check():
+    from stt_server import snapshot
+
+    class _Empty(snapshot._Entry):
+        pass
+
+    assert _entry_gaps(_Empty) == ["describe", "met"]
+
+
+def test_required_entry_is_derived_from_the_entry_base_so_a_new_class_cannot_drift():
+    import typing
+
+    from stt_server import snapshot
+
+    assert typing.get_args(snapshot.RequiredEntry) == (str, snapshot._Entry)
+
+    def subclasses(cls):
+        for sub in cls.__subclasses__():
+            yield sub
+            yield from subclasses(sub)
+
+    # ``__subclasses__`` lists only classes whose module is loaded, so load every
+    # module of the package first (the result must not depend on test order). A
+    # module whose optional third-party extra is missing is skipped; an import
+    # failure inside stt_server itself, or any other error, is real.
+    import importlib
+    import pkgutil
+
+    import stt_server
+
+    for info in pkgutil.walk_packages(stt_server.__path__, "stt_server."):
+        try:
+            importlib.import_module(info.name)
+        except ImportError as exc:
+            # Only a missing third-party package is an absent optional extra; a
+            # failed import inside stt_server itself is a real defect.
+            if (exc.name or "").split(".")[0] == "stt_server" or not exc.name:
+                raise
+
+    # Shipped code is any module of the stt_server package (a backend may define an
+    # entry class too). A throwaway subclass defined in a test lingers until
+    # collected; its module is the test's, so it is not counted.
+    public = {
+        c
+        for c in subclasses(snapshot._Entry)
+        if c is not snapshot._PlainFile
+        and (c.__module__ == "stt_server" or c.__module__.startswith("stt_server."))
+    }
+    assert public == set(_ENTRY_CLASSES), "list the new entry class in _ENTRY_CLASSES"
+
+
+@pytest.mark.parametrize(("entry", "words"), _ENTRY_DESCRIPTIONS, ids=lambda v: str(v)[:40])
+def test_describe_required_words_are_unchanged_for_every_entry(entry, words):
+    """The words in an error message are the user-visible half of the verdict."""
+    assert describe_required(entry) == words
+    if not isinstance(entry, str):
+        assert entry.describe() == words
+
+
+@pytest.mark.parametrize(
+    ("entry", "needs", "provides"),
+    [
+        (SafetensorsWeights(), False, False),
+        (FirstExisting(("a.json",)), False, False),
+        (UsableIfPresent(("a.json",)), False, False),
+        (RequiredIfConfig("k", "v", ("a.json",)), True, False),
+        (NotPhonon(), True, False),
+        (ConfigObject(), False, True),
+        (ConfigIn("k", ("v",)), False, True),
+    ],
+    ids=lambda v: type(v).__name__ if not isinstance(v, bool) else str(v),
+)
+def test_config_flags_say_which_entries_need_and_provide_a_config(entry, needs, provides):
+    assert (entry.needs_config, entry.provides_config) == (needs, provides)
+
+
+@pytest.mark.parametrize(
+    "needing",
+    [RequiredIfConfig("k", "v", ("a.json",)), NotPhonon()],
+    ids=lambda e: type(e).__name__,
+)
+@pytest.mark.parametrize(
+    "providing", [ConfigObject(), ConfigIn("k", ("v",))], ids=lambda e: type(e).__name__
+)
+def test_the_needs_config_rule_is_over_the_whole_required_tuple(needing, providing):
+    """An entry that defers to the config entry is refused alone, accepted with
+    either config entry anywhere in the tuple, and a config entry alone is fine."""
+    from stt_server.snapshot import SnapshotSpec
+
+    with pytest.raises(ValueError, match="ConfigObject or ConfigIn"):
+        SnapshotSpec("org/x", required=(needing, "tokenizer.json"))
+    SnapshotSpec("org/x", required=(needing, providing))
+    SnapshotSpec("org/x", required=(providing, "tokenizer.json", needing))
+    SnapshotSpec("org/x", required=(providing,))
+
+
+def test_a_string_entry_is_validated_and_met_like_a_plain_file(tmp_path):
+    """The one place a bare string is handled: the plain-file rules hold for it
+    in validation, in the verdict and in the words."""
+    from stt_server.snapshot import SnapshotSpec
+
+    SnapshotSpec("org/x", required=("tokenizer.json",))
+    for bad in ("*.json", "sub/x.json", "..", ""):
+        with pytest.raises(ValueError):
+            SnapshotSpec("org/x", required=(bad,))
+    assert missing_required(tmp_path, ("tokenizer.json",)) == ["tokenizer.json"]
+    (tmp_path / "tokenizer.json").write_text("{}")
+    assert missing_required(tmp_path, ("tokenizer.json",)) == []
+    assert describe_required("tokenizer.json") == "tokenizer.json"
+
+
+@pytest.mark.parametrize("entry", [3, None, ("a.json", "b.json"), b"a.json", object()])
+def test_an_unknown_entry_type_is_a_value_error_in_a_spec(entry):
+    from stt_server.snapshot import SnapshotSpec
+
+    with pytest.raises(ValueError, match="unknown required entry"):
+        SnapshotSpec("org/x", required=(entry,))
+
+
+def test_not_phonon_owns_the_phonon_constants():
+    assert NotPhonon.PHONON_CONFIG_SCHEMA == "fermion.phonon/1"
+    assert NotPhonon.PACKED_MANIFEST == "packed_manifest.json"
+    import stt_server.snapshot as snapshot
+
+    assert not hasattr(snapshot, "PHONON_CONFIG_SCHEMA")
+    assert not hasattr(snapshot, "PACKED_MANIFEST")
+
+
+def test_not_phonon_met_follows_its_own_constants(tmp_path):
+    entry = NotPhonon()
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "x"}))
+    assert entry.met(tmp_path, []) is True
+    (tmp_path / "packed_manifest.json").write_text("{}")
+    assert entry.met(tmp_path, []) is False
+    (tmp_path / "packed_manifest.json").unlink()
+    (tmp_path / "config.json").write_text(
+        json.dumps({"config_schema": NotPhonon.PHONON_CONFIG_SCHEMA})
+    )
+    assert entry.met(tmp_path, []) is False
+
+
+def test_met_through_the_entry_equals_the_verdict_of_missing_required(tmp_path):
+    """``missing_required`` is the entry's ``met`` plus its ``describe``, nothing else."""
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "x"}))
+    (tmp_path / "model.safetensors").write_text("[]")
+    entries = [p for p in tmp_path.iterdir()]
+    for entry in (
+        SafetensorsWeights(),
+        ConfigObject(),
+        ConfigIn("model_type", ("x",)),
+        NotPhonon(),
+    ):
+        assert entry.met(tmp_path, entries) is True
+        assert missing_required(tmp_path, (entry,)) == []
+    for entry in (ConfigIn("model_type", ("y",)), FirstExisting(("absent.json",))):
+        assert entry.met(tmp_path, entries) is False
+        assert missing_required(tmp_path, (entry,)) == [entry.describe()]
+
+
 # --- a glob character in the directory's own path ------------------------------------
 
 # The generic loader (Nemotron) globs ``str(model_path / "*.safetensors")``, so a
@@ -764,7 +996,7 @@ def test_a_glob_character_in_the_directory_path_is_refused_for_the_generic_loade
         served = True
     except FileNotFoundError:
         served = False
-    assert check_spec(local)["cached"] is served is expected
+    assert check_spec(local, backend)["cached"] is served is expected
     if backend == "nemotron" and dirname in ("run[1]", "[v2]"):
         assert not loader_finds_files and not expected  # the case the entry exists for
 
@@ -839,4 +1071,4 @@ def test_an_optional_json_file_must_be_the_shape_the_loader_indexes(
     except FileNotFoundError:
         served = False
     assert (missing_required(root, serve_spec.required) == []) is expected
-    assert check_spec(local)["cached"] is served is expected
+    assert check_spec(local, backend)["cached"] is served is expected

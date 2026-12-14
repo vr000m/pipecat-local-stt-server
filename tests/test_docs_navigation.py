@@ -9,6 +9,7 @@ from urllib.parse import unquote, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 README = REPO_ROOT / "README.md"
+CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 GUIDES = sorted((REPO_ROOT / "docs").glob("*.md"))
 DOCS = sorted((REPO_ROOT / "docs").rglob("*.md"))
 MARKDOWN = [README, *DOCS]
@@ -45,9 +46,9 @@ def _anchors(path: Path) -> set[str]:
     return anchors
 
 
-def test_relative_markdown_links_and_anchors_resolve() -> None:
+def _link_failures(sources: list[Path], root: Path = REPO_ROOT) -> list[str]:
     failures: list[str] = []
-    for source in MARKDOWN:
+    for source in sources:
         for line_number, line in enumerate(_text(source).splitlines(), 1):
             for raw_target in _LINK_RE.findall(line):
                 target = raw_target.removeprefix("<").removesuffix(">")
@@ -57,19 +58,51 @@ def test_relative_markdown_links_and_anchors_resolve() -> None:
                 relative = unquote(parsed.path)
                 destination = (source.parent / relative).resolve() if relative else source
                 if not destination.exists():
-                    failures.append(
-                        f"{source.relative_to(REPO_ROOT)}:{line_number}: missing {target}"
-                    )
+                    failures.append(f"{source.relative_to(root)}:{line_number}: missing {target}")
                     continue
                 if parsed.fragment and destination.is_file():
                     anchor = unquote(parsed.fragment)
                     if anchor not in _anchors(destination):
                         failures.append(
-                            f"{source.relative_to(REPO_ROOT)}:{line_number}: "
+                            f"{source.relative_to(root)}:{line_number}: "
                             f"missing anchor #{anchor} in "
-                            f"{destination.relative_to(REPO_ROOT)}"
+                            f"{destination.relative_to(root)}"
                         )
+    return failures
+
+
+def test_relative_markdown_links_and_anchors_resolve() -> None:
+    failures = _link_failures(MARKDOWN)
     assert failures == [], "\n".join(failures)
+
+
+def test_changelog_links_and_anchors_resolve() -> None:
+    failures = _link_failures([CHANGELOG])
+    assert failures == [], "\n".join(failures)
+
+
+def test_changelog_links_timings_to_their_owning_benchmark_page() -> None:
+    # docs/testing.md keeps a compatibility anchor, so only the target text can
+    # show the changelog points at the page that owns the numbers.
+    text = _text(CHANGELOG)
+    assert "docs/benchmarks.md#nemotron-decode-timings" in text
+    assert "docs/testing.md#nemotron-decode-timings" not in text
+
+
+def test_link_check_rejects_a_missing_file_and_a_missing_anchor(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("# Real heading\n", encoding="utf-8")
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(
+        "[ok](docs/guide.md#real-heading)\n"
+        "[no file](docs/gone.md)\n"
+        "[no anchor](docs/guide.md#absent)\n",
+        encoding="utf-8",
+    )
+    assert _link_failures([changelog], root=tmp_path) == [
+        "CHANGELOG.md:2: missing docs/gone.md",
+        "CHANGELOG.md:3: missing anchor #absent in docs/guide.md",
+    ]
 
 
 def test_readme_is_a_compact_safe_landing_page() -> None:
@@ -181,7 +214,7 @@ def test_relocated_contract_tokens_are_preserved() -> None:
 _COHERE_MODE_VAR = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
 _INSTALL_RE = re.compile(r"install_stt_agent\.sh\s+install\b")
 _HELP_SOURCES = [
-    REPO_ROOT / "CHANGELOG.md",
+    CHANGELOG,
     REPO_ROOT / "justfile",
     *sorted((REPO_ROOT / "scripts").glob("*.sh")),
     *sorted((REPO_ROOT / "scripts").glob("*.py")),

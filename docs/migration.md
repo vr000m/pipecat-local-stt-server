@@ -183,6 +183,36 @@ install may need a prefetch before it starts again:
   always loads the Hub snapshot at its pin, even when a directory of the same
   name exists in the working directory.
 
+0.7.0 also adds one `language` contract for every backend and an optional
+`session.backend_options` object (see
+[language handling](backends.md#language-handling-by-backend) and
+[backend options](protocol.md#backend-options)). A client that sends no
+`backend_options` sees these changes:
+
+- A `language` that is not a string or null (for example `5` or `["en"]`) now
+  fails `session.update` with `invalid_config`. Before, the server stored it and
+  the backend decided.
+- Moonshine fails the decode with `backend_error` for an explicit language
+  outside its served set. Before, it logged an error and fell back to `en` (or
+  the first listed language). To keep the fallback, send
+  `"backend_options": {"language_fallback": true}` in `session.update`.
+- Nemotron now fails an unrecognised code with `backend_error` on every
+  supported mlx-audio version; on older versions it silently used the
+  checkpoint's default language. It also accepts a code in any letter case and
+  a bare code with one regional key (`af` is `af-ZA`).
+- MLX Whisper accepts a region tag (`en-US` is `en`); before, it failed.
+
+The matching rules are in
+[language handling](backends.md#language-handling-by-backend).
+
+The `session.updated` echo is unchanged for such a client: it still returns the
+`language` the client sent and has no `backend_options` field.
+
+Python code that imports `stt_server.prefetch` must now pass the backend name:
+`check_spec(spec, backend)` and `fetch_spec(spec, emit, backend)`. The check
+needs it to apply that backend's file rules, so a call without it raises
+`TypeError`.
+
 To check the snapshot before restarting an agent, run
 `uv run --no-sync python -m stt_server prefetch --backend <backend> --check`.
 If a Hub model is missing, run the same command without `--check` to fetch it.
