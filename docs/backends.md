@@ -99,7 +99,10 @@ and mlx-audio 0.6.10 (2026-12-11):
 | `kyutai` | Ignores `language` | | | The model handles English and French itself. |
 | `moonshine` | The served languages | Yes | No | Selects that language's model: an English model turns French audio into plausible but wrong English. |
 
-Case never matters: `EN` is `en` on every backend that uses the language.
+Matching ignores case when exactly one spelling exists (`EN` selects `en`).
+When a checkpoint has two spellings that differ only in case and neither is an
+exact match, the code fails as ambiguous. The code must still be one the
+backend serves.
 For a blank or `auto` language Nemotron sends the checkpoint's exact `auto` key
 if it has one; else the one key equal to `auto` ignoring case (for example
 `AUTO`); else `""` (the checkpoint's default language), which is also what it

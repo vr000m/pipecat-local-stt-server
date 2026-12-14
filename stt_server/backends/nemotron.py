@@ -23,7 +23,7 @@ own language identification; ``""`` when the checkpoint has no such key). Any
 other value is matched against the keys of the loaded model's
 ``prompt_dictionary`` (:func:`nemotron_language_set`) with no region cut, since
 ``en-GB`` and ``en-US`` are different prompts and ``ja-JP`` and ``ja-JA`` both
-exist, but with a unique ``<code>-`` prefix match (``de`` -> ``de-DE``), as
+exist, but with a unique ``<code>-`` prefix match (``af`` -> ``af-ZA``), as
 mlx-audio itself does. The resolved key reaches ``generate()``.
 """
 

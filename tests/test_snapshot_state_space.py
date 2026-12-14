@@ -822,12 +822,14 @@ def test_required_entry_is_derived_from_the_entry_base_so_a_new_class_cannot_dri
             yield sub
             yield from subclasses(sub)
 
-    # A throwaway subclass defined in a test (it lingers until collected) is not a
-    # shipped entry class.
+    # Shipped code is any module of the stt_server package (a backend may define an
+    # entry class too). A throwaway subclass defined in a test lingers until
+    # collected; its module is the test's, so it is not counted.
     public = {
         c
         for c in subclasses(snapshot._Entry)
-        if c is not snapshot._PlainFile and c.__module__ == snapshot.__name__
+        if c is not snapshot._PlainFile
+        and (c.__module__ == "stt_server" or c.__module__.startswith("stt_server."))
     }
     assert public == set(_ENTRY_CLASSES), "list the new entry class in _ENTRY_CLASSES"
 
