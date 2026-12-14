@@ -196,13 +196,15 @@ install may need a prefetch before it starts again:
   outside its served set. Before, it logged an error and fell back to `en` (or
   the first listed language). To keep the fallback, send
   `"backend_options": {"language_fallback": true}` in `session.update`.
-- Nemotron accepts a code in any case (`EN`) and a bare code with one regional
-  key (`af` is `af-ZA`). For a checkpoint with a prompt dictionary and a
-  prompt kernel, an unrecognised code now fails the decode with
-  `backend_error` on every supported mlx-audio version; on older versions it
-  silently used the checkpoint's default language. A checkpoint whose model
-  ignores the language (no prompt dictionary, or `prompt.num_prompts` of 0)
-  accepts and ignores any code.
+- Nemotron matches a code regardless of letter case (`EN`) when exactly one
+  key matches that way; a checkpoint with keys that differ only in case treats
+  an input matching none exactly as ambiguous and fails it. A bare code with
+  one regional key matches too (`af` is `af-ZA`). For a checkpoint with a
+  prompt dictionary and a prompt kernel, an unrecognised code now fails the
+  decode with `backend_error` on every supported mlx-audio version; on older
+  versions it silently used the checkpoint's default language. A checkpoint
+  whose model ignores the language (no prompt dictionary, or
+  `prompt.num_prompts` of 0) accepts and ignores any code.
 - MLX Whisper accepts a region tag (`en-US` is `en`); before, it failed.
 - A `backend_error` for an unsupported language names the backend and its
   codes, never the value the client sent.

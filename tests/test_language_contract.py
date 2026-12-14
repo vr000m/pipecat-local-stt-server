@@ -205,6 +205,18 @@ def whisper_tokenizer():
     return pytest.importorskip("mlx_whisper.tokenizer")
 
 
+@pytest.fixture(scope="module")
+def whisper_tables():
+    """The checked-in tables, shaped like mlx-whisper's ``LANGUAGES`` and
+    ``TO_LANGUAGE_CODE``. ``test_whisper_tables_equal_mlx_whisper_s_own`` pins them
+    to mlx-whisper's own, so the cells below need no MLX import (and no Metal)."""
+    from stt_server.backends import WHISPER_LANGUAGE_EXTRA_NAMES, WHISPER_LANGUAGES
+
+    to_code = {name: code for code, name in WHISPER_LANGUAGES.items()}
+    to_code.update(WHISPER_LANGUAGE_EXTRA_NAMES)
+    return WHISPER_LANGUAGES, to_code
+
+
 def test_whisper_tables_equal_mlx_whisper_s_own(whisper_tokenizer):
     from stt_server.backends import WHISPER_LANGUAGE_EXTRA_NAMES, WHISPER_LANGUAGES
 
@@ -247,19 +259,19 @@ def test_every_code_and_name_mlx_whisper_accepts_resolves_to_its_code(whisper_to
         ("yue-HK", "yue"),
     ],
 )
-def test_mlx_cells(whisper_tokenizer, value, expected):
+def test_mlx_cells(whisper_tables, value, expected):
     from stt_server.backends.mlx_whisper import _normalize_language
 
     assert _normalize_language(value) == expected
     if expected is not None:
-        assert expected in whisper_tokenizer.LANGUAGES
+        assert expected in whisper_tables[0]
 
 
 @pytest.mark.parametrize("value", ["xx", "xx-US", "klingon", "e", "englishh"])
-def test_mlx_unsupported_cells(whisper_tokenizer, value):
+def test_mlx_unsupported_cells(whisper_tables, value):
     from stt_server.backends.mlx_whisper import _normalize_language
 
-    assert value.lower() not in whisper_tokenizer.TO_LANGUAGE_CODE
+    assert value.lower() not in whisper_tables[1]
     with pytest.raises(UnsupportedLanguageError):
         _normalize_language(value)
 

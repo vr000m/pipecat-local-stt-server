@@ -2076,6 +2076,27 @@ class _ContractBackend:
         return None
 
 
+_SEEDED_TURN_DETECTION = "seeded-not-null"
+
+
+@pytest.fixture
+def seeded_turn_detection(monkeypatch):
+    """New sessions start with a turn_detection the wire cannot set (only null is
+    accepted), so an update that wrongly wrote its own null early is visible.
+    Request it before ``contract``: the server reads ``_SessionState`` per connection."""
+    import dataclasses
+
+    from stt_server import server as server_module
+
+    @dataclasses.dataclass
+    class _Seeded(server_module._SessionState):
+        config: dict = dataclasses.field(
+            default_factory=lambda: {"turn_detection": _SEEDED_TURN_DETECTION}
+        )
+
+    monkeypatch.setattr(server_module, "_SessionState", _Seeded)
+
+
 @pytest.fixture
 async def contract():
     backend = _ContractBackend()
@@ -2233,8 +2254,9 @@ async def test_both_language_fields_are_each_validated(contract, session):
         {"backend_options": None},
     ],
 )
-async def test_a_rejected_update_changes_no_state(contract, bad):
+async def test_a_rejected_update_changes_no_state(seeded_turn_detection, contract, bad):
     _backend, c = contract
+    assert (await _echo(c))["turn_detection"] == _SEEDED_TURN_DETECTION
     ok = await _update(
         c, {"input_audio_transcription": {"language": "fr"}, "backend_options": {"count": 1}}
     )
@@ -2253,7 +2275,10 @@ async def test_a_rejected_update_changes_no_state(contract, bad):
     after = await _echo(c)
     assert after["input_audio_transcription"]["language"] == "fr"
     assert after["audio"]["input"]["language"] == "fr"
-    assert after["turn_detection"] is None
+    # The update's own turn_detection (null) differs from the stored value, so a
+    # write made before the rest of the update validated would show here.
+    assert after["turn_detection"] == _SEEDED_TURN_DETECTION
+    assert after["audio"]["input"]["turn_detection"] == _SEEDED_TURN_DETECTION
     assert after["backend_options"] == {"count": 1}
 
 

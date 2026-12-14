@@ -37,17 +37,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   treats blank, null or `auto` as detect (the first update of a session
   defaults to detect; a later update that omits `language` keeps the last
   value); a non-string `language` now fails
-  `session.update` with `INVALID_CONFIG`. Each backend that uses the language
+  `session.update` with `invalid_config`. Each backend that uses the language
   matches it against its own code set with one shared ladder (exact,
   case-insensitive, region cut or unique prefix where the backend allows it); an
-  unsupported code fails that decode with `BACKEND_ERROR`, whose message never
+  unsupported code fails that decode with `backend_error`, whose message never
   quotes the client's value. A commit decodes with the language and options in
   force at that moment. The `session.updated` echo still returns the
   client's value. See [language handling](docs/backends.md#language-handling-by-backend).
 - `session.backend_options`: an optional object of backend-specific settings,
   validated strictly against the keys the active backend declares. A
   non-object, an unknown key, a wrong type or a non-finite float (`1e400`,
-  `NaN`) fails with `INVALID_CONFIG` and changes nothing; an update that
+  `NaN`) fails with `invalid_config` and changes nothing; an update that
   carries the object replaces it, and the echo includes it only once set. The
   first key is Moonshine's `language_fallback`. See
   [backend options](docs/protocol.md#backend-options).
@@ -88,19 +88,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [smoke harness reference](docs/smoke-harness.md). The
   [backend guide](docs/backends.md) puts selection options and model
   trade-offs up front.
-- Moonshine fails the decode with `BACKEND_ERROR` for an explicit language it
+- Moonshine fails the decode with `backend_error` for an explicit language it
   does not serve, instead of logging it and falling back to the default
   language. Send `backend_options: {"language_fallback": true}` to keep the old
   behaviour. `auto`, blank, null and a session that never set a language still
   select `en` when served, else the first listed language.
-- Nemotron accepts a language code in any case (`EN` is `en`) and a bare code
-  with one regional key (`af` is `af-ZA`). For a checkpoint with a prompt
-  dictionary and a prompt kernel, an unrecognised code now fails the decode
-  with `BACKEND_ERROR` on every supported mlx-audio version; on older versions
-  it silently used the checkpoint's default language. A checkpoint whose model
-  ignores the language (no prompt dictionary, or `prompt.num_prompts` of 0)
-  accepts and ignores any code. MLX Whisper now accepts a region tag
-  (`en-US` is `en`), which failed before.
+- Nemotron matches a language code regardless of letter case (`EN` is `en`)
+  when exactly one key matches that way; a checkpoint with keys that differ
+  only in case treats an input matching none exactly as ambiguous and fails
+  it. A bare code with one regional key matches too (`af` is `af-ZA`). For a
+  checkpoint with a prompt dictionary and a prompt kernel, an unrecognised
+  code now fails the decode with `backend_error` on every supported mlx-audio
+  version; on older versions it silently used the checkpoint's default
+  language. A checkpoint whose model ignores the language (no prompt
+  dictionary, or `prompt.num_prompts` of 0) accepts and ignores any code. MLX
+  Whisper now accepts a region tag (`en-US` is `en`), which failed before.
 - Sped up the stubbed `scripts/smoke_launchd.py` tests: the test wrapper
   shortens the 60 s agent-answer timeout to 5 s, so five tests take about 12 s
   each instead of 122 s. Production code is unchanged.
