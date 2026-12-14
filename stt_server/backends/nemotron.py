@@ -37,6 +37,7 @@ import tempfile
 import threading
 import time
 import wave
+from dataclasses import replace
 
 from ..protocol import (
     AUDIO_CHANNELS,
@@ -53,7 +54,7 @@ from ..snapshot import (
 )
 from . import DEFAULT_NEMOTRON_MODEL, pinned_revision
 from . import _nemotron_oneshot as _oneshot
-from ._language import LanguageSet, match_language, normalize_language
+from ._language import LanguageSet, UnsupportedLanguageError, match_language, normalize_language
 from ._mlx_audio import ALLOW_PATTERNS as _MLX_AUDIO_ALLOW_PATTERNS
 from ._mlx_loader import load_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
@@ -297,10 +298,12 @@ class NemotronBackend(DecodeGuardMixin):
         lset = self._language_set
         if lset is None:
             return DEFAULT_NEMOTRON_LANGUAGE
-        if DEFAULT_NEMOTRON_LANGUAGE in lset.codes:
-            return DEFAULT_NEMOTRON_LANGUAGE
-        folded = sorted(c for c in lset.codes if c.lower() == DEFAULT_NEMOTRON_LANGUAGE)
-        return folded[0] if len(folded) == 1 else ""
+        try:
+            # The shared ladder with the prefix step off (it would turn "auto" into
+            # "auto-US"): an exact key, else the one key equal ignoring case.
+            return match_language(DEFAULT_NEMOTRON_LANGUAGE, replace(lset, prefix_match=False))
+        except UnsupportedLanguageError:
+            return ""
 
     def _resolve_language(self, language: str | None) -> str:
         """The ``prompt_dictionary`` key for ``language`` (after the model loaded).

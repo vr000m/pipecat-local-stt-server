@@ -34,7 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `weights.safetensors` does not exist. Cohere's `processor_config.json` and
   `hf_quant_config.json`, when present, must be JSON objects.
 - One `language` contract for every backend. The server trims the value and
-  treats blank, missing or `auto` as detect; a non-string `language` now fails
+  treats blank, null or `auto` as detect (the first update of a session
+  defaults to detect; a later update that omits `language` keeps the last
+  value); a non-string `language` now fails
   `session.update` with `INVALID_CONFIG`. Each backend that uses the language
   matches it against its own code set with one shared ladder (exact,
   case-insensitive, region cut or unique prefix where the backend allows it); an

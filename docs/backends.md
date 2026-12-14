@@ -73,7 +73,9 @@ Every backend follows one contract for `language`, in two steps.
 
 1. **The server.** `language` must be a string or null; any other JSON value
    fails `session.update` with `INVALID_CONFIG` and changes nothing. The value
-   is trimmed, and blank, missing or `auto` (any case) mean detect. The
+   is trimmed, and blank, null or `auto` (any case) mean detect, and so does
+   a session that never set a language. A later `session.update` that omits
+   `language` keeps the last value (send `null` to go back to detect). The
    `session.updated` echo keeps the value the client sent.
 2. **The backend.** A backend that uses the language matches the trimmed value
    against its own code set with one ladder: an exact code or name, else the
@@ -99,9 +101,11 @@ and mlx-audio 0.6.10 (2026-12-11):
 
 Case never matters: `EN` is `en` on every backend that uses the language.
 Nemotron sends the checkpoint's own `auto` key for a blank or `auto` language,
-or `""` (the checkpoint's default language) when it has none. When mlx-audio
-ignores the language (no prompt dictionary, or no prompt kernel) it sends
-`auto` and the library ignores it.
+or `""` (the checkpoint's default language) when it has no `auto` key or more
+than one case spelling of it (for example `AUTO` and `Auto`). When mlx-audio
+ignores the language (no prompt dictionary, or no prompt kernel), a blank or
+`auto` language is sent as `auto`, and an explicit code is sent trimmed and
+otherwise unchanged; the library ignores either.
 Moonshine cannot detect a language; see [Language fallback](#language-fallback).
 
 Backend-specific behaviour is set through `session.backend_options`, an object
