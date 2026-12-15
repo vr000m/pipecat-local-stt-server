@@ -28,8 +28,10 @@ ALLOW_PATTERNS = (
     "*.pth",
 )
 
-# First release carrying ``cohere_asr_v2``.
+# Cohere: 0.6.10 is the first release carrying ``cohere_asr_v2``; the floor is the
+# release the extras share (see docs/decisions/20261215-extras-share-one-mlx-audio-floor.md).
 COHERE_MIN_MLX_AUDIO = (0, 6, 11)
+NEMOTRON_MIN_MLX_AUDIO = (0, 6, 11)
 
 
 # PEP 440 public version (normalised to lower case, optional epoch), plus an
@@ -98,3 +100,13 @@ def cohere_floor_met() -> bool:
     """
     version = installed_version()
     return version is None or meets_floor(version, COHERE_MIN_MLX_AUDIO)
+
+
+def nemotron_floor_met() -> bool:
+    """False only when an installed ``mlx-audio`` is older than the Nemotron floor.
+
+    Used by the installer's probe so it syncs an old wheel; Nemotron's backend does
+    not check at run time.
+    """
+    version = installed_version()
+    return version is None or meets_floor(version, NEMOTRON_MIN_MLX_AUDIO)

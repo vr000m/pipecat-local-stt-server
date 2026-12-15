@@ -54,8 +54,8 @@ Legacy `KODA_STT_*` aliases remain supported where they exist; `HOST`, `PORT`,
 and `AUTH_TOKEN_FILE` have no `KODA_` alias. For the `cohere` backend the
 installer also forwards `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` (`clean` or
 `verbatim`) into the plist's environment; it is ignored for other backends, and
-`just stt-install cohere` also checks that the installed mlx-audio meets the
-backend's minimum version (0.6.11) before it skips the dependency sync. Versions
+`just stt-install cohere` and `just stt-install nemotron` also check that the
+installed mlx-audio meets the minimum version (0.6.11) before it skips the dependency sync. Versions
 compare under PEP 440: 0.6.11.dev1 and 0.6.11rc1 are older, 0.6.11.post1 is
 accepted, and an epoch counts first. An invalid transcript mode fails the install. Uninstall reads
 the socket path from the installed plist, not the environment, and waits for the

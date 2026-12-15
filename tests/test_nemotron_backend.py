@@ -645,3 +645,7 @@ def test_nemotron_extra_floor_loads_every_served_format():
         if r.startswith("mlx-audio")
     ]
     assert pins == ["mlx-audio>=0.6.11"]
+    from stt_server.backends._mlx_audio import NEMOTRON_MIN_MLX_AUDIO
+
+    # The installer probe syncs an older wheel; its floor is the extra's.
+    assert pins == ["mlx-audio>=" + ".".join(map(str, NEMOTRON_MIN_MLX_AUDIO))]

@@ -241,10 +241,10 @@ change.
 server and the TTS server can share one mlx-audio release. Nothing else
 changes, and the wire protocol is as before.
 
-An environment on an older mlx-audio keeps working for Nemotron until its next
-`uv sync`, which then installs 0.6.11. Cohere stops earlier: an agent that
-starts on mlx-audio below 0.6.11 exits with an error naming the fix, and
-launchd restarts it every 10 seconds until you upgrade. Reinstalling with
-`just stt-install cohere` syncs the default venv for you. Otherwise run
-`uv sync --extra cohere --inexact` or `uv sync --extra nemotron --inexact`;
-`--inexact` keeps the other extras.
+Running agents keep the mlx-audio they loaded until they restart. Reinstalling
+with `just stt-install nemotron` or `just stt-install cohere` syncs the default
+venv to 0.6.11; otherwise run `uv sync --extra <backend> --inexact`, which keeps
+the other extras. Nemotron does not check the version at start, so an old venv
+keeps running it. Cohere does: an agent that starts on mlx-audio below 0.6.11
+exits with an error naming the fix, and launchd restarts it every 10 seconds
+until you upgrade.

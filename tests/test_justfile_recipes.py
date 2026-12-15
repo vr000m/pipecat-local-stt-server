@@ -2236,7 +2236,8 @@ def test_ensure_extra_shared_venv_arms_never_touch_kyutai_venv(tmp_path, backend
         ("1.0", True),
     ],
 )
-def test_ensure_extra_cohere_probe_enforces_the_backend_floor(tmp_path, version, ready):
+@pytest.mark.parametrize("backend", ["cohere", "nemotron"])
+def test_ensure_extra_probe_enforces_the_mlx_audio_floor(tmp_path, backend, version, ready):
     site = tmp_path / "fakesite"
     (site / "mlx_audio" / "stt").mkdir(parents=True)
     (site / "mlx_audio" / "__init__.py").write_text("")
@@ -2247,7 +2248,7 @@ def test_ensure_extra_cohere_probe_enforces_the_backend_floor(tmp_path, version,
     stub_dir, argv_log = _make_stub_dir(tmp_path)
     home = _home_with_agents(tmp_path, [])
     res = _run_just(
-        ["_ensure-extra", "cohere", sys.executable],
+        ["_ensure-extra", backend, sys.executable],
         home=home,
         stub_dir=stub_dir,
         extra_env={"PIPECAT_STT_SKIP_DEP_SYNC": "", "PYTHONPATH": str(site)},
