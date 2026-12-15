@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed `uv.lock` to mlx-audio 0.6.11. Extra floors are unchanged.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added
