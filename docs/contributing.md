@@ -203,7 +203,13 @@ diagnose a failure.
 
 Keep `CHANGELOG.md` bullets to about 40 words: say what changed and what a user
 must do. Put mechanisms, rationale, and error cases in the relevant guide or
-dev plan, and link to them. GitHub release notes repeat the changelog section.
+dev plan, and link to them.
+
+Cut GitHub releases with `/skein:release`, which builds the title and body from
+the changelog section. `.release-template.json` sets the shape: it adds the
+What's New summary and drops the Internal and Documentation sections. Keep the
+notes direct by keeping the changelog bullets short. Compare the published body
+with the previous release before announcing it.
 
 ## Verification
 

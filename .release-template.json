@@ -1,0 +1,4 @@
+{
+  "whats_new": true,
+  "excluded_sections": ["### Internal", "### Documentation"]
+}
