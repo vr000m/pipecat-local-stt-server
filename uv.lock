@@ -1135,7 +1135,7 @@ wheels = [
 
 [[package]]
 name = "mlx-audio"
-version = "0.6.11"
+version = "0.6.12"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1155,9 +1155,9 @@ dependencies = [
     { name = "transformers", extra = ["chat-template"], marker = "extra == 'extra-24-pipecat-local-stt-server-cohere' or extra == 'extra-24-pipecat-local-stt-server-nemotron' or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-mlx') or (extra == 'extra-24-pipecat-local-stt-server-kyutai' and extra == 'extra-24-pipecat-local-stt-server-parakeet')" },
     { name = "urllib3" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/94/42/d1ebaa4424546eacb00ffac359da7d11c4ac685dbb967c72b23a8d8a8352/mlx_audio-0.6.11.tar.gz", hash = "sha256:cbf3da49a435beaa273cccc193370b77eac7f1340a57f989c28098519dadf676", size = 2720389, upload-time = "2026-12-14T21:52:20.058Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b6/a0/e42d48cae0d35cfcd9f29429b2fa3f3850c528e4e0d14e4ad0de959d0803/mlx_audio-0.6.12.tar.gz", hash = "sha256:e0c24feaf3d546688a78a3d748aec18e749a39c7919f6eb7d209291b24d11edd", size = 2723765, upload-time = "2026-12-15T20:17:56.144Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/36/d7/9f18168c0cb255f44721b8e0687860e2667ee6002476cdbda7dc7d1d7f62/mlx_audio-0.6.11-py3-none-any.whl", hash = "sha256:32251438d5365e2146db85cfa765c82c19669a54deb2ee27350275a322bfddaa", size = 3225895, upload-time = "2026-12-14T21:52:18.536Z" },
+    { url = "https://files.pythonhosted.org/packages/62/5d/f07c5e5a0206e8d24609fe3449e3e0970c8b48ac1bfd8b600a58277370dc/mlx_audio-0.6.12-py3-none-any.whl", hash = "sha256:9de18c5223cd2ee0aa37c57f7e4cbee0bb856fe0f259ce66fc04a55e406ca310", size = 3228787, upload-time = "2026-12-15T20:17:54.483Z" },
 ]
 
 [[package]]
