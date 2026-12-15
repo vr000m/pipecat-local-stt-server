@@ -8,6 +8,7 @@ reusing their settings.
 - [0.4.x to 0.5.0: loopback TCP agents](#upgrading-from-04x-to-050)
 - [0.6.0: optional Moonshine backend](#upgrading-to-060)
 - [0.7.0: optional Cohere backend and a Parakeet fix](#upgrading-to-070)
+- [0.7.1: mlx-audio 0.6.11 floor](#upgrading-to-071)
 
 ## Upgrading from 0.1.x to 0.2.0
 
@@ -231,3 +232,17 @@ The cache check verifies snapshot structure. Use a
 [supervised smoke test](testing.md#supervised-smoke-test) with the same model to
 verify loading and transcription. The [CHANGELOG](../CHANGELOG.md) lists each
 change.
+
+---
+
+## Upgrading to 0.7.1
+
+0.7.1 raises the `nemotron` and `cohere` extras to `mlx-audio>=0.6.11`, so this
+server and the TTS server can share one mlx-audio release. Nothing else
+changes, and the wire protocol is as before.
+
+An environment on an older mlx-audio keeps working for Nemotron until its next
+`uv sync`, which then installs 0.6.11. Cohere stops earlier: the backend and
+`just stt-install cohere` refuse mlx-audio below 0.6.11. Upgrade with
+`uv sync --extra cohere --inexact` or `uv sync --extra nemotron --inexact`;
+`--inexact` keeps the other extras.

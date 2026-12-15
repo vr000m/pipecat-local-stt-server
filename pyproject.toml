@@ -1,6 +1,6 @@
 [project]
 name = "pipecat-local-stt-server"
-version = "0.7.0"
+version = "0.7.1"
 description = "Standalone local WebSocket transcription (STT) server, client, and pluggable ASR backends for the Pipecat ecosystem"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -38,12 +38,14 @@ parakeet = ["websockets>=16,<17", "parakeet-mlx>=0.5.1", "numpy>=1.26"]
 # Full server install with the Nemotron 3.5 ASR backend (via mlx-audio).
 # mlx-audio>=0.4.4 is the first PyPI release carrying Nemotron STT support
 # (Blaizzy/mlx-audio#774, merged 2026-06-05). 0.5.9 is the first that loads the
-# Hugging Face ``nemotron_asr_streaming`` export, which the backend serves, so it
-# is the floor.
-nemotron = ["websockets>=16,<17", "mlx-audio>=0.5.9", "numpy>=1.26"]
+# Hugging Face ``nemotron_asr_streaming`` export, which the backend serves. The
+# floor is 0.6.11, the release the lock and the smoke runs use, so every extra
+# resolves to one mlx-audio.
+nemotron = ["websockets>=16,<17", "mlx-audio>=0.6.11", "numpy>=1.26"]
 # Full server install with the Cohere Transcribe 2 backend (via mlx-audio).
-# mlx-audio>=0.6.10 is the first PyPI release carrying cohere_asr_v2 (2026-12-07).
-cohere = ["websockets>=16,<17", "mlx-audio>=0.6.10", "numpy>=1.26"]
+# mlx-audio 0.6.10 is the first PyPI release carrying cohere_asr_v2 (2026-12-07);
+# the floor is 0.6.11, as for nemotron.
+cohere = ["websockets>=16,<17", "mlx-audio>=0.6.11", "numpy>=1.26"]
 # Full server install with the Kyutai streaming STT backend (via moshi_mlx;
 # default model kyutai/stt-1b-en_fr-mlx, English + French, CC-BY-4.0).
 # moshi_mlx pins mlx<0.27 and huggingface-hub<0.29, which the other MLX extras

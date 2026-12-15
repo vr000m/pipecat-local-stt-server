@@ -2222,14 +2222,16 @@ def test_ensure_extra_shared_venv_arms_never_touch_kyutai_venv(tmp_path, backend
     [
         ("0.4.4", False),
         ("0.6.9", False),
-        ("0.6.10.dev1", False),
-        ("0.6.10a1", False),
-        ("0.6.10b2", False),
-        ("0.6.10rc1", False),
-        ("0.6.10", True),
-        ("0.6.10.post1", True),
-        ("0.6.11.dev1", True),
+        ("0.6.10", False),
+        ("0.6.10.post1", False),
+        ("0.6.11.dev1", False),
+        ("0.6.11a1", False),
+        ("0.6.11b2", False),
+        ("0.6.11rc1", False),
         ("0.6.11", True),
+        ("0.6.11.post1", True),
+        ("0.6.12.dev1", True),
+        ("0.6.12", True),
         ("0.7.0", True),
         ("1.0", True),
     ],
@@ -2279,7 +2281,7 @@ def _fake_mlx_audio_site(tmp_path: Path, version: str) -> Path:
 # sync could otherwise "fix"), an override}; the installed mlx-audio meets the floor.
 @pytest.mark.parametrize("interpreter", ["default venv", "override"])
 @pytest.mark.parametrize(
-    "module", [None, "def cohere_floor_met(:\n", "COHERE_MIN_MLX_AUDIO = (0, 6, 10)\n"]
+    "module", [None, "def cohere_floor_met(:\n", "COHERE_MIN_MLX_AUDIO = (0, 6, 11)\n"]
 )
 def test_ensure_extra_cohere_reports_an_unloadable_floor_module(tmp_path, module, interpreter):
     checkout = tmp_path / "checkout"
@@ -2308,7 +2310,7 @@ def test_ensure_extra_cohere_reports_an_unloadable_floor_module(tmp_path, module
         stub_dir=stub_dir,
         extra_env={
             "PIPECAT_STT_SKIP_DEP_SYNC": "",
-            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.10")),
+            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.11")),
         },
     )
     assert res.returncode != 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
@@ -2347,7 +2349,7 @@ def test_ensure_extra_cohere_probe_reads_the_floor_from_its_own_checkout(tmp_pat
         stub_dir=stub_dir,
         extra_env={
             "PIPECAT_STT_SKIP_DEP_SYNC": "",
-            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.10")),
+            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.11")),
         },
     )
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"

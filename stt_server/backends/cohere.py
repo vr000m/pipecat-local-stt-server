@@ -18,7 +18,7 @@ The shared contract (``_language``) applies: ``"auto"``/blank/``None`` map to
 detected-language label. Cohere recommends passing the language explicitly for
 clips under 4 s.
 
-Needs ``mlx-audio>=0.6.10`` (the first release carrying ``cohere_asr_v2``).
+Needs ``mlx-audio>=0.6.11`` (0.6.10 is the first release carrying ``cohere_asr_v2``).
 Live-verified on mlx-audio 0.6.10 with both the 2B and Nano checkpoints.
 """
 
@@ -161,7 +161,7 @@ class CohereBackend(DecodeGuardMixin):
     async def start(self) -> None:
         # Fail fast, before the socket binds, with an actionable message instead
         # of a LaunchAgent crash-loop. ImportError (not just ModuleNotFoundError)
-        # also covers version skew, e.g. mlx-audio older than 0.6.10.
+        # also covers version skew, e.g. mlx-audio older than 0.6.11.
         try:
             from mlx_audio.stt import load  # type: ignore # noqa: F401
         except ImportError as exc:

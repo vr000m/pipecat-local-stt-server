@@ -29,7 +29,7 @@ ALLOW_PATTERNS = (
 )
 
 # First release carrying ``cohere_asr_v2``.
-COHERE_MIN_MLX_AUDIO = (0, 6, 10)
+COHERE_MIN_MLX_AUDIO = (0, 6, 11)
 
 
 # PEP 440 public version (normalised to lower case, optional epoch), plus an
