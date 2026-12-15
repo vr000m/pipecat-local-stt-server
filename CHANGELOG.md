@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed `uv.lock` to mlx-audio 0.6.12.
+- Added a weekly Dependabot lock-file update for the MLX stack, `huggingface-hub`,
+  `transformers`, and `websockets` (`.github/dependabot.yml`).
+
 ## [0.7.1] - 2026-12-15
 
 ### Changed

@@ -10,6 +10,7 @@ usage, see the [README](../README.md); for model configuration, see
 - [Find the relevant code](#source-map)
 - [Add a backend](#implementation-checklist)
 - [Update or review docs](#documentation-changes)
+- [Review dependency updates](#dependency-updates)
 - [Check your changes](#verification)
 
 ## Development setup
@@ -210,6 +211,26 @@ the changelog section. `.release-template.json` sets the shape: it adds the
 What's New summary and drops the Internal and Documentation sections. Keep the
 notes direct by keeping the changelog bullets short. Compare the published body
 with the previous release before announcing it.
+
+## Dependency updates
+
+Dependabot (`.github/dependabot.yml`) opens a weekly pull request that refreshes
+`uv.lock` for `mlx`, `mlx-audio`, `mlx-whisper`, `parakeet-mlx`,
+`huggingface-hub`, `transformers`, and `websockets`. The MLX packages arrive
+together in one pull request. It uses `lockfile-only`, so it stays inside the
+ranges in `pyproject.toml` and never edits them.
+
+Raise these by hand, because Dependabot will not:
+
+- `moshi_mlx==0.3.0` (Kyutai) and `moonshine-voice==0.1.6`, whose exact pin is
+  the model pin.
+- The `mlx-audio` floor, which `stt_server/backends/_mlx_audio.py` also
+  enforces at runtime.
+
+Kyutai stays on `mlx` 0.26.5 and `huggingface-hub` 0.28.1 until moshi_mlx
+moves; its lock fork shows no update. Before merging a bump, check that
+`test.yml` is green. It does not decode with a real model, so run the smoke
+tests in [Testing](testing.md) for an MLX stack bump.
 
 ## Verification
 
