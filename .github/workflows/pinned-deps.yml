@@ -1,0 +1,57 @@
+name: pinned-deps
+
+# Dependabot's `lockfile-only` strategy cannot move an exact pin, so this job
+# reports the `==` pins in pyproject.toml (moshi_mlx, moonshine-voice) that PyPI
+# has moved past. It keeps one open issue up to date and closes it when the pins
+# are current. Friday morning, like .github/dependabot.yml, so a bump can be
+# tried over the weekend. Reads PyPI only; it installs nothing.
+
+on:
+  schedule:
+    - cron: "0 6 * * 5" # Friday 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LABEL: pinned-deps
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare exact pins with PyPI
+        id: check
+        run: |
+          set +e
+          python3 scripts/check_pinned_deps.py --report pinned-deps-report.md
+          code=$?
+          echo "code=${code}" >> "$GITHUB_OUTPUT"
+          # 0 = current, 10 = behind; anything else means PyPI could not be read.
+          [ "${code}" -eq 0 ] || [ "${code}" -eq 10 ]
+      - name: Create, update or close the tracking issue
+        run: |
+          gh label create "${LABEL}" --force --color ededed \
+            --description "Exact dependency pins behind PyPI" >/dev/null
+          existing="$(gh issue list --label "${LABEL}" --state open --json number --jq '.[0].number // empty')"
+          if [ "${{ steps.check.outputs.code }}" = "10" ]; then
+            {
+              echo "These exact pins in \`pyproject.toml\` are behind PyPI. Dependabot cannot move them."
+              echo "Try each bump on a branch (\`uv lock\`, then the tests and smoke runs) and raise the pin by hand."
+              echo
+              cat pinned-deps-report.md
+              echo
+              echo "Checked ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            } > issue-body.md
+            if [ -n "${existing}" ]; then
+              gh issue edit "${existing}" --body-file issue-body.md
+            else
+              gh issue create --title "Pinned dependencies behind PyPI" \
+                --label "${LABEL}" --body-file issue-body.md
+            fi
+          elif [ -n "${existing}" ]; then
+            gh issue close "${existing}" --comment "All exact pins match the latest PyPI release."
+          fi

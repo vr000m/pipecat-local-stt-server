@@ -1,4 +1,6 @@
-# Weekly lock-file bumps for the dependencies the backends actually load.
+# Weekly (Friday, so a bump can be tried over the weekend) lock-file bumps for
+# the dependencies the backends actually load, and for the GitHub Actions the
+# workflows use. Exact pins are watched by .github/workflows/pinned-deps.yml.
 #
 # Why Dependabot and not a scheduled `uv lock` workflow: its PRs trigger
 # test.yml without a PAT, and the job runs on GitHub's runners, so nothing
@@ -15,7 +17,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
-      day: monday
+      day: friday
       time: "06:00"
       timezone: Europe/London
     versioning-strategy: lockfile-only
@@ -31,7 +33,20 @@ updates:
       - dependency-name: huggingface-hub
       - dependency-name: transformers
       - dependency-name: websockets
+      - dependency-name: numpy
+      - dependency-name: ruff
     groups:
       # One PR for the MLX stack: they share mlx and are tested together.
       mlx-stack:
         patterns: [mlx, mlx-audio, mlx-whisper, parakeet-mlx]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: friday
+      time: "06:00"
+      timezone: Europe/London
+    labels: [dependencies]
+    commit-message:
+      prefix: "ci(deps)"

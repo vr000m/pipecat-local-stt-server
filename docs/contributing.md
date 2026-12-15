@@ -214,18 +214,24 @@ with the previous release before announcing it.
 
 ## Dependency updates
 
-Dependabot (`.github/dependabot.yml`) opens a weekly pull request that refreshes
-`uv.lock` for `mlx`, `mlx-audio`, `mlx-whisper`, `parakeet-mlx`,
-`huggingface-hub`, `transformers`, and `websockets`. The MLX packages arrive
-together in one pull request. It uses `lockfile-only`, so it stays inside the
-ranges in `pyproject.toml` and never edits them.
+Dependabot (`.github/dependabot.yml`) runs on Friday mornings, so a bump can be
+tried over the weekend. It opens:
 
-Raise these by hand, because Dependabot will not:
+- one pull request that refreshes `uv.lock` for `mlx`, `mlx-audio`,
+  `mlx-whisper`, `parakeet-mlx`, `huggingface-hub`, `transformers`,
+  `websockets`, `numpy`, and `ruff`. The four MLX packages arrive together. It
+  uses `lockfile-only`, so it stays inside the ranges in `pyproject.toml` and
+  never edits them.
+- a pull request per outdated GitHub Action in the workflows.
 
-- `moshi_mlx==0.3.0` (Kyutai) and `moonshine-voice==0.1.6`, whose exact pin is
-  the model pin.
-- The `mlx-audio` floor, which `stt_server/backends/_mlx_audio.py` also
-  enforces at runtime.
+Dependabot cannot move an exact pin. `.github/workflows/pinned-deps.yml` runs
+`scripts/check_pinned_deps.py` on Friday and keeps one `pinned-deps` issue
+listing the `==` pins that PyPI has moved past: `moshi_mlx==0.3.0` (Kyutai) and
+`moonshine-voice==0.1.6`, whose exact pin is the model pin. It closes the issue
+when they match. Raise those pins by hand.
+
+The `mlx-audio` floor is also by hand, because `stt_server/backends/_mlx_audio.py`
+enforces it at runtime.
 
 Kyutai stays on `mlx` 0.26.5 and `huggingface-hub` 0.28.1 until moshi_mlx
 moves; its lock fork shows no update. Before merging a bump, check that
