@@ -12,10 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The `nemotron` and `cohere` extras now require mlx-audio 0.6.11 or later, so
-  this server and the TTS server resolve the same release. Run
-  `uv sync --extra <backend> --inexact` to upgrade; the Cohere backend refuses
-  an older mlx-audio, and `just stt-install cohere` or `nemotron` syncs it. See
-  [Upgrading to 0.7.1](docs/migration.md#upgrading-to-071).
+  this server and the TTS server resolve one release. Run
+  `uv sync --extra <backend> --inexact` to upgrade, or `just stt-install` for
+  the default venv. See [Upgrading to 0.7.1](docs/migration.md#upgrading-to-071).
 - Refreshed `uv.lock` to mlx-audio 0.6.11.
 
 ## [0.7.0] - 2026-12-14

@@ -245,6 +245,8 @@ Running agents keep the mlx-audio they loaded until they restart. Reinstalling
 with `just stt-install nemotron` or `just stt-install cohere` syncs the default
 venv to 0.6.11; otherwise run `uv sync --extra <backend> --inexact`, which keeps
 the other extras. Nemotron does not check the version at start, so an old venv
-keeps running it. Cohere does: an agent that starts on mlx-audio below 0.6.11
-exits with an error naming the fix, and launchd restarts it every 10 seconds
-until you upgrade.
+keeps running it, but `just stt-install` and `just stt-enable` refuse a Nemotron
+agent whose interpreter is not the default venv and holds an older mlx-audio.
+Cohere checks at start: an agent that starts on mlx-audio below 0.6.11 exits
+with an error naming the fix, and launchd restarts it every 10 seconds until you
+upgrade.

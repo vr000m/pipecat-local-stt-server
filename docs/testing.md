@@ -183,6 +183,14 @@ remains open for Cohere's transcript modes and short non-English clips.
 Moonshine and Kyutai have one scenario fewer because S0c checks a nonexistent
 local model path and those backends require other model selectors.
 
+### Recorded 0.7.1 smoke run
+
+The same loop ran on 2026-12-15 at commit `b8059a7` (the lock bump to mlx-audio
+0.6.11; the later commits change floors, the installer probe and docs, not the
+backends) with the generated `say` clip. Every backend passed the same number
+of scenarios as in the 0.7.0 table. Kyutai ran in `.venv-kyutai`, which does
+not use mlx-audio, so that row does not exercise 0.6.11.
+
 ## References
 
 <a id="timeouts-and-interruption"></a>
