@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-15
+
+### Changed
+
+- The `nemotron` and `cohere` extras now require mlx-audio 0.6.11 or later, so
+  this server and the TTS server resolve one release. Run
+  `uv sync --extra <backend> --inexact` to upgrade, or `just stt-install` for
+  the default venv. See [Upgrading to 0.7.1](docs/migration.md#upgrading-to-071).
+- Refreshed `uv.lock` to mlx-audio 0.6.11.
+
 ## [0.7.0] - 2026-12-14
 
 ### Added
@@ -956,6 +966,7 @@ import name `stt_server`.
 - Wire protocol is unchanged: `PROTOCOL_VERSION == "0.1"`; the `server.hello`
   and `server.status` shapes are stable.
 
+[0.7.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.1
 [0.7.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.0
 [0.6.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.1
 [0.6.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.0

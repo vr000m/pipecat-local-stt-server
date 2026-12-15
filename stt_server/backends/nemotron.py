@@ -74,10 +74,10 @@ STREAMING_FILES = RequiredIfConfig(
 )
 #: The ``config.json`` ``model_type`` values this backend serves -> the
 #: mlx-audio package that implements them (``stt.load`` maps the streaming
-#: format onto ``nemotron_asr``; the extra's floor, 0.5.9, is the first release
-#: that does). Anything else would load another architecture's code under this
-#: backend, which decodes only through ``nemotron_asr``'s ``generate()`` and
-#: one-shot encoder.
+#: format onto ``nemotron_asr``; 0.5.9 is the first release that does,
+#: and the extra's floor is 0.6.11). Anything else would load another
+#: architecture's code under this backend, which decodes only through
+#: ``nemotron_asr``'s ``generate()`` and one-shot encoder.
 NEMOTRON_ARCHITECTURES = {"nemotron_asr": "nemotron_asr", "nemotron_asr_streaming": "nemotron_asr"}
 #: mlx-audio's ``prepare_modelopt_weights`` reads this sidecar when present, and
 #: indexes it (``.get``), so a present one must be a JSON object.

@@ -2222,19 +2222,22 @@ def test_ensure_extra_shared_venv_arms_never_touch_kyutai_venv(tmp_path, backend
     [
         ("0.4.4", False),
         ("0.6.9", False),
-        ("0.6.10.dev1", False),
-        ("0.6.10a1", False),
-        ("0.6.10b2", False),
-        ("0.6.10rc1", False),
-        ("0.6.10", True),
-        ("0.6.10.post1", True),
-        ("0.6.11.dev1", True),
+        ("0.6.10", False),
+        ("0.6.10.post1", False),
+        ("0.6.11.dev1", False),
+        ("0.6.11a1", False),
+        ("0.6.11b2", False),
+        ("0.6.11rc1", False),
         ("0.6.11", True),
+        ("0.6.11.post1", True),
+        ("0.6.12.dev1", True),
+        ("0.6.12", True),
         ("0.7.0", True),
         ("1.0", True),
     ],
 )
-def test_ensure_extra_cohere_probe_enforces_the_backend_floor(tmp_path, version, ready):
+@pytest.mark.parametrize("backend", ["cohere", "nemotron"])
+def test_ensure_extra_probe_enforces_the_mlx_audio_floor(tmp_path, backend, version, ready):
     site = tmp_path / "fakesite"
     (site / "mlx_audio" / "stt").mkdir(parents=True)
     (site / "mlx_audio" / "__init__.py").write_text("")
@@ -2245,7 +2248,7 @@ def test_ensure_extra_cohere_probe_enforces_the_backend_floor(tmp_path, version,
     stub_dir, argv_log = _make_stub_dir(tmp_path)
     home = _home_with_agents(tmp_path, [])
     res = _run_just(
-        ["_ensure-extra", "cohere", sys.executable],
+        ["_ensure-extra", backend, sys.executable],
         home=home,
         stub_dir=stub_dir,
         extra_env={"PIPECAT_STT_SKIP_DEP_SYNC": "", "PYTHONPATH": str(site)},
@@ -2271,17 +2274,20 @@ def _fake_mlx_audio_site(tmp_path: Path, version: str) -> Path:
     return site
 
 
-# The cohere probe loads the floor from stt_server/backends/_mlx_audio.py in the
-# justfile's own checkout. Invariant: when that module cannot be loaded, the
-# recipe says so and stops: it never reports the extra missing, never syncs, and
-# never blames the interpreter. State space: the module {missing, a syntax error,
-# lacking cohere_floor_met} x the probed interpreter {the default venv (which a
-# sync could otherwise "fix"), an override}; the installed mlx-audio meets the floor.
+# The cohere and nemotron probes load the floor from
+# stt_server/backends/_mlx_audio.py in the justfile's own checkout. Invariant:
+# when that module cannot be loaded, the recipe says so and stops: it never
+# reports the extra missing, never syncs, and never blames the interpreter. State
+# space: the module {missing, a syntax error, lacking the backend's floor
+# function} x backend {cohere, nemotron} x the probed interpreter {the default
+# venv (which a sync could otherwise "fix"), an override}; the installed
+# mlx-audio meets the floor.
 @pytest.mark.parametrize("interpreter", ["default venv", "override"])
-@pytest.mark.parametrize(
-    "module", [None, "def cohere_floor_met(:\n", "COHERE_MIN_MLX_AUDIO = (0, 6, 10)\n"]
-)
-def test_ensure_extra_cohere_reports_an_unloadable_floor_module(tmp_path, module, interpreter):
+@pytest.mark.parametrize("module", [None, "def {fn}(:\n", "COHERE_MIN_MLX_AUDIO = (0, 6, 11)\n"])
+@pytest.mark.parametrize("backend", ["cohere", "nemotron"])
+def test_ensure_extra_reports_an_unloadable_floor_module(tmp_path, backend, module, interpreter):
+    if module is not None:
+        module = module.replace("{fn}", f"{backend}_floor_met")
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     shutil.copy(REPO_ROOT / "justfile", checkout / "justfile")
@@ -2301,14 +2307,14 @@ def test_ensure_extra_cohere_reports_an_unloadable_floor_module(tmp_path, module
             str(checkout / "justfile"),
             f"venv={venv}",
             "_ensure-extra",
-            "cohere",
+            backend,
             *python,
         ],
         home=home,
         stub_dir=stub_dir,
         extra_env={
             "PIPECAT_STT_SKIP_DEP_SYNC": "",
-            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.10")),
+            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.11")),
         },
     )
     assert res.returncode != 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
@@ -2347,7 +2353,7 @@ def test_ensure_extra_cohere_probe_reads_the_floor_from_its_own_checkout(tmp_pat
         stub_dir=stub_dir,
         extra_env={
             "PIPECAT_STT_SKIP_DEP_SYNC": "",
-            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.10")),
+            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.11")),
         },
     )
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
@@ -2355,12 +2361,15 @@ def test_ensure_extra_cohere_probe_reads_the_floor_from_its_own_checkout(tmp_pat
 
 
 def test_cohere_probe_and_backend_share_one_floor():
-    """The justfile probe takes the floor from the module `start()` uses, not a copy."""
+    """The justfile probe takes the floor from the module `start()` uses, not a copy,
+    and both extras share one floor (docs/decisions/20261215-extras-share-one-*.md)."""
     from stt_server.backends import _mlx_audio, cohere
 
     text = (REPO_ROOT / "justfile").read_text()
     assert "stt_server/backends/_mlx_audio.py" in text and "cohere_floor_met" in text
+    assert "nemotron_floor_met" in text
     assert cohere.COHERE_MIN_MLX_AUDIO is _mlx_audio.COHERE_MIN_MLX_AUDIO
+    assert _mlx_audio.NEMOTRON_MIN_MLX_AUDIO == _mlx_audio.COHERE_MIN_MLX_AUDIO
     assert not re.search(r"0\.6\.10|\(0, 6, 10\)", text)
 
 

@@ -12,7 +12,7 @@
   * ``transcript_mode`` is forwarded, read from ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE``
     when not passed, and validated;
   * the pinned revision is passed to ``load`` for both live-tested checkpoints;
-  * ``start()`` rejects an mlx-audio older than 0.6.10;
+  * ``start()`` rejects an mlx-audio older than 0.6.11;
   * ``cancel()`` before ``end()`` yields nothing; overlapping decodes serialise.
 
 Audio is synthetic PCM16LE; no binary fixtures are committed.
@@ -102,7 +102,7 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.delitem(sys.modules, "stt_server.backends.cohere", raising=False)
     monkeypatch.delenv("PIPECAT_STT_COHERE_TRANSCRIPT_MODE", raising=False)
     real_version = md.version
-    monkeypatch.setattr(md, "version", lambda n: "0.6.10" if n == "mlx-audio" else real_version(n))
+    monkeypatch.setattr(md, "version", lambda n: "0.6.11" if n == "mlx-audio" else real_version(n))
     return stt
 
 
@@ -442,31 +442,33 @@ def test_registry_entry():
 
 async def test_start_rejects_old_mlx_audio(mod, monkeypatch):
     monkeypatch.setattr(md, "version", lambda n: "0.6.9")
-    with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.10"):
+    with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.11"):
         await mod.CohereBackend(model="fake-cohere").start()
 
 
 # PEP 440 ordering: a pre-release or dev build of the floor sorts below it.
 _FLOOR_CELLS = {
     "0.6.9": False,
-    "0.6.10.dev1": False,
-    "0.6.10a1": False,
-    "0.6.10b2": False,
-    "0.6.10rc1": False,
-    "0.6.10": True,
-    "0.6.10.post1": True,
-    "0.6.10+local.1": True,
-    "0.6.11.dev1": True,
+    "0.6.10": False,
+    "0.6.10.post1": False,
+    "0.6.11.dev1": False,
+    "0.6.11a1": False,
+    "0.6.11b2": False,
+    "0.6.11rc1": False,
     "0.6.11": True,
+    "0.6.11.post1": True,
+    "0.6.11+local.1": True,
+    "0.6.12.dev1": True,
+    "0.6.12": True,
     "0.7.0": True,
     "1.0": True,
     # The epoch is the most significant component; none means 0.
     "1!0.6.9": True,
     "1!0.1": True,
-    "0!0.6.10": True,
-    "0!0.6.9": False,
+    "0!0.6.11": True,
+    "0!0.6.10": False,
     "v1!0.6.9": True,
-    "!0.6.10": False,
+    "!0.6.11": False,
     "1!": False,
     "not-a-version": False,
 }
@@ -479,7 +481,7 @@ async def test_start_enforces_the_floor_under_pep440(mod, monkeypatch, v, ok):
     if ok:
         await backend.start()
     else:
-        with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.10"):
+        with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.11"):
             await backend.start()
 
 

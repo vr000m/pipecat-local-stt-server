@@ -412,19 +412,25 @@ _ensure-extra backend python='' plist='':
     # `desc` names the probe in messages; it defaults to the probe itself.
     desc=""
     facts={{quote(justfile_directory() / "stt_server/backends/_mlx_audio.py")}}
+    floor_fn=""
+    floor_probe=$'import importlib.util, os, sys\npath = os.environ["PIPECAT_STT_MLX_AUDIO_FACTS"]\ntry:\n    spec = importlib.util.spec_from_file_location("_mlx_audio", path)\n    facts = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(facts)\n    floor_met = getattr(facts, os.environ["PIPECAT_STT_MLX_AUDIO_FLOOR"])\nexcept Exception as exc:\n    print(f"cannot load {path}: {exc!r}", file=sys.stderr)\n    raise SystemExit(3)\nfrom mlx_audio.stt import load\nraise SystemExit(not floor_met())'
     case "$backend" in
       whisper)  extra="mlx";      probe="import mlx_whisper" ;;
       parakeet) extra="parakeet"; probe="import parakeet_mlx" ;;
-      nemotron) extra="nemotron"; probe="from mlx_audio.stt import load" ;;
+      # nemotron shares the mlx-audio floor check (see cohere below): an old wheel
+      # imports fine, so a bare import probe would skip the sync that upgrades it.
+      nemotron) extra="nemotron"; floor_fn="nemotron_floor_met"
+                desc="from mlx_audio.stt import load, and mlx-audio at the floor in $facts"
+                probe=$floor_probe ;;
       # cohere also needs mlx-audio at its floor (backend.start() refuses an older
       # wheel: it imports fine but lacks cohere_asr_v2). The floor is read from
       # the one shared module ($facts, anchored to this checkout), loaded by path
       # because the probed interpreter may not be able to import stt_server. Exit
       # 3 means that module could not be loaded: a broken checkout, which no sync
       # can fix, reported apart from a missing extra or an old mlx-audio.
-      cohere)   extra="cohere"
+      cohere)   extra="cohere"; floor_fn="cohere_floor_met"
                 desc="from mlx_audio.stt import load, and mlx-audio at the floor in $facts"
-                probe=$'import importlib.util, os, sys\npath = os.environ["PIPECAT_STT_MLX_AUDIO_FACTS"]\ntry:\n    spec = importlib.util.spec_from_file_location("_mlx_audio", path)\n    facts = importlib.util.module_from_spec(spec)\n    spec.loader.exec_module(facts)\n    floor_met = facts.cohere_floor_met\nexcept Exception as exc:\n    print(f"cannot load {path}: {exc!r}", file=sys.stderr)\n    raise SystemExit(3)\nfrom mlx_audio.stt import load\nraise SystemExit(not floor_met())' ;;
+                probe=$floor_probe ;;
       kyutai)   extra="kyutai";   probe="import moshi_mlx" ;;
       # moonshine also needs the exact pin (backend.start() refuses any other
       # version: an older wheel imports but lacks the API and the model URLs).
@@ -483,11 +489,11 @@ _ensure-extra backend python='' plist='':
         probe_rc=127
         return
       fi
-      probe_err=$(PIPECAT_STT_MLX_AUDIO_FACTS="$facts" "$py" -c "$probe" 2>&1 >/dev/null) || probe_rc=$?
+      probe_err=$(PIPECAT_STT_MLX_AUDIO_FACTS="$facts" PIPECAT_STT_MLX_AUDIO_FLOOR="$floor_fn" "$py" -c "$probe" 2>&1 >/dev/null) || probe_rc=$?
     }
     refuse_broken_checkout() {
-      if [[ "$extra" == "cohere" && "$probe_rc" -eq 3 ]]; then
-        echo "_ensure-extra: the cohere probe could not load its floor check under $py ($probe_err); the checkout is incomplete, not the '$extra' extra" >&2
+      if [[ -n "$floor_fn" && "$probe_rc" -eq 3 ]]; then
+        echo "_ensure-extra: the $extra probe could not load its floor check under $py ($probe_err); the checkout is incomplete, not the '$extra' extra" >&2
         exit 1
       fi
     }

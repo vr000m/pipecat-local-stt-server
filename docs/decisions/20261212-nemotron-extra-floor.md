@@ -1,10 +1,10 @@
 # The Nemotron extra's floor is the oldest mlx-audio that loads every format it serves
 
-**Status**: active
+**Status**: superseded
 **Date**: 2026-12-12
 **Applies to**: pyproject.toml, stt_server/backends/nemotron.py, stt_server/backends/_mlx_audio.py, stt_server/backends/cohere.py
 **Supersedes**: none
-**Superseded by**: none
+**Superseded by**: 20261215-extras-share-one-mlx-audio-floor.md
 **Source plan**: docs/dev_plans/20261212-feature-cohere-backend-snapshot-check.md
 
 ## Decision
