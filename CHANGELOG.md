@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-15
+
+### Changed
+
+- The `nemotron` and `cohere` extras now require mlx-audio 0.6.12 or later.
+  Run `uv sync --extra <backend> --inexact` to upgrade, or `just stt-install`
+  for the default venv. Cohere agents on an older mlx-audio exit at start until
+  upgraded. See [Upgrading to 0.7.2](docs/migration.md#upgrading-to-072).
+- Refreshed `uv.lock`: mlx-audio 0.6.12, huggingface-hub 2.7.0, transformers
+  5.27.1, parakeet-mlx 0.8.2, ruff 0.17.7, and transitive patch releases.
+- Added a Friday Dependabot run that refreshes `uv.lock` for the MLX stack, the
+  Hugging Face stack (`huggingface-hub`, `transformers`, `tokenizers`,
+  `sentencepiece`), `websockets`, `numpy`, and `ruff`, and groups the GitHub
+  Actions into one pull request (`.github/dependabot.yml`).
+- Added a Friday `pinned-deps` workflow that opens an issue when an exact pin
+  (`moshi_mlx`, `moonshine-voice`) is behind PyPI.
+
 ## [0.7.1] - 2026-12-15
 
 ### Changed
@@ -966,6 +983,7 @@ import name `stt_server`.
 - Wire protocol is unchanged: `PROTOCOL_VERSION == "0.1"`; the `server.hello`
   and `server.status` shapes are stable.
 
+[0.7.2]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.2
 [0.7.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.1
 [0.7.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.0
 [0.6.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.6.1

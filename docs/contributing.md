@@ -10,6 +10,7 @@ usage, see the [README](../README.md); for model configuration, see
 - [Find the relevant code](#source-map)
 - [Add a backend](#implementation-checklist)
 - [Update or review docs](#documentation-changes)
+- [Review dependency updates](#dependency-updates)
 - [Check your changes](#verification)
 
 ## Development setup
@@ -210,6 +211,32 @@ the changelog section. `.release-template.json` sets the shape: it adds the
 What's New summary and drops the Internal and Documentation sections. Keep the
 notes direct by keeping the changelog bullets short. Compare the published body
 with the previous release before announcing it.
+
+## Dependency updates
+
+Dependabot (`.github/dependabot.yml`) runs on Friday mornings, so a bump can be
+tried over the weekend. It opens:
+
+- two pull requests that refresh `uv.lock`: the MLX stack (`mlx`, `mlx-audio`,
+  `mlx-whisper`, `parakeet-mlx`) and the Hugging Face stack (`huggingface-hub`,
+  `transformers`, `tokenizers`, `sentencepiece`). `websockets`, `numpy`, and
+  `ruff` arrive on their own. It uses `lockfile-only`, so it stays inside the
+  ranges in `pyproject.toml` and never edits them.
+- one pull request for all outdated GitHub Actions in the workflows.
+
+Dependabot cannot move an exact pin. `.github/workflows/pinned-deps.yml` runs
+`scripts/check_pinned_deps.py` on Friday and keeps one `pinned-deps` issue
+listing the `==` pins that PyPI has moved past: `moshi_mlx==0.3.0` (Kyutai) and
+`moonshine-voice==0.1.6`, whose exact pin is the model pin. It closes the issue
+when they match. Raise those pins by hand.
+
+The `mlx-audio` floor is also by hand, because `stt_server/backends/_mlx_audio.py`
+enforces it at runtime.
+
+Kyutai stays on `mlx` 0.26.5 and `huggingface-hub` 0.28.1 until moshi_mlx
+moves; its lock fork shows no update. Before merging a bump, check that
+`test.yml` is green. It does not decode with a real model, so run the smoke
+tests in [Testing](testing.md) for an MLX stack bump.
 
 ## Verification
 

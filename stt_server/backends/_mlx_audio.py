@@ -30,8 +30,8 @@ ALLOW_PATTERNS = (
 
 # Cohere: 0.6.10 is the first release carrying ``cohere_asr_v2``; the floor is the
 # release the extras share (see docs/decisions/20261215-extras-share-one-mlx-audio-floor.md).
-COHERE_MIN_MLX_AUDIO = (0, 6, 11)
-NEMOTRON_MIN_MLX_AUDIO = (0, 6, 11)
+COHERE_MIN_MLX_AUDIO = (0, 6, 12)
+NEMOTRON_MIN_MLX_AUDIO = (0, 6, 12)
 
 
 # PEP 440 public version (normalised to lower case, optional epoch), plus an

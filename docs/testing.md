@@ -191,6 +191,27 @@ backends) with the generated `say` clip. Every backend passed the same number
 of scenarios as in the 0.7.0 table. Kyutai ran in `.venv-kyutai`, which does
 not use mlx-audio, so that row does not exercise 0.6.11.
 
+### Recorded 0.7.2 smoke run
+
+The same loop ran on 2026-12-15 at commit `4894b2f` with the generated `say`
+clip and cached models, in a scratch environment with the mlx, parakeet,
+nemotron, cohere and moonshine extras: mlx 0.32.5, mlx-audio 0.6.12,
+huggingface-hub 2.7.0, transformers 5.27.1, and parakeet-mlx 0.8.2. Every
+backend passed the same number of scenarios as in the 0.7.0 table, including
+`cohere` with the Nano model. Kyutai was not run: it uses its own environment,
+which this release changes only by transitive patch releases, and CI imports it.
+
+Warm decode times for synthetic clips of 2.2 s, 8.4 s and 36 s on the same
+stack agree with the 0.6.10 figures in [Benchmarks](benchmarks.md#recorded-decode-timings)
+within the noise of a single run, apart from the 2B Cohere 2.2 s clip (0.13 s,
+against 0.07 s recorded; the clip text differs, so the two are not comparable):
+
+| Backend | 2.2 s | 8.4 s | 36 s |
+|---|---|---|---|
+| `cohere` 2B | 0.13 s | 0.13 s | 0.45 s |
+| `cohere` Nano | 0.03 s | 0.06 s | 0.20 s |
+| `nemotron` (one-shot) | 0.07 s | 0.12 s | 0.42 s |
+
 ## References
 
 <a id="timeouts-and-interruption"></a>

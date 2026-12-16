@@ -627,7 +627,7 @@ def test_nemotron_extra_floor_loads_every_served_format():
 
     mlx-audio 0.5.8 has no ``nemotron_asr_streaming`` mapping and 0.5.9 has it, so
     a floor below 0.5.9 would let ``prefetch --check`` accept a snapshot serving
-    cannot load. The floor sits at 0.6.11, the release every extra shares. Nothing
+    cannot load. The floor sits at 0.6.12, the release every extra shares. Nothing
     gates this at run time; the pin is the whole rule.
     """
     import tomllib
@@ -644,7 +644,7 @@ def test_nemotron_extra_floor_loads_every_served_format():
         for r in pyproject["project"]["optional-dependencies"]["nemotron"]
         if r.startswith("mlx-audio")
     ]
-    assert pins == ["mlx-audio>=0.6.11"]
+    assert pins == ["mlx-audio>=0.6.12"]
     from stt_server.backends._mlx_audio import NEMOTRON_MIN_MLX_AUDIO
 
     # The installer probe syncs an older wheel; its floor is the extra's.
