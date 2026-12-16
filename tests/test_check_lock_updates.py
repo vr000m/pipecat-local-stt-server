@@ -55,6 +55,20 @@ def _uv_result(code: int, err: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(["uv"], code, "", err)
 
 
+def test_uv_env_drops_credentials_and_refuses_builds() -> None:
+    env = clu.uv_env(
+        {
+            "PATH": "/bin",
+            "GH_TOKEN": "a",
+            "GITHUB_TOKEN": "b",
+            "ACTIONS_RUNTIME_TOKEN": "c",
+            "My_Secret": "d",
+        }
+    )
+    assert env["PATH"] == "/bin" and env["UV_NO_BUILD"] == "1"
+    assert not {"GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "My_Secret"} & env.keys()
+
+
 def test_normalize_and_locked_versions_keep_every_fork() -> None:
     assert clu.normalize("Mlx_Audio.x") == "mlx-audio-x"
     assert clu.locked_versions(LOCK) == {

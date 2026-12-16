@@ -7,35 +7,42 @@ name: pinned-deps
 #    holds at an older version (mlx, huggingface-hub, sentencepiece, numpy): Dependabot's
 #    one-version update fails on that fork, so they are not on its allow list.
 # It keeps one open issue up to date and closes it when both are clean. Friday morning, like
-# .github/dependabot.yml, so a bump can be tried over the weekend. Reads PyPI and resolves
-# in a scratch copy; it installs nothing and changes no files.
+# .github/dependabot.yml, so a bump can be tried over the weekend.
+#
+# Two jobs, so the code that resolves dependencies never sees a write token: `check` has
+# read-only permissions, checks out without credentials, and runs uv with builds disabled
+# (UV_NO_BUILD) in a scratch copy; `report` has `issues: write`, no checkout, and only reads
+# the two reports `check` produced.
 
 on:
   schedule:
     - cron: "0 6 * * 5" # Friday 06:00 UTC
   workflow_dispatch:
 
-permissions:
-  contents: read
-  issues: write
+permissions: {}
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
-      LABEL: pinned-deps
+    permissions:
+      contents: read
+    outputs:
+      pins: ${{ steps.check.outputs.pins }}
+      drift: ${{ steps.check.outputs.drift }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install uv
         uses: astral-sh/setup-uv@v7
       - name: Compare exact pins with PyPI, and list what the lock could move to
         id: check
         run: |
           set +e
-          python3 scripts/check_pinned_deps.py --report pinned-deps-report.md
+          mkdir reports
+          python3 scripts/check_pinned_deps.py --report reports/pinned-deps-report.md
           pins=$?
-          python3 scripts/check_lock_updates.py drift --report lock-drift-report.md
+          python3 scripts/check_lock_updates.py drift --report reports/lock-drift-report.md
           drift=$?
           echo "pins=${pins}" >> "$GITHUB_OUTPUT"
           echo "drift=${drift}" >> "$GITHUB_OUTPUT"
@@ -43,31 +50,51 @@ jobs:
           for code in "${pins}" "${drift}"; do
             [ "${code}" -eq 0 ] || [ "${code}" -eq 10 ] || exit 1
           done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: reports/
+          if-no-files-found: error
+
+  report:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      LABEL: pinned-deps
+      PINS: ${{ needs.check.outputs.pins }}
+      DRIFT: ${{ needs.check.outputs.drift }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: reports
+          path: reports
       - name: Create, update or close the tracking issue
         run: |
-          pins="${{ steps.check.outputs.pins }}"
-          drift="${{ steps.check.outputs.drift }}"
           gh label create "${LABEL}" --force --color ededed \
             --description "Dependencies Dependabot does not move" >/dev/null
           existing="$(gh issue list --label "${LABEL}" --state open --json number --jq '.[0].number // empty')"
-          if [ "${pins}" = "10" ] || [ "${drift}" = "10" ]; then
+          if [ "${PINS}" = "10" ] || [ "${DRIFT}" = "10" ]; then
             {
               echo "Dependencies that need a manual bump. Try each on a branch (\`uv lock\`, the tests, the smoke runs)."
-              if [ "${pins}" = "10" ]; then
+              if [ "${PINS}" = "10" ]; then
                 echo
                 echo "### Exact pins behind PyPI"
                 echo
                 echo "Dependabot cannot move an exact pin in \`pyproject.toml\`."
                 echo
-                cat pinned-deps-report.md
+                cat reports/pinned-deps-report.md
               fi
-              if [ "${drift}" = "10" ]; then
+              if [ "${DRIFT}" = "10" ]; then
                 echo
                 echo "### Packages \`uv lock --upgrade\` would move"
                 echo
                 echo "Dependabot opens its own pull request for the ones it tracks. The rest, including the ones the kyutai fork holds back, need \`uv lock --upgrade-package NAME\`."
                 echo
-                cat lock-drift-report.md
+                cat reports/lock-drift-report.md
               fi
               echo
               echo "Checked ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"

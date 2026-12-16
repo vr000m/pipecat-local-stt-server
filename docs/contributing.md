@@ -235,7 +235,8 @@ The `pinned-deps` workflow covers both gaps every Friday. It runs
 `moonshine-voice==0.1.6`, whose exact pin is the model pin) and
 `scripts/check_lock_updates.py drift` (every package `uv lock --upgrade` would
 move), and keeps one `pinned-deps` issue listing what is behind. It closes the
-issue when nothing is. Bump those by hand: `uv lock --upgrade-package NAME`
+issue when nothing is. The resolving step runs in a job with no write token, with
+sdist builds disabled (`UV_NO_BUILD`), in a scratch copy of the lock. Bump those by hand: `uv lock --upgrade-package NAME`
 for a locked package, or edit the pin.
 
 The `mlx-audio` floor is also by hand, because `stt_server/backends/_mlx_audio.py`

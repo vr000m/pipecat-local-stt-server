@@ -14,11 +14,16 @@ on:
       - scripts/check_lock_updates.py
       - .github/workflows/dependabot-config.yml
 
+permissions:
+  contents: read
+
 jobs:
   allow-list-resolves:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install uv
         uses: astral-sh/setup-uv@v7
       - name: Every allow-listed package can be updated

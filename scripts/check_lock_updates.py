@@ -59,8 +59,23 @@ def allowed_dependencies(config_text: str) -> list[str]:
     return []
 
 
+def uv_env(environ: dict[str, str]) -> dict[str, str]:
+    """The environment uv runs in: no credentials, and no sdist builds.
+
+    Resolving a new release can otherwise run an sdist's build backend, i.e. code from PyPI,
+    so any token in the environment is dropped and a build is refused (the resolve fails
+    and the check reports it, rather than executing the package).
+    """
+    kept = {
+        k: v
+        for k, v in environ.items()
+        if not re.search(r"TOKEN|SECRET|PASSWORD", k, re.IGNORECASE)
+    }
+    return {**kept, "NO_COLOR": "1", "UV_NO_PROGRESS": "1", "UV_NO_BUILD": "1"}
+
+
 def run_uv(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "NO_COLOR": "1", "UV_NO_PROGRESS": "1"}
+    env = uv_env(dict(os.environ))
     return subprocess.run(
         ["uv", *args], cwd=cwd, env=env, capture_output=True, text=True, check=False
     )
