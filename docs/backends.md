@@ -144,7 +144,7 @@ validated against the keys the active backend declares; see
 
 ### Nemotron
 
-Nemotron requires `mlx-audio>=0.6.11`. When mlx-audio's `generate()` encodes in
+Nemotron requires `mlx-audio>=0.6.12`. When mlx-audio's `generate()` encodes in
 streaming chunks, the backend can decode a 50 ms to 60 s utterance in a single
 encoder pass. A load-time check disables that path for the process if
 `generate()` already decodes in one pass, the attention window would differ,
@@ -170,7 +170,7 @@ directory as a glob, so rename directories whose paths contain `*`, `?`, or
 
 ### Cohere
 
-Cohere Transcribe 2 (Apache-2.0) requires `mlx-audio>=0.6.11`. The backend
+Cohere Transcribe 2 (Apache-2.0) requires `mlx-audio>=0.6.12`. The backend
 decodes once per commit and keeps the utterance in memory throughout: the
 audio is a float32 array and is never written to a temporary file. mlx-audio splits audio longer than 35 s into windows. The server's
 [default uncommitted audio limit](protocol.md#audio-buffer-limit) is 300 s.

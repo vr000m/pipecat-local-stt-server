@@ -9,6 +9,7 @@ reusing their settings.
 - [0.6.0: optional Moonshine backend](#upgrading-to-060)
 - [0.7.0: optional Cohere backend and a Parakeet fix](#upgrading-to-070)
 - [0.7.1: mlx-audio 0.6.11 floor](#upgrading-to-071)
+- [0.7.2: mlx-audio 0.6.12 floor](#upgrading-to-072)
 
 ## Upgrading from 0.1.x to 0.2.0
 
@@ -250,3 +251,18 @@ agent whose interpreter is not the default venv and holds an older mlx-audio.
 Cohere checks at start: an agent that starts on mlx-audio below 0.6.11 exits
 with an error naming the fix, and launchd restarts it every 10 seconds until you
 upgrade.
+
+## Upgrading to 0.7.2
+
+0.7.2 raises the `nemotron` and `cohere` extras to `mlx-audio>=0.6.12`. Nothing
+else changes, and the wire protocol is as before.
+
+Upgrade as for [0.7.1](#upgrading-to-071): `just stt-install nemotron` or
+`just stt-install cohere` syncs the default venv to 0.6.12, and
+`uv sync --extra <backend> --inexact` does the same while keeping the other
+extras. Running agents keep the mlx-audio they loaded until they restart.
+Cohere checks at start: an agent that starts on mlx-audio below 0.6.12 exits
+with an error naming the fix, and launchd restarts it every 10 seconds until you
+upgrade. Nemotron does not check at start, but `just stt-install` and
+`just stt-enable` refuse a Nemotron agent whose interpreter is not the default
+venv and holds an older mlx-audio.
