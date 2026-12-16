@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   5.27.1, parakeet-mlx 0.8.2, ruff 0.17.7, and transitive patch releases.
 - Added a Friday Dependabot run that refreshes `uv.lock` for the MLX stack, the
   Hugging Face stack (`huggingface-hub`, `transformers`, `tokenizers`,
-  `sentencepiece`), `websockets`, `numpy`, and `ruff`, and groups the GitHub
+  `sentencepiece`), `websockets`, and `ruff`, and groups the GitHub
   Actions into one pull request (`.github/dependabot.yml`).
 - Added a Friday `pinned-deps` workflow that opens an issue when an exact pin
   (`moshi_mlx`, `moonshine-voice`) is behind PyPI.
