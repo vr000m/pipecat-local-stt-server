@@ -50,7 +50,7 @@ jobs:
           for code in "${pins}" "${drift}"; do
             [ "${code}" -eq 0 ] || [ "${code}" -eq 10 ] || exit 1
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: reports
           path: reports/
@@ -68,7 +68,7 @@ jobs:
       PINS: ${{ needs.check.outputs.pins }}
       DRIFT: ${{ needs.check.outputs.drift }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: reports
           path: reports
