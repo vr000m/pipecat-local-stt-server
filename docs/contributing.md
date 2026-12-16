@@ -236,11 +236,12 @@ The `pinned-deps` workflow covers both gaps every Friday. It runs
 `scripts/check_lock_updates.py drift` (every package `uv lock --upgrade` would
 move), and keeps one `pinned-deps` issue listing what is behind. It closes the
 issue when nothing is. The resolving step runs in a job with no write token, with
-sdist builds disabled (`UV_NO_BUILD`), in a scratch copy of the lock. Bump those by hand: `uv lock --upgrade-package NAME`
-for a locked package, or edit the pin.
+sdist builds disabled (`UV_NO_BUILD`), in a scratch copy of the lock. Bump those
+by hand: `uv lock --upgrade-package NAME` for a locked package, or edit the pin.
+Run the workflow on demand from the Actions tab (`workflow_dispatch`).
 
-The `mlx-audio` floor is also by hand, because `stt_server/backends/_mlx_audio.py`
-enforces it at runtime.
+The `mlx-audio` floor (0.6.12) is also by hand, because
+`stt_server/backends/_mlx_audio.py` enforces it at runtime.
 
 To test a change to the Dependabot allow list before merging, run
 `python3 scripts/check_lock_updates.py dependabot`. It tries the update each
