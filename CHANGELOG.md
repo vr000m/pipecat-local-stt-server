@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.7.2] - 2026-12-15
 
+### Added
+
+- A Friday Dependabot run (`.github/dependabot.yml`) that refreshes `uv.lock` for
+  the MLX packages and for `transformers` with `tokenizers` (one pull request
+  each), `websockets`, `ruff`, and all GitHub Actions in one pull request.
+  Packages the kyutai lock fork holds back are left to `pinned-deps`.
+- A Friday `pinned-deps` workflow that keeps one issue open while an exact pin
+  (`moshi_mlx`, `moonshine-voice`) is behind PyPI or `uv lock --upgrade` would
+  move a package. Its resolving job is read-only and builds no sdists.
+- `scripts/check_pinned_deps.py`, `scripts/check_lock_updates.py` and a
+  `dependabot-config` pull-request check that fails when an allow-listed package
+  cannot be updated. See [Dependency updates](docs/contributing.md#dependency-updates).
+
 ### Changed
 
 - The `nemotron` and `cohere` extras now require mlx-audio 0.6.12 or later.
@@ -17,12 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upgraded. See [Upgrading to 0.7.2](docs/migration.md#upgrading-to-072).
 - Refreshed `uv.lock`: mlx-audio 0.6.12, huggingface-hub 2.7.0, transformers
   5.27.1, parakeet-mlx 0.8.2, ruff 0.17.7, and transitive patch releases.
-- Added a Friday Dependabot run that refreshes `uv.lock` for the MLX stack, the
-  Hugging Face stack (`huggingface-hub`, `transformers`, `tokenizers`,
-  `sentencepiece`), `websockets`, and `ruff`, and groups the GitHub
-  Actions into one pull request (`.github/dependabot.yml`).
-- Added a Friday `pinned-deps` workflow that opens an issue when an exact pin
-  (`moshi_mlx`, `moonshine-voice`) is behind PyPI.
 
 ## [0.7.1] - 2026-12-15
 
