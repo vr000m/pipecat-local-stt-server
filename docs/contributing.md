@@ -209,8 +209,10 @@ dev plan, and link to them.
 Cut GitHub releases with `/skein:release`, which builds the title and body from
 the changelog section. `.release-template.json` sets the shape: it adds the
 What's New summary and drops the Internal and Documentation sections. Keep the
-notes direct by keeping the changelog bullets short. Compare the published body
-with the previous release before announcing it.
+notes direct by keeping the changelog bullets short. `CHANGELOG.md` is wrapped
+at about 80 columns, but GitHub shows each line break in release notes, so join
+every wrapped bullet onto one line in the release body. Compare the published
+body with the previous release before announcing it.
 
 ## Dependency updates
 
