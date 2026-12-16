@@ -32,6 +32,8 @@ updates:
       - dependency-name: parakeet-mlx
       - dependency-name: huggingface-hub
       - dependency-name: transformers
+      - dependency-name: tokenizers
+      - dependency-name: sentencepiece
       - dependency-name: websockets
       - dependency-name: numpy
       - dependency-name: ruff
@@ -39,6 +41,9 @@ updates:
       # One PR for the MLX stack: they share mlx and are tested together.
       mlx-stack:
         patterns: [mlx, mlx-audio, mlx-whisper, parakeet-mlx]
+      # The Hugging Face download and tokenizer stack the backends load models through.
+      hf-stack:
+        patterns: [huggingface-hub, transformers, tokenizers, sentencepiece]
 
   - package-ecosystem: github-actions
     directory: /
@@ -50,3 +55,7 @@ updates:
     labels: [dependencies]
     commit-message:
       prefix: "ci(deps)"
+    groups:
+      # Every Action in one PR.
+      actions:
+        patterns: ["*"]

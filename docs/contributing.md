@@ -217,12 +217,12 @@ with the previous release before announcing it.
 Dependabot (`.github/dependabot.yml`) runs on Friday mornings, so a bump can be
 tried over the weekend. It opens:
 
-- one pull request that refreshes `uv.lock` for `mlx`, `mlx-audio`,
-  `mlx-whisper`, `parakeet-mlx`, `huggingface-hub`, `transformers`,
-  `websockets`, `numpy`, and `ruff`. The four MLX packages arrive together. It
-  uses `lockfile-only`, so it stays inside the ranges in `pyproject.toml` and
-  never edits them.
-- a pull request per outdated GitHub Action in the workflows.
+- two pull requests that refresh `uv.lock`: the MLX stack (`mlx`, `mlx-audio`,
+  `mlx-whisper`, `parakeet-mlx`) and the Hugging Face stack (`huggingface-hub`,
+  `transformers`, `tokenizers`, `sentencepiece`). `websockets`, `numpy`, and
+  `ruff` arrive on their own. It uses `lockfile-only`, so it stays inside the
+  ranges in `pyproject.toml` and never edits them.
+- one pull request for all outdated GitHub Actions in the workflows.
 
 Dependabot cannot move an exact pin. `.github/workflows/pinned-deps.yml` runs
 `scripts/check_pinned_deps.py` on Friday and keeps one `pinned-deps` issue

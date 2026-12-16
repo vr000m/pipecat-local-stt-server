@@ -10,9 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Refreshed `uv.lock` to mlx-audio 0.6.12.
-- Added a Friday Dependabot run that refreshes `uv.lock` for the MLX stack,
-  `huggingface-hub`, `transformers`, `websockets`, `numpy`, and `ruff`, and the
-  GitHub Actions (`.github/dependabot.yml`).
+- Added a Friday Dependabot run that refreshes `uv.lock` for the MLX stack, the
+  Hugging Face stack (`huggingface-hub`, `transformers`, `tokenizers`,
+  `sentencepiece`), `websockets`, `numpy`, and `ruff`, and groups the GitHub
+  Actions into one pull request (`.github/dependabot.yml`).
 - Added a Friday `pinned-deps` workflow that opens an issue when an exact pin
   (`moshi_mlx`, `moonshine-voice`) is behind PyPI.
 
