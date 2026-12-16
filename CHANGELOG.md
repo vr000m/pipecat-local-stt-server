@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The Friday `pinned-deps` issue now also lists every package `uv lock --upgrade`
+  would move, including `mlx`, `huggingface-hub`, `sentencepiece` and `numpy`,
+  which the kyutai lock fork holds back and Dependabot cannot update. Dependabot
+  no longer lists those four, since its update fails on the fork.
+
+### Added
+
+- `scripts/check_lock_updates.py` and a `dependabot-config` pull-request check
+  that fails when an allow-listed package cannot be updated.
+
 ## [0.7.2] - 2026-12-15
 
 ### Changed

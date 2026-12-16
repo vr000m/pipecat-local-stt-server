@@ -217,28 +217,39 @@ with the previous release before announcing it.
 Dependabot (`.github/dependabot.yml`) runs on Friday mornings, so a bump can be
 tried over the weekend. It opens:
 
-- two pull requests that refresh `uv.lock`: the MLX stack (`mlx`, `mlx-audio`,
-  `mlx-whisper`, `parakeet-mlx`) and the Hugging Face stack (`huggingface-hub`,
-  `transformers`, `tokenizers`, `sentencepiece`). `websockets` and `ruff`
-  arrive on their own. It uses `lockfile-only`, so it stays inside the
-  ranges in `pyproject.toml` and never edits them.
+- one pull request refreshing `uv.lock` for the MLX packages (`mlx-audio`,
+  `mlx-whisper`, `parakeet-mlx`) and one for the Hugging Face tokenizer stack
+  (`transformers`, `tokenizers`). `websockets` and `ruff` arrive on their own.
+  It uses `lockfile-only`, so it stays inside the ranges in `pyproject.toml`
+  and never edits them.
 - one pull request for all outdated GitHub Actions in the workflows.
 
-Dependabot cannot move an exact pin. `.github/workflows/pinned-deps.yml` runs
-`scripts/check_pinned_deps.py` on Friday and keeps one `pinned-deps` issue
-listing the `==` pins that PyPI has moved past: `moshi_mlx==0.3.0` (Kyutai) and
-`moonshine-voice==0.1.6`, whose exact pin is the model pin. It closes the issue
-when they match. Raise those pins by hand.
+`uv.lock` has two forks, because the kyutai extra conflicts with the others.
+Kyutai holds `mlx` at 0.26.5, `huggingface-hub` at 0.28.1, `sentencepiece` at
+0.2.0, and `numpy` below 2.3 until moshi_mlx moves. Dependabot's one-version
+update fails on a package locked at two versions (`dependency_file_not_resolvable`),
+so those four are not on its list. Dependabot also cannot move an exact pin.
+
+The `pinned-deps` workflow covers both gaps every Friday. It runs
+`scripts/check_pinned_deps.py` (the `==` pins `moshi_mlx==0.3.0` and
+`moonshine-voice==0.1.6`, whose exact pin is the model pin) and
+`scripts/check_lock_updates.py drift` (every package `uv lock --upgrade` would
+move), and keeps one `pinned-deps` issue listing what is behind. It closes the
+issue when nothing is. Bump those by hand: `uv lock --upgrade-package NAME`
+for a locked package, or edit the pin.
 
 The `mlx-audio` floor is also by hand, because `stt_server/backends/_mlx_audio.py`
 enforces it at runtime.
 
-Kyutai stays on `mlx` 0.26.5 and `huggingface-hub` 0.28.1 until moshi_mlx
-moves; its lock fork shows no update. `numpy` is not on the list: the kyutai
-fork holds it below 2.3, and Dependabot's single-version update fails on that
-fork. Bump it with `uv lock --upgrade-package numpy`. Before merging a bump, check that
-`test.yml` is green. It does not decode with a real model, so run the smoke
-tests in [Testing](testing.md) for an MLX stack bump.
+To test a change to the Dependabot allow list before merging, run
+`python3 scripts/check_lock_updates.py dependabot`. It tries the update each
+allow-listed package would get in a scratch copy of the lock, and the
+`dependabot-config` check runs it on pull requests that touch the config, the
+lock or `pyproject.toml`. Dependabot only reads its config from `main`, so
+nothing else exercises it.
+
+Before merging a bump, check that `test.yml` is green. It does not decode with a
+real model, so run the smoke tests in [Testing](testing.md) for an MLX bump.
 
 ## Verification
 

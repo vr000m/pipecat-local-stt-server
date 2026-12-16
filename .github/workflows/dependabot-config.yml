@@ -1,0 +1,25 @@
+name: dependabot-config
+
+# Dependabot reads its config only from the default branch, and nothing else exercises it, so a
+# bad `allow` entry shows up as a failed Dependabot run after merge. This runs the update each
+# allow-listed package would get, in a scratch copy of the lock, and fails the pull request if
+# one cannot resolve (see scripts/check_lock_updates.py). Reads PyPI; installs nothing.
+
+on:
+  pull_request:
+    paths:
+      - .github/dependabot.yml
+      - pyproject.toml
+      - uv.lock
+      - scripts/check_lock_updates.py
+      - .github/workflows/dependabot-config.yml
+
+jobs:
+  allow-list-resolves:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Every allow-listed package can be updated
+        run: python3 scripts/check_lock_updates.py dependabot

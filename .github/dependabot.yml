@@ -25,27 +25,26 @@ updates:
     labels: [dependencies]
     commit-message:
       prefix: "chore(deps)"
-    # numpy is not listed: the kyutai fork holds it at <2.3 (moshi_mlx), the rest of the
-    # lock is on 2.5, and Dependabot's single-version update fails on the kyutai fork
-    # (dependency_file_not_resolvable). Bump it with `uv lock --upgrade-package numpy`.
+    # mlx, huggingface-hub, sentencepiece and numpy are not listed: the kyutai fork holds
+    # each at an older version (moshi_mlx), and Dependabot's one-version update fails on that
+    # fork (dependency_file_not_resolvable). The Friday pinned-deps report lists their drift;
+    # bump them with `uv lock --upgrade-package NAME`. scripts/check_lock_updates.py
+    # dependabot checks this list, and a PR check runs it.
     allow:
-      - dependency-name: mlx
       - dependency-name: mlx-audio
       - dependency-name: mlx-whisper
       - dependency-name: parakeet-mlx
-      - dependency-name: huggingface-hub
       - dependency-name: transformers
       - dependency-name: tokenizers
-      - dependency-name: sentencepiece
       - dependency-name: websockets
       - dependency-name: ruff
     groups:
-      # One PR for the MLX stack: they share mlx and are tested together.
+      # One PR for the MLX packages: they share mlx and are tested together.
       mlx-stack:
-        patterns: [mlx, mlx-audio, mlx-whisper, parakeet-mlx]
-      # The Hugging Face download and tokenizer stack the backends load models through.
+        patterns: [mlx-audio, mlx-whisper, parakeet-mlx]
+      # The Hugging Face tokenizer stack the backends load models through.
       hf-stack:
-        patterns: [huggingface-hub, transformers, tokenizers, sentencepiece]
+        patterns: [transformers, tokenizers]
 
   - package-ecosystem: github-actions
     directory: /

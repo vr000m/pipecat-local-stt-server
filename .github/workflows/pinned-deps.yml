@@ -1,10 +1,14 @@
 name: pinned-deps
 
-# Dependabot's `lockfile-only` strategy cannot move an exact pin, so this job
-# reports the `==` pins in pyproject.toml (moshi_mlx, moonshine-voice) that PyPI
-# has moved past. It keeps one open issue up to date and closes it when the pins
-# are current. Friday morning, like .github/dependabot.yml, so a bump can be
-# tried over the weekend. Reads PyPI only; it installs nothing.
+# What Dependabot cannot do for this repo, reported weekly in one issue:
+#  - exact `==` pins in pyproject.toml (moshi_mlx, moonshine-voice) that PyPI has moved past
+#    (`lockfile-only` cannot move an exact pin), and
+#  - packages that `uv lock --upgrade` would move, which includes the ones the kyutai lock fork
+#    holds at an older version (mlx, huggingface-hub, sentencepiece, numpy): Dependabot's
+#    one-version update fails on that fork, so they are not on its allow list.
+# It keeps one open issue up to date and closes it when both are clean. Friday morning, like
+# .github/dependabot.yml, so a bump can be tried over the weekend. Reads PyPI and resolves
+# in a scratch copy; it installs nothing and changes no files.
 
 on:
   schedule:
@@ -23,35 +27,57 @@ jobs:
       LABEL: pinned-deps
     steps:
       - uses: actions/checkout@v7
-      - name: Compare exact pins with PyPI
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+      - name: Compare exact pins with PyPI, and list what the lock could move to
         id: check
         run: |
           set +e
           python3 scripts/check_pinned_deps.py --report pinned-deps-report.md
-          code=$?
-          echo "code=${code}" >> "$GITHUB_OUTPUT"
-          # 0 = current, 10 = behind; anything else means PyPI could not be read.
-          [ "${code}" -eq 0 ] || [ "${code}" -eq 10 ]
+          pins=$?
+          python3 scripts/check_lock_updates.py drift --report lock-drift-report.md
+          drift=$?
+          echo "pins=${pins}" >> "$GITHUB_OUTPUT"
+          echo "drift=${drift}" >> "$GITHUB_OUTPUT"
+          # 0 = current, 10 = behind; anything else means PyPI or uv failed.
+          for code in "${pins}" "${drift}"; do
+            [ "${code}" -eq 0 ] || [ "${code}" -eq 10 ] || exit 1
+          done
       - name: Create, update or close the tracking issue
         run: |
+          pins="${{ steps.check.outputs.pins }}"
+          drift="${{ steps.check.outputs.drift }}"
           gh label create "${LABEL}" --force --color ededed \
-            --description "Exact dependency pins behind PyPI" >/dev/null
+            --description "Dependencies Dependabot does not move" >/dev/null
           existing="$(gh issue list --label "${LABEL}" --state open --json number --jq '.[0].number // empty')"
-          if [ "${{ steps.check.outputs.code }}" = "10" ]; then
+          if [ "${pins}" = "10" ] || [ "${drift}" = "10" ]; then
             {
-              echo "These exact pins in \`pyproject.toml\` are behind PyPI. Dependabot cannot move them."
-              echo "Try each bump on a branch (\`uv lock\`, then the tests and smoke runs) and raise the pin by hand."
-              echo
-              cat pinned-deps-report.md
+              echo "Dependencies that need a manual bump. Try each on a branch (\`uv lock\`, the tests, the smoke runs)."
+              if [ "${pins}" = "10" ]; then
+                echo
+                echo "### Exact pins behind PyPI"
+                echo
+                echo "Dependabot cannot move an exact pin in \`pyproject.toml\`."
+                echo
+                cat pinned-deps-report.md
+              fi
+              if [ "${drift}" = "10" ]; then
+                echo
+                echo "### Packages \`uv lock --upgrade\` would move"
+                echo
+                echo "Dependabot opens its own pull request for the ones it tracks. The rest, including the ones the kyutai fork holds back, need \`uv lock --upgrade-package NAME\`."
+                echo
+                cat lock-drift-report.md
+              fi
               echo
               echo "Checked ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             } > issue-body.md
             if [ -n "${existing}" ]; then
               gh issue edit "${existing}" --body-file issue-body.md
             else
-              gh issue create --title "Pinned dependencies behind PyPI" \
+              gh issue create --title "Dependencies waiting for a manual bump" \
                 --label "${LABEL}" --body-file issue-body.md
             fi
           elif [ -n "${existing}" ]; then
-            gh issue close "${existing}" --comment "All exact pins match the latest PyPI release."
+            gh issue close "${existing}" --comment "Exact pins match PyPI and the lock has nothing to upgrade."
           fi
