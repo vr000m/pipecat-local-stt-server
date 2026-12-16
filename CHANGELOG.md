@@ -12,16 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A Friday Dependabot run (`.github/dependabot.yml`) that refreshes `uv.lock` for
-  `mlx-audio`, `mlx-whisper` and `parakeet-mlx` in one pull request, `transformers`
-  and `tokenizers` in another, and `websockets` and `ruff` on their own, and puts
-  all GitHub Actions in one pull request. It does not list `mlx`, `huggingface-hub`,
-  `sentencepiece` or `numpy`: the kyutai lock fork holds each at an older version,
-  and Dependabot's update fails on that fork.
+  the MLX packages and for `transformers` with `tokenizers` (one pull request
+  each), `websockets`, `ruff`, and all GitHub Actions in one pull request.
+  Packages the kyutai lock fork holds back are left to `pinned-deps`.
 - A Friday `pinned-deps` workflow that keeps one issue open while an exact pin
-  (`moshi_mlx`, `moonshine-voice`) is behind PyPI or `uv lock --upgrade` would move
-  a package, including the four Dependabot cannot update. It closes the issue
-  when both are clean. The job that resolves dependencies has read-only
-  permissions and runs uv with sdist builds disabled.
+  (`moshi_mlx`, `moonshine-voice`) is behind PyPI or `uv lock --upgrade` would
+  move a package. Its resolving job is read-only and builds no sdists.
 - `scripts/check_pinned_deps.py`, `scripts/check_lock_updates.py` and a
   `dependabot-config` pull-request check that fails when an allow-listed package
   cannot be updated. See [Dependency updates](docs/contributing.md#dependency-updates).
