@@ -219,8 +219,8 @@ tried over the weekend. It opens:
 
 - two pull requests that refresh `uv.lock`: the MLX stack (`mlx`, `mlx-audio`,
   `mlx-whisper`, `parakeet-mlx`) and the Hugging Face stack (`huggingface-hub`,
-  `transformers`, `tokenizers`, `sentencepiece`). `websockets`, `numpy`, and
-  `ruff` arrive on their own. It uses `lockfile-only`, so it stays inside the
+  `transformers`, `tokenizers`, `sentencepiece`). `websockets` and `ruff`
+  arrive on their own. It uses `lockfile-only`, so it stays inside the
   ranges in `pyproject.toml` and never edits them.
 - one pull request for all outdated GitHub Actions in the workflows.
 
@@ -234,7 +234,9 @@ The `mlx-audio` floor is also by hand, because `stt_server/backends/_mlx_audio.p
 enforces it at runtime.
 
 Kyutai stays on `mlx` 0.26.5 and `huggingface-hub` 0.28.1 until moshi_mlx
-moves; its lock fork shows no update. Before merging a bump, check that
+moves; its lock fork shows no update. `numpy` is not on the list: the kyutai
+fork holds it below 2.3, and Dependabot's single-version update fails on that
+fork. Bump it with `uv lock --upgrade-package numpy`. Before merging a bump, check that
 `test.yml` is green. It does not decode with a real model, so run the smoke
 tests in [Testing](testing.md) for an MLX stack bump.
 

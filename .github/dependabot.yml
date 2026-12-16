@@ -25,6 +25,9 @@ updates:
     labels: [dependencies]
     commit-message:
       prefix: "chore(deps)"
+    # numpy is not listed: the kyutai fork holds it at <2.3 (moshi_mlx), the rest of the
+    # lock is on 2.5, and Dependabot's single-version update fails on the kyutai fork
+    # (dependency_file_not_resolvable). Bump it with `uv lock --upgrade-package numpy`.
     allow:
       - dependency-name: mlx
       - dependency-name: mlx-audio
@@ -35,7 +38,6 @@ updates:
       - dependency-name: tokenizers
       - dependency-name: sentencepiece
       - dependency-name: websockets
-      - dependency-name: numpy
       - dependency-name: ruff
     groups:
       # One PR for the MLX stack: they share mlx and are tested together.
