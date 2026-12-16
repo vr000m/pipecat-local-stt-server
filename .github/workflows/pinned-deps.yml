@@ -22,7 +22,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       LABEL: pinned-deps
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Compare exact pins with PyPI
         id: check
         run: |
