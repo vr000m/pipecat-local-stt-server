@@ -10,6 +10,7 @@ reusing their settings.
 - [0.7.0: optional Cohere backend and a Parakeet fix](#upgrading-to-070)
 - [0.7.1: mlx-audio 0.6.11 floor](#upgrading-to-071)
 - [0.7.2: mlx-audio 0.6.12 floor](#upgrading-to-072)
+- [Unreleased: mlx-audio 0.6.13 floor](#upgrading-to-the-mlx-audio-0613-floor)
 
 ## Upgrading from 0.1.x to 0.2.0
 
@@ -266,3 +267,12 @@ with an error naming the fix, and launchd restarts it every 10 seconds until you
 upgrade. Nemotron does not check at start, but `just stt-install` and
 `just stt-enable` refuse a Nemotron agent whose interpreter is not the default
 venv and holds an older mlx-audio.
+
+## Upgrading to the mlx-audio 0.6.13 floor
+
+The `nemotron` and `cohere` extras now require `mlx-audio>=0.6.13`. Run
+`just stt-install nemotron` or `just stt-install cohere` for the default
+environment, or run `uv sync --extra <backend> --inexact` in your checkout.
+Restart running agents so they load the updated dependency. If you use a
+custom interpreter, upgrade mlx-audio in that interpreter before enabling
+the agent. Cohere checks the minimum version at startup.

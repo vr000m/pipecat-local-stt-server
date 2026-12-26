@@ -9,7 +9,7 @@
 # `lockfile-only` rewrites uv.lock inside the ranges pyproject.toml already
 # declares. It never edits pyproject.toml, so the deliberate pins stay put:
 # moshi_mlx==0.3.0 (kyutai) and moonshine-voice==0.1.6 (the model pin), and the
-# mlx-audio floor (0.6.12, enforced at runtime by stt_server/backends/_mlx_audio.py).
+# mlx-audio floor (0.6.13, enforced at runtime by stt_server/backends/_mlx_audio.py).
 # Raise those by hand. See docs/contributing.md#dependency-updates.
 version: 2
 updates:

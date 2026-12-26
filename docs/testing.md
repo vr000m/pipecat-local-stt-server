@@ -35,14 +35,15 @@ resolver skips when mlx-audio is missing or older than 0.6.10. The macOS CI job
 installs the `nemotron` extra and sets `REQUIRE_MLX_AUDIO=1`, which turns that
 skip into a failure. Set the same variable locally to check that the test runs.
 
-The [live Nemotron test](../tests/test_nemotron_oneshot.py) compares one-shot and
-`generate()` text and decode time on one clip. CI skips it. After an mlx-audio
+The [live Nemotron test](../tests/test_nemotron_backend.py) checks for known
+words in a short clip and a 61 s clip on the default model. After an mlx-audio
 lockfile bump, run it on macOS with the Nemotron extra, `say` and `afconvert`,
-and the pinned weights already cached:
+and the pinned weights already cached. Check for one pass. Missing weights
+cause a skip, as on CI.
 
 ```bash
-uv run --no-sync python -m pytest -q -rs \
-    tests/test_nemotron_oneshot.py::test_live_one_shot_matches_generate_and_is_not_slower
+uv run --no-sync python3 -m pytest -q -rs \
+    tests/test_nemotron_backend.py::test_live_nemotron_generate_transcribes_short_and_long_audio
 ```
 
 ## Smoke tests (`just smoke`)
