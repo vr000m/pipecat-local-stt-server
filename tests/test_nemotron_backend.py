@@ -32,8 +32,12 @@ committed (PII / repo-bloat policy).
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import logging
 import os
+import re
 import stat
+import subprocess
 import sys
 import types
 import wave
@@ -85,11 +89,8 @@ class _FakeNemotronModel:
     def generate(
         self, path: Any, *args: Any, language: Any = None, **kwargs: Any
     ) -> _FakeAlignedResult:
-        # The real ``mlx_audio`` ``generate()`` takes a file *path*. The backend
-        # writes the buffered PCM to a temp WAV and passes the path; capture the
-        # decoded frame count by reading that WAV so tests can assert no silent
-        # truncation. Read before the gate — the backend unlinks the temp file
-        # only after ``generate()`` returns.
+        # This fake has no sample-rate metadata, so the backend supplies a WAV.
+        # Read it before the gate, while the file is still available.
         self.generate_calls += 1
         self.last_path = path
         self.last_language = language
@@ -627,7 +628,7 @@ def test_nemotron_extra_floor_loads_every_served_format():
 
     mlx-audio 0.5.8 has no ``nemotron_asr_streaming`` mapping and 0.5.9 has it, so
     a floor below 0.5.9 would let ``prefetch --check`` accept a snapshot serving
-    cannot load. The floor sits at 0.6.12, the release every extra shares. Nothing
+    cannot load. The floor sits at 0.6.13, the release every extra shares. Nothing
     gates this at run time; the pin is the whole rule.
     """
     import tomllib
@@ -644,8 +645,106 @@ def test_nemotron_extra_floor_loads_every_served_format():
         for r in pyproject["project"]["optional-dependencies"]["nemotron"]
         if r.startswith("mlx-audio")
     ]
-    assert pins == ["mlx-audio>=0.6.12"]
+    assert pins == ["mlx-audio>=0.6.13"]
     from stt_server.backends._mlx_audio import NEMOTRON_MIN_MLX_AUDIO
 
     # The installer probe syncs an older wheel; its floor is the extra's.
     assert pins == ["mlx-audio>=" + ".".join(map(str, NEMOTRON_MIN_MLX_AUDIO))]
+
+
+@pytest.mark.parametrize("seconds", [1, 60, 61])
+async def test_generate_receives_the_full_waveform_in_memory(
+    nemotron_mod, fake_nemotron, monkeypatch, caplog, seconds
+):
+    model = fake_nemotron.model
+    model.preprocessor_config = types.SimpleNamespace(sample_rate=_SAMPLE_RATE_HZ)
+    monkeypatch.setattr(sys.modules["mlx.core"], "array", np.asarray, raising=False)
+    calls = []
+
+    def generate(samples, *, language):
+        calls.append((samples.shape, samples.dtype, samples[:4].tolist(), language))
+        return _FakeAlignedResult("private transcript")
+
+    def unexpected_wav(*args, **kwargs):
+        pytest.fail("wire-rate Nemotron audio must stay in memory")
+
+    monkeypatch.setattr(model, "generate", generate)
+    monkeypatch.setattr(nemotron_mod.tempfile, "mkstemp", unexpected_wav)
+    frame = np.array([-32768, -1, 0, 32767], dtype="<i2").tobytes()
+    audio = frame * (seconds * _SAMPLE_RATE_HZ // 4) + b"\x01"
+    backend = nemotron_mod.NemotronBackend(model="fake-nemotron")
+    try:
+        await backend.start()
+        with caplog.at_level(logging.DEBUG, logger=nemotron_mod.logger.name):
+            _, events = await _drive(backend, audio=audio, language="xx-private")
+    finally:
+        await backend.close()
+
+    assert events[-1].text == "private transcript"
+    assert calls == [
+        (
+            (seconds * _SAMPLE_RATE_HZ,),
+            np.float32,
+            [-1.0, -1 / 32768, 0, 32767 / 32768],
+            "xx-private",
+        )
+    ]
+    (line,) = [r.getMessage() for r in caplog.records if r.name == nemotron_mod.logger.name]
+    assert re.fullmatch(
+        rf"nemotron decode: audio_s={seconds}\.00 decode_s=\d+\.\d{{3}} path=generate", line
+    )
+
+
+def _live_nemotron_available():
+    if sys.platform != "darwin" or importlib.util.find_spec("mlx_audio") is None:
+        return False
+    from huggingface_hub import snapshot_download
+
+    from stt_server.backends import DEFAULT_NEMOTRON_MODEL, pinned_revision
+    from stt_server.backends.nemotron import _MLX_AUDIO_ALLOW_PATTERNS
+
+    try:
+        snapshot_download(
+            DEFAULT_NEMOTRON_MODEL,
+            revision=pinned_revision(DEFAULT_NEMOTRON_MODEL),
+            allow_patterns=_MLX_AUDIO_ALLOW_PATTERNS,
+            local_files_only=True,
+        )
+        return True
+    except OSError:
+        return False
+
+
+@pytest.fixture
+def nemotron_speech_pcm(tmp_path):
+    aiff, wav_path = tmp_path / "clip.aiff", tmp_path / "clip.wav"
+    subprocess.run(
+        ["say", "-o", str(aiff), "The quarterly report shows that revenue rose by twelve percent."],
+        check=True,
+    )
+    subprocess.run(
+        ["afconvert", "-f", "WAVE", "-d", "LEI16@16000", "-c", "1", str(aiff), str(wav_path)],
+        check=True,
+    )
+    with wave.open(str(wav_path)) as wav:
+        return wav.readframes(wav.getnframes())
+
+
+@pytest.mark.skipif(
+    not _live_nemotron_available(), reason="needs the Nemotron extra, macOS and cached weights"
+)
+async def test_live_nemotron_generate_transcribes_short_and_long_audio(nemotron_speech_pcm):
+    from stt_server.backends.nemotron import NemotronBackend
+
+    pcm = nemotron_speech_pcm
+    long_bytes = 61 * _SAMPLE_RATE_HZ * 2
+    long_pcm = (pcm * (long_bytes // len(pcm) + 1))[:long_bytes]
+
+    backend = NemotronBackend()
+    try:
+        await backend.start()
+        for audio, count in ((pcm, 1), (long_pcm, 2)):
+            _, events = await _drive(backend, audio=audio, language="auto")
+            assert events[-1].text.casefold().count("quarterly report") >= count
+    finally:
+        await backend.close()

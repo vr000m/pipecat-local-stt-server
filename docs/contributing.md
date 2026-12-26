@@ -242,7 +242,7 @@ sdist builds disabled (`UV_NO_BUILD`), in a scratch copy of the lock. Bump those
 by hand: `uv lock --upgrade-package NAME` for a locked package, or edit the pin.
 Run the workflow on demand from the Actions tab (`workflow_dispatch`).
 
-The `mlx-audio` floor (0.6.12) is also by hand, because
+The `mlx-audio` floor (0.6.13) is also by hand, because
 `stt_server/backends/_mlx_audio.py` enforces it at runtime.
 
 To test a change to the Dependabot allow list before merging, run

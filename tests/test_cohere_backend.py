@@ -12,7 +12,7 @@
   * ``transcript_mode`` is forwarded, read from ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE``
     when not passed, and validated;
   * the pinned revision is passed to ``load`` for both live-tested checkpoints;
-  * ``start()`` rejects an mlx-audio older than 0.6.12;
+  * ``start()`` rejects an mlx-audio older than 0.6.13;
   * ``cancel()`` before ``end()`` yields nothing; overlapping decodes serialise.
 
 Audio is synthetic PCM16LE; no binary fixtures are committed.
@@ -102,7 +102,7 @@ def fake(monkeypatch, tmp_path):
     monkeypatch.delitem(sys.modules, "stt_server.backends.cohere", raising=False)
     monkeypatch.delenv("PIPECAT_STT_COHERE_TRANSCRIPT_MODE", raising=False)
     real_version = md.version
-    monkeypatch.setattr(md, "version", lambda n: "0.6.12" if n == "mlx-audio" else real_version(n))
+    monkeypatch.setattr(md, "version", lambda n: "0.6.13" if n == "mlx-audio" else real_version(n))
     return stt
 
 
@@ -441,8 +441,8 @@ def test_registry_entry():
 
 
 async def test_start_rejects_old_mlx_audio(mod, monkeypatch):
-    monkeypatch.setattr(md, "version", lambda n: "0.6.9")
-    with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.12"):
+    monkeypatch.setattr(md, "version", lambda n: "0.6.12")
+    with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.13"):
         await mod.CohereBackend(model="fake-cohere").start()
 
 
@@ -456,18 +456,22 @@ _FLOOR_CELLS = {
     "0.6.12a1": False,
     "0.6.12b2": False,
     "0.6.12rc1": False,
-    "0.6.12": True,
-    "0.6.12.post1": True,
-    "0.6.12+local.1": True,
-    "0.6.13.dev1": True,
+    "0.6.12": False,
+    "0.6.12.post1": False,
+    "0.6.13.dev1": False,
+    "0.6.13a1": False,
+    "0.6.13b2": False,
+    "0.6.13rc1": False,
     "0.6.13": True,
+    "0.6.13.post1": True,
+    "0.6.13+local.1": True,
     "0.7.0": True,
     "1.0": True,
     # The epoch is the most significant component; none means 0.
     "1!0.6.9": True,
     "1!0.1": True,
-    "0!0.6.12": True,
-    "0!0.6.11": False,
+    "0!0.6.13": True,
+    "0!0.6.12": False,
     "v1!0.6.9": True,
     "!0.6.12": False,
     "1!": False,
@@ -482,7 +486,7 @@ async def test_start_enforces_the_floor_under_pep440(mod, monkeypatch, v, ok):
     if ok:
         await backend.start()
     else:
-        with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.12"):
+        with pytest.raises(ModuleNotFoundError, match=r"mlx-audio>=0\.6\.13"):
             await backend.start()
 
 
@@ -572,7 +576,7 @@ def test_nemotron_extra_does_not_contradict_the_cohere_floor():
 
     from stt_server.backends._mlx_audio import COHERE_MIN_MLX_AUDIO, meets_floor
 
-    assert _mlx_audio_floor("nemotron") <= COHERE_MIN_MLX_AUDIO
+    assert _mlx_audio_floor("nemotron") == COHERE_MIN_MLX_AUDIO
     root = Path(__file__).resolve().parent.parent
     conflicts = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["uv"]["conflicts"]
     assert not any({"cohere", "nemotron"} <= {c.get("extra") for c in group} for group in conflicts)

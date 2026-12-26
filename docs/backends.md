@@ -144,18 +144,15 @@ validated against the keys the active backend declares; see
 
 ### Nemotron
 
-Nemotron requires `mlx-audio>=0.6.12`. When mlx-audio's `generate()` encodes in
-streaming chunks, the backend can decode a 50 ms to 60 s utterance in a single
-encoder pass. A load-time check disables that path for the process if
-`generate()` already decodes in one pass, the attention window would differ,
-the audio front end uses a sample rate other than 16 kHz, or the installed
-mlx-audio is incompatible. Utterances outside that duration range and failed
-one-shot decodes fall back to `generate()`.
+Nemotron requires `mlx-audio>=0.6.13` and delegates each utterance to
+`generate()`. For the default Nemotron 3.5 checkpoint, mlx-audio uses a single
+encoder pass through 60 s and streams internally above 60 s. Clients still
+receive the transcript after the utterance ends.
 
-The `generate()` path writes raw utterance audio (PII) to a private temporary
-WAV with the same storage and cleanup boundary as Parakeet. The one-shot path
-uses more memory as clip length grows, which is why it has a 60 s limit. See the
-[measured timings and memory](benchmarks.md#nemotron-decode-timings) and
+For a 16 kHz checkpoint, the server passes the waveform in memory. When the
+checkpoint declares another rate or the rate is unavailable, the server puts
+raw utterance audio (PII) in a private temporary WAV so mlx-audio can resample.
+The WAV uses the same storage and cleanup boundary as Parakeet. See the
 [decode diagnostics](operations.md#nemotron-decode-path-and-memory).
 
 #### Nemotron checkpoint requirements
@@ -170,7 +167,7 @@ directory as a glob, so rename directories whose paths contain `*`, `?`, or
 
 ### Cohere
 
-Cohere Transcribe 2 (Apache-2.0) requires `mlx-audio>=0.6.12`. The backend
+Cohere Transcribe 2 (Apache-2.0) requires `mlx-audio>=0.6.13`. The backend
 decodes once per commit and keeps the utterance in memory throughout: the
 audio is a float32 array and is never written to a temporary file. mlx-audio splits audio longer than 35 s into windows. The server's
 [default uncommitted audio limit](protocol.md#audio-buffer-limit) is 300 s.

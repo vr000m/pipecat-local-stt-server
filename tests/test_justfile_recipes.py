@@ -2229,9 +2229,12 @@ def test_ensure_extra_shared_venv_arms_never_touch_kyutai_venv(tmp_path, backend
         ("0.6.12a1", False),
         ("0.6.12b2", False),
         ("0.6.12rc1", False),
-        ("0.6.12", True),
-        ("0.6.12.post1", True),
-        ("0.6.13.dev1", True),
+        ("0.6.12", False),
+        ("0.6.12.post1", False),
+        ("0.6.13.dev1", False),
+        ("0.6.13rc1", False),
+        ("0.6.13", True),
+        ("0.6.13.post1", True),
         ("0.7.0", True),
         ("1.0", True),
     ],
@@ -2314,7 +2317,7 @@ def test_ensure_extra_reports_an_unloadable_floor_module(tmp_path, backend, modu
         stub_dir=stub_dir,
         extra_env={
             "PIPECAT_STT_SKIP_DEP_SYNC": "",
-            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.12")),
+            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.13")),
         },
     )
     assert res.returncode != 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
@@ -2353,7 +2356,7 @@ def test_ensure_extra_cohere_probe_reads_the_floor_from_its_own_checkout(tmp_pat
         stub_dir=stub_dir,
         extra_env={
             "PIPECAT_STT_SKIP_DEP_SYNC": "",
-            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.12")),
+            "PYTHONPATH": str(_fake_mlx_audio_site(tmp_path, "0.6.13")),
         },
     )
     assert res.returncode == 0, f"stdout={res.stdout!r} stderr={res.stderr!r}"
