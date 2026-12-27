@@ -254,6 +254,8 @@ nothing else exercises it.
 
 Before merging a bump, check that `test.yml` is green. It does not decode with a
 real model, so run the smoke tests in [Testing](testing.md) for an MLX bump.
+For changes to the inference or model-loading stack, compare baseline and
+candidate with the [dependency benchmark](benchmarks.md#dependency-update-regression-check).
 
 ## Verification
 
