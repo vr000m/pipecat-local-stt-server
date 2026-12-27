@@ -3,6 +3,8 @@
 Use the runnable comparisons to measure your own setup. The recorded Cohere and
 Nemotron results describe specific environments and clips.
 
+- [Dependency update regression check](#dependency-update-regression-check)
+  compares repeated ASR decodes across lockfiles.
 - [Whisper versus Parakeet](#ab-benchmark-whisper-vs-parakeet) measures word
   error rate and commit-to-result latency across two live servers.
 - [Moonshine latency](#moonshine-latency) measures paced commit-to-result
@@ -11,6 +13,38 @@ Nemotron results describe specific environments and clips.
   records seven model configurations before and after the PR #29 code changes.
 - [Recorded decode timings](#recorded-decode-timings) cover warm in-process
   decode and memory for Cohere and Nemotron.
+
+## Dependency update regression check
+
+Run [the dependency benchmark](../scripts/benchmark_dependency_updates.py)
+from each checkout's locked virtual environment on the same Apple Silicon
+machine. Prefetch the backend's default model and use the same synthetic or
+consented mono PCM16 WAVs at 16 kHz in both runs. Kyutai needs its own Python
+3.12 environment. The tool checks that each decode completes with text and
+saves times and audio hashes without saving the transcript.
+
+```bash
+# Run from the candidate checkout. Point each interpreter at its own environment.
+BASE=/path/to/baseline
+SCRIPT=scripts/benchmark_dependency_updates.py
+HF_HUB_OFFLINE=1 "$BASE/.venv/bin/python" "$SCRIPT" measure \
+    --backend nemotron --wav /tmp/speech-5s.wav /tmp/speech-61s.wav \
+    --build "$(git -C "$BASE" rev-parse HEAD)" --out /tmp/stt-baseline.json
+HF_HUB_OFFLINE=1 .venv/bin/python "$SCRIPT" measure \
+    --backend nemotron --wav /tmp/speech-5s.wav /tmp/speech-61s.wav \
+    --build "$(git rev-parse HEAD)" --out /tmp/stt-candidate.json
+python3 "$SCRIPT" compare /tmp/stt-baseline.json /tmp/stt-candidate.json
+```
+
+Each clip gets one warm-up and five timed decodes by default. Timing starts
+at the end-of-utterance commit and stops at the completed transcript. The
+comparison reports the median and range, plus one first transcript measured
+from backend startup and peak process RSS. The first-transcript result is a
+diagnostic. By default, a clip fails the check when its warm median rises by
+more than both 10% and 20 ms. RSS fails when it rises by more than both 10%
+and 64 MiB. Compare exits 1 for a regression and 2 for invalid inputs.
+Repeat flagged cases in alternating order on an idle machine to check that a
+slowdown persists. Keep the JSON reports with the source WAVs.
 
 ## A/B benchmark: Whisper vs Parakeet
 
