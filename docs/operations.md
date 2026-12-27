@@ -330,13 +330,13 @@ Whisper hallucination suppression.
 
 ### Nemotron decode path and memory
 
-With `--log-level DEBUG`, Nemotron logs `audio_s`, `decode_s` and the path
-(`oneshot` or `generate`) of each decode, without the transcript. Use it to
-see real utterance lengths against the 60 s one-shot cap. The level applies to
+With `--log-level DEBUG`, Nemotron logs `audio_s`, `decode_s` and
+`path=generate` for each successful decode. Use the audio duration to check which
+side of mlx-audio's 60 s threshold the default model is on. The level applies to
 the whole process and also turns on the `websockets` library's DEBUG output,
 which can include audio, transcripts and auth headers: use it only on a
 trusted local run and do not keep those logs.
 
 Use peak RSS from `server.status` to track process memory. See the
-[Nemotron measurements](benchmarks.md#nemotron-decode-timings) for the
-observed difference between the two paths.
+[Nemotron measurements](benchmarks.md#nemotron-decode-timings) for historical
+results from the server's earlier workaround.

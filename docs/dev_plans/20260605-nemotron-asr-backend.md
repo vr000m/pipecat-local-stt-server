@@ -575,3 +575,14 @@ Neywa-Labs/mlx-audio#1285.
   bumps mlx-audio; CI never runs it. Delete the one-shot path when mlx-audio
   offers a non-streaming decode. Not measured: real speech WER, non-English,
   Nemotron Unified.
+
+### 2026-12-26 — upstream offline encoding
+
+[mlx-audio 0.6.13](https://github.com/Neywa-Labs/mlx-audio/pull/1325) restored
+single-pass encoding through 60 s for the default Nemotron model. PR #40
+removes the server's private encoder and probe and delegates to `generate()`.
+Keep wire-rate PCM in memory and supply a private WAV when upstream must
+resample. Raise the shared Nemotron and Cohere floor to the verified upstream
+release, as specified by the [shared-floor decision](../decisions/20261215-extras-share-one-mlx-audio-floor.md).
+Check the installer probes, the supported Nemotron waveform inputs and a real
+decode below and above the threshold before merging.

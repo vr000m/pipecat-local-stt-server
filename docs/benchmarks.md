@@ -155,6 +155,9 @@ for deployment guidance.
 
 ### Nemotron decode timings
 
+These historical measurements compare the former server workaround with
+mlx-audio 0.6.10. Current versions use mlx-audio's own encoder routing.
+
 Warm decode time for one utterance through the Nemotron backend, measured
 in-process with synthetic English clips (mlx 0.32.5, mlx-audio 0.6.10, Apple
 silicon).
@@ -169,5 +172,5 @@ The one-shot text matches mlx-audio 0.4.4. Peak RSS is about 2.8 GB at 30 s
 and 3.0 GB at 60 s on the one-shot path, against 2.2 GB for `generate()`. To
 inspect which path a running server took, see
 [Nemotron diagnostics](operations.md#nemotron-decode-path-and-memory). After an
-mlx-audio bump, run the [live Nemotron check](testing.md#automated-checks) for
-transcript and speed regressions on its test clip.
+mlx-audio bump, run the [live Nemotron check](testing.md#automated-checks) to
+verify transcription on both sides of the current encoder threshold.

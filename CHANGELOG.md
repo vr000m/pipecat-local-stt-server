@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Nemotron now uses upstream mlx-audio for short and long utterances. The
+  `nemotron` and `cohere` extras require mlx-audio 0.6.13 or later. Upgrade the
+  backend environment and restart the agent. See the [migration guide](docs/migration.md#upgrading-to-the-mlx-audio-0613-floor).
+
 ## [0.7.2] - 2026-12-15
 
 ### Added
