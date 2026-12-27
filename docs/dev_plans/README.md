@@ -21,6 +21,7 @@ update the row in the same change that updates the plan's `**Status**` line.
 | [Cohere Transcribe 2 backend and the shared snapshot check (0.7.0)](20261212-feature-cohere-backend-snapshot-check.md) | ASR Backends | ✅ Shipped in `v0.7.0`. PR #28 merged on 2026-12-12. |
 | [Snapshot follow-ups, a shared language contract and real-speech checks (0.7.0)](20261213-refactor-snapshot-followups.md) | ASR Backends | 🔄 In progress for recorded-speech validation: the English `clean` check passed on 2026-12-14, non-English clips are still open. PR #29 merged on 2026-12-14 and shipped in `v0.7.0`. |
 | [Clarify the 0.7.0 validation guides](20261214-docs-070-validation-guides.md) | Documentation | Complete (2026-12-14) |
+| [Resolve the dependency backlog and check ASR performance](20261227-dependency-refresh-39.md) | Install & Packaging | In progress (#39) |
 
 ## Conventions
 
