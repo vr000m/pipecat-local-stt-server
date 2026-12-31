@@ -18,7 +18,7 @@ from pathlib import Path
 from statistics import median
 from uuid import uuid4
 
-from websockets.asyncio.client import ClientConnection, connect
+from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 from websockets.uri import parse_uri
 
@@ -47,10 +47,24 @@ class _DirectConnect(connect):
 
 
 class _LocalClient(TranscriptionClient):
-    async def _connect_tcp(self, uri: str, headers: dict[str, str]) -> ClientConnection:
-        return await _DirectConnect(
-            uri, additional_headers=headers or None, max_size=P.MAX_APPEND_BYTES, proxy=None
+    def __init__(self, *, uri: str, auth_token: str | None):
+        _check_local_uri(uri)
+        super().__init__(uri=uri, auth_token=auth_token)
+
+    async def connect(self) -> dict:
+        # The shared client's transport is part of Koda's pinned import surface.
+        assert self._uri is not None
+        headers = {"Authorization": f"Bearer {self._auth_token}"} if self._auth_token else None
+        self._ws = await _DirectConnect(
+            self._uri, additional_headers=headers, max_size=P.MAX_APPEND_BYTES, proxy=None
         )
+        hello = await self._recv_json()
+        if not isinstance(hello, dict) or hello.get("type") != P.EVT_SERVER_HELLO:
+            raise BenchmarkError("expected server.hello")
+        created = await self._recv_json()
+        if not isinstance(created, dict) or created.get("type") != P.EVT_SESSION_CREATED:
+            raise BenchmarkError("expected session.created")
+        return hello
 
 
 def _check_local_uri(uri: str) -> None:
@@ -151,7 +165,6 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
     if not clips:
         raise BenchmarkError("no utterances found")
 
-    _check_local_uri(args.uri)
     client = _LocalClient(uri=args.uri, auth_token=os.environ.get("STT_WS_TOKEN"))
     try:
         async with asyncio.timeout(args.timeout):

@@ -121,18 +121,17 @@ class TranscriptionClient:
         self._closed = False
 
     # --- connection ---
-    async def _connect_tcp(self, uri: str, headers: dict[str, str]) -> ClientConnection:
-        return await ws_connect(
-            uri, additional_headers=headers or None, max_size=P.MAX_APPEND_BYTES
-        )
-
     async def connect(self) -> dict:
         """Open websocket and return the ``server.hello`` message."""
         headers = {}
         if self._auth_token:
             headers["Authorization"] = f"Bearer {self._auth_token}"
         if self._uri:
-            self._ws = await self._connect_tcp(self._uri, headers)
+            self._ws = await ws_connect(
+                self._uri,
+                additional_headers=headers or None,
+                max_size=P.MAX_APPEND_BYTES,
+            )
         elif self._socket_path:
             self._ws = await ws_unix_connect(
                 self._socket_path,
@@ -146,7 +145,11 @@ class TranscriptionClient:
             # names keep working.
             host = format_host_for_uri(self._host)
             uri = f"ws://{host}:{self._port}/"
-            self._ws = await self._connect_tcp(uri, headers)
+            self._ws = await ws_connect(
+                uri,
+                additional_headers=headers or None,
+                max_size=P.MAX_APPEND_BYTES,
+            )
         hello = await self._recv_json()
         if hello.get("type") != P.EVT_SERVER_HELLO:
             raise RuntimeError(f"expected server.hello, got {hello.get('type')}")

@@ -235,7 +235,7 @@ def test_failed_rerun_invalidates_previous_success(tmp_path, monkeypatch, failur
         if isinstance(failure, KeyboardInterrupt):
             monkeypatch.setattr(B, "_measure", fail)
         else:
-            monkeypatch.setattr(B.TranscriptionClient, "connect", fail)
+            monkeypatch.setattr(B._LocalClient, "connect", fail)
 
     uri = "not-a-uri" if failure == "invalid URI" else "ws://127.0.0.1:1"
     argv = _measure_argv(corpus, artifact, out, uri)
@@ -265,7 +265,7 @@ def test_measure_validates_wav_before_connecting(tmp_path, monkeypatch, remainin
         connected.append(True)
         raise RuntimeError("transport reached")
 
-    monkeypatch.setattr(B.TranscriptionClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
     assert B.main(_measure_argv(corpus, artifact, out)) == 1
     report = json.loads(out.read_text())
     assert report["samples"] == []
@@ -385,7 +385,7 @@ def test_nonlocal_or_invalid_uri_is_rejected_without_disclosing_credentials(
     async def connect(self):
         pytest.fail("connection attempted for a disallowed URI")
 
-    monkeypatch.setattr(B.TranscriptionClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
     assert B.main(_measure_argv(corpus, artifact, out, uri)) == 1
     report = json.loads(out.read_text())
     assert report["status"] == "failed"
@@ -407,7 +407,7 @@ def test_connection_exceptions_are_redacted(tmp_path, monkeypatch, capsys):
     async def connect(self):
         raise InvalidURI("ws://127.0.0.1/?secret=private-token", "private detail")
 
-    monkeypatch.setattr(B.TranscriptionClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
     assert B.main(_measure_argv(corpus, artifact, out)) == 1
     written = out.read_text() + capsys.readouterr().err
     assert "connection" in written
@@ -450,11 +450,12 @@ def _measure_args(uri, corpus):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("canonical_creation", [False, True])
 @pytest.mark.parametrize("creation_alias", [False, True])
 @pytest.mark.parametrize("update_alias", [False, True])
 @pytest.mark.parametrize("canonical_update", [False, True])
 async def test_measure_consumes_canonical_events_with_optional_aliases(
-    tmp_path, monkeypatch, creation_alias, update_alias, canonical_update
+    tmp_path, monkeypatch, canonical_creation, creation_alias, update_alias, canonical_update
 ):
     _write_corpus(tmp_path)
     monkeypatch.delenv("STT_WS_TOKEN", raising=False)
@@ -464,9 +465,12 @@ async def test_measure_consumes_canonical_events_with_optional_aliases(
             await ws.send(json.dumps(event(kind, **payload)))
 
         await send(P.EVT_SERVER_HELLO, backend={"name": "echo", "model": None})
-        await send(P.EVT_SESSION_CREATED)
+        if canonical_creation:
+            await send(P.EVT_SESSION_CREATED)
         if creation_alias:
             await send(P.EVT_TRANSCRIPTION_SESSION_CREATED)
+        if not canonical_creation:
+            return
         assert json.loads(await ws.recv())["type"] == P.EVT_SESSION_UPDATE
         session = {"input_audio_transcription": {"language": "en"}}
         if canonical_update:
@@ -485,7 +489,7 @@ async def test_measure_consumes_canonical_events_with_optional_aliases(
         port = server.sockets[0].getsockname()[1]
         report = {"samples": []}
         args = _measure_args(f"ws://127.0.0.1:{port}", tmp_path)
-        if canonical_update:
+        if canonical_creation and canonical_update:
             await B._measure(args, report)
             assert report["samples"][0]["word_edits"] == 0
         else:
