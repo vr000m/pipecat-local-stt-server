@@ -79,9 +79,13 @@ def run_in_daemon_thread(func: Callable[[], _T], *, thread_name: str) -> asyncio
         try:
             result = func()
         except BaseException as exc:  # noqa: BLE001 — marshal across threads
-            loop.call_soon_threadsafe(_set_exception_safe, fut, exc)
+            callback, value = _set_exception_safe, exc
         else:
-            loop.call_soon_threadsafe(_set_result_safe, fut, result)
+            callback, value = _set_result_safe, result
+        try:
+            loop.call_soon_threadsafe(callback, fut, value)
+        except RuntimeError:
+            pass  # A daemon may finish after its loop closes.
 
     threading.Thread(target=_runner, daemon=True, name=thread_name).start()
     return fut

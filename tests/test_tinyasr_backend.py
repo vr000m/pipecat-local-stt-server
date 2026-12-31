@@ -199,11 +199,15 @@ async def test_cancelled_decode_retains_model_until_the_file_is_closed(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_start_discards_model(monkeypatch, library):
+@pytest.mark.parametrize("stop", ["cancel", "cancel-ready", "abort", "publish"])
+async def test_start_handoff_owns_model_through_cleanup(monkeypatch, library, stop):
     backend = T.TinyASRBackend()
     entered = threading.Event()
     release = threading.Event()
-    freed = threading.Event()
+    freeing = threading.Event()
+    release_free = threading.Event()
+    loop_thread = threading.get_ident()
+    free_threads = []
 
     def blocked_load():
         model = T._NativeModel(library, b"recognizer", b"vad")
@@ -212,23 +216,100 @@ async def test_cancelled_start_discards_model(monkeypatch, library):
         return model
 
     def free(handle):
+        free_threads.append(threading.get_ident())
+        freeing.set()
+        assert release_free.wait(5)
         library.calls.append("model free")
-        freed.set()
 
     monkeypatch.setattr(backend, "_load_model", blocked_load)
     monkeypatch.setattr(library, "tinyasr_free", free)
     task = asyncio.create_task(backend.start())
+    if stop == "cancel-ready":
+        loop = asyncio.get_running_loop()
+        schedule = loop.call_soon_threadsafe
+
+        def schedule_handoff(callback, *args, **kwargs):
+            if args and isinstance(args[-1], T._NativeModel):
+
+                def cancel_ready():
+                    callback(*args)
+                    task.cancel()
+
+                return schedule(cancel_ready, **kwargs)
+            return schedule(callback, *args, **kwargs)
+
+        monkeypatch.setattr(loop, "call_soon_threadsafe", schedule_handoff)
     try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        if stop == "cancel":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        elif stop == "abort":
+            backend.abort()
+        assert not backend.idle().done()
+        release.set()
+        if stop == "cancel-ready":
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 3)
+        if stop == "publish":
+            await asyncio.wait_for(task, 3)
+            await asyncio.wait_for(backend.idle(), 3)
+            assert backend._native is not None
+            assert not freeing.is_set()
+            closing = asyncio.create_task(backend.close())
+        else:
+            if stop == "abort":
+                with pytest.raises(RuntimeError, match="startup was aborted"):
+                    await asyncio.wait_for(task, 3)
+        assert await asyncio.to_thread(freeing.wait, 3)
+        idle = backend.idle()
+        assert not idle.done()
+        assert free_threads[0] != loop_thread
+    finally:
+        release.set()
+        release_free.set()
+    await asyncio.wait_for(idle, 3)
+    if stop == "publish":
+        await closing
+    assert backend._native is None
+    assert library.calls == ["load", "model free"]
+
+
+def test_start_cancelled_before_loop_close_releases_model_on_worker(monkeypatch, library):
+    backend = T.TinyASRBackend()
+    entered = threading.Event()
+    release = threading.Event()
+    failures = []
+    threads = []
+
+    def load():
+        threads.append(threading.current_thread())
+        model = T._NativeModel(library, b"recognizer", b"vad")
+        entered.set()
+        assert release.wait(5)
+        return model
+
+    monkeypatch.setattr(backend, "_load_model", load)
+    monkeypatch.setattr(threading, "excepthook", failures.append)
+
+    async def cancel_start():
+        task = asyncio.create_task(backend.start())
         assert await asyncio.to_thread(entered.wait, 3)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert not backend.idle().done()
+
+    try:
+        asyncio.run(cancel_start())
+        assert backend._inflight_count == 1
     finally:
         release.set()
-    await asyncio.wait_for(backend.idle(), 3)
-    assert await asyncio.to_thread(freed.wait, 3)
-    assert backend._native is None
+        if threads:
+            threads[0].join(timeout=3)
+    assert not threads[0].is_alive()
+    assert failures == []
+    assert backend._inflight_count == 0
     assert library.calls == ["load", "model free"]
 
 

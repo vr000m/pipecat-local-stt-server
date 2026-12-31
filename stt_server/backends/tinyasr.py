@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import gzip
 import json
@@ -19,7 +20,7 @@ from ..snapshot import SnapshotSpec, mark_model_invalid
 from . import DEFAULT_TINYASR_MODEL, model_is_local, pinned_revision
 from ._language import LanguageSet, resolve_language
 from ._mlx_loader import resolve_checked
-from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
+from ._thread_util import BufferedDecodeStream, DecodeGuardMixin, _set_result_safe
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +104,7 @@ class _NativeModel:
         )
         if not self.handle:
             raise ValueError(error.value.decode("utf-8", errors="replace"))
-        # Also cover a startup result discarded before the backend takes ownership.
+        # Cover construction failures before a startup or decode worker can own the handle.
         self.close = weakref.finalize(self, lib.tinyasr_free, self.handle)
         self.close.atexit = False  # A daemon worker may still be inside the native API at exit.
         try:
@@ -166,6 +167,7 @@ class TinyASRBackend(DecodeGuardMixin):
         self.model = model or DEFAULT_TINYASR_MODEL
         self._native: _NativeModel | None = None
         self._decoding_model: _NativeModel | None = None
+        self._starting: threading.Event | None = None
         self._model_lock = threading.Lock()
         self._init_decode_guards()
 
@@ -211,27 +213,75 @@ class TinyASRBackend(DecodeGuardMixin):
             raise
 
     async def start(self) -> None:
-        if self._native is not None:
-            return
+        decided = threading.Event()
+        with self._model_lock:
+            if self._native is not None:
+                return
+            if self._starting is not None:
+                raise RuntimeError("TinyASR startup is already in progress")
+            self._starting = decided
 
-        def load() -> _NativeModel:
+        loop = asyncio.get_running_loop()
+        ready: asyncio.Future[_NativeModel] = loop.create_future()
+        published = False
+
+        def load() -> None:
             try:
-                return self._load_model()
+                model = self._load_model()
+                try:
+                    # A ready future can still lose its waiter to cancellation.
+                    loop.call_soon_threadsafe(_set_result_safe, ready, model)
+                    decided.wait()
+                finally:
+                    if not published:
+                        model.close()
             finally:
                 self._mark_inflight_end()
 
-        self._native = await self._run_guarded_decode(load, thread_name="tinyasr-load")
+        def load_finished(worker: asyncio.Future[None]) -> None:
+            error = worker.exception()
+            if error is not None and not ready.done():
+                ready.set_exception(error)
+
+        try:
+            worker = self._run_guarded_decode(load, thread_name="tinyasr-load")
+            worker.add_done_callback(load_finished)
+            model = await ready
+            with self._model_lock:
+                if decided.is_set():
+                    raise RuntimeError("TinyASR startup was aborted")
+                self._native = model
+                published = True
+        finally:
+            with self._model_lock:
+                self._starting = None
+                decided.set()
 
     async def open_stream(self, *, language: str | None = None) -> _TinyASRStream:
         return _TinyASRStream(language, self)
 
     def abort(self) -> None:
+        def free_detached(model: _NativeModel) -> None:
+            try:
+                model.close()
+            finally:
+                self._mark_inflight_end()
+
         with self._model_lock:
+            if self._starting is not None:
+                self._starting.set()
             model, self._native = self._native, None
-            if model is self._decoding_model:
+            if model is None or model is self._decoding_model:
                 return
-        if model is not None:
-            model.close()
+            self._mark_inflight_start()
+            try:
+                threading.Thread(
+                    target=free_detached, args=(model,), daemon=True, name="tinyasr-free"
+                ).start()
+            except BaseException:
+                self._native = model
+                self._mark_inflight_end()
+                raise
 
     async def close(self) -> None:
         self.abort()
