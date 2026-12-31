@@ -133,11 +133,11 @@ async def test_hub_and_local_artifact_roots(monkeypatch, tmp_path, library):
 def test_native_words_and_language(library, codes, requested, expected):
     library.codes = codes
     model = T._NativeModel(library, b"recognizer", b"vad")
-    assert model.decode(b"\x00\x80\x00\x40", requested) == "Hello, world!"
+    assert model.decode(b"\x00\x80\x00\x40", requested, lambda: False) == "Hello, world!"
     assert library.lang == expected
     assert library.samples == [-1.0, 0.5]
     with pytest.raises(UnsupportedLanguageError):
-        model.decode(b"\0\0", "xx-Latn")
+        model.decode(b"\0\0", "xx-Latn", lambda: False)
     assert library.calls == ["load", "finish", "file free"]
 
 
@@ -148,15 +148,26 @@ async def test_cancelled_decode_retains_model_until_the_file_is_closed(
     (spec,) = T.prefetch_specs(str(tmp_path))
     write_assets(tmp_path, spec)
     backend = T.TinyASRBackend(model=str(tmp_path))
-    await backend.start()
     entered = threading.Event()
     release = threading.Event()
+    freeing = threading.Event()
+    finish_free = threading.Event()
+    next_calls = []
 
     def blocked_decode(file):
+        next_calls.append(file)
         entered.set()
         assert release.wait(5)
+        return FakeLibrary.tinyasr_file_next(library, file)
+
+    def blocked_free(model):
+        freeing.set()
+        assert finish_free.wait(5)
+        FakeLibrary.tinyasr_free(library, model)
 
     monkeypatch.setattr(library, "tinyasr_file_next", blocked_decode)
+    monkeypatch.setattr(library, "tinyasr_free", blocked_free)
+    await backend.start()
     monkeypatch.setattr(
         backend, "_drain_inflight", lambda *args: asyncio.sleep(0)
     )  # simulate a bounded drain that already timed out
@@ -170,11 +181,17 @@ async def test_cancelled_decode_retains_model_until_the_file_is_closed(
             await pending
         await stream.cancel()
         await backend.close()
+        assert not backend.idle().done()
+        assert library.calls == ["load", "finish"]
+        release.set()
+        assert await asyncio.to_thread(freeing.wait, 3)
         idle = backend.idle()
         assert not idle.done()
-        assert library.calls == ["load", "finish"]
+        assert next_calls == [2]
+        assert library.calls == ["load", "finish", "file free"]
     finally:
         release.set()
+        finish_free.set()
     await asyncio.wait_for(idle, 3)
     assert library.calls == ["load", "finish", "file free", "model free"]
     await backend.close()
@@ -219,7 +236,7 @@ def test_bad_native_output_still_releases_file(library):
     library.word_json = b"bad JSON"
     model = T._NativeModel(library, b"recognizer", b"vad")
     with pytest.raises(ValueError):
-        model.decode(b"\0\0", None)
+        model.decode(b"\0\0", None, lambda: False)
     assert library.calls == ["load", "finish", "file free"]
 
 

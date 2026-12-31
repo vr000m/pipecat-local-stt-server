@@ -8,8 +8,10 @@ import json
 import logging
 import os
 import re
+import threading
 import weakref
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 from ..errors import ConfigError
@@ -101,10 +103,9 @@ class _NativeModel:
         )
         if not self.handle:
             raise ValueError(error.value.decode("utf-8", errors="replace"))
-        # A decode keeps a strong reference through file_free. If its asyncio
-        # waiter cancels, the native model is freed only after that reference drops.
-        release = weakref.finalize(self, lib.tinyasr_free, self.handle)
-        release.atexit = False  # A daemon worker may still be inside the native API at exit.
+        # Also cover a startup result discarded before the backend takes ownership.
+        self.close = weakref.finalize(self, lib.tinyasr_free, self.handle)
+        self.close.atexit = False  # A daemon worker may still be inside the native API at exit.
         try:
             codes = tuple(
                 lib.tinyasr_lang(self.handle, i).decode("utf-8")
@@ -113,14 +114,14 @@ class _NativeModel:
             if not codes:
                 raise ValueError("model advertises no languages")
         except (AttributeError, ValueError):
-            release()
+            self.close()
             raise
         self.languages = LanguageSet(
             "tinyasr", frozenset(codes), cut_region=True, prefix_match=True
         )
         self.default_language = "en" if "en" in codes else codes[0]
 
-    def decode(self, pcm: bytes, language: str | None) -> str:
+    def decode(self, pcm: bytes, language: str | None, cancelled: Callable[[], bool]) -> str:
         import numpy as np
 
         code = resolve_language(language, self.languages) or self.default_language
@@ -135,7 +136,7 @@ class _NativeModel:
             self.lib.tinyasr_file_push(file, data, samples.size)
             self.lib.tinyasr_file_finish(file)
             parts: list[str] = []
-            while piece := self.lib.tinyasr_file_next(file):
+            while not cancelled() and (piece := self.lib.tinyasr_file_next(file)):
                 for word in json.loads(piece):
                     if parts and not word.get("join"):
                         parts.append(" ")
@@ -149,13 +150,13 @@ class _TinyASRStream(BufferedDecodeStream):
     thread_name = "tinyasr-decode"
 
     def _load(self) -> _NativeModel:
-        model = self._backend._native
-        if model is None:
-            raise RuntimeError("TinyASR backend is not started")
-        return model
+        return self._backend._borrow_model()
+
+    def _release(self, loaded: _NativeModel) -> None:
+        self._backend._return_model(loaded)
 
     def _decode(self, loaded: _NativeModel, pcm: bytes) -> str:
-        return loaded.decode(pcm, self._language)
+        return loaded.decode(pcm, self._language, self._is_cancelled)
 
 
 class TinyASRBackend(DecodeGuardMixin):
@@ -164,7 +165,26 @@ class TinyASRBackend(DecodeGuardMixin):
     def __init__(self, *, model: str | None = None):
         self.model = model or DEFAULT_TINYASR_MODEL
         self._native: _NativeModel | None = None
+        self._decoding_model: _NativeModel | None = None
+        self._model_lock = threading.Lock()
         self._init_decode_guards()
+
+    def _borrow_model(self) -> _NativeModel:
+        # The decode slot allows only one borrower. If abort detaches the model,
+        # the borrower frees it after file cleanup and before leaving the slot.
+        with self._model_lock:
+            model = self._native
+            if model is None:
+                raise RuntimeError("TinyASR backend is not started")
+            self._decoding_model = model
+            return model
+
+    def _return_model(self, model: _NativeModel) -> None:
+        with self._model_lock:
+            self._decoding_model = None
+            detached = self._native is not model
+        if detached:
+            model.close()
 
     def _load_model(self) -> _NativeModel:
         try:
@@ -206,7 +226,12 @@ class TinyASRBackend(DecodeGuardMixin):
         return _TinyASRStream(language, self)
 
     def abort(self) -> None:
-        self._native = None
+        with self._model_lock:
+            model, self._native = self._native, None
+            if model is self._decoding_model:
+                return
+        if model is not None:
+            model.close()
 
     async def close(self) -> None:
         self.abort()

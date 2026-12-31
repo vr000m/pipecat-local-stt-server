@@ -267,6 +267,7 @@ class _Recorder:
         self._cancel_at = cancel_at
         stream._load = self.load
         stream._decode = self.decode
+        stream._release = self.release
 
     def _maybe_cancel(self, stage):
         self.stages.append(stage)
@@ -283,15 +284,19 @@ class _Recorder:
         self._maybe_cancel("decode")
         return "text"
 
+    def release(self, loaded):
+        assert loaded == "loaded"
+        self.stages.append("release")
+
 
 # Stream invariants x every backend's stream. Where cancel lands -> which
 # skeleton stages ran and what events come out.
 _CANCEL_POINTS = {
-    "never": (["load", "decode"], [("delta", "text"), ("completed", "text")]),
+    "never": (["load", "decode", "release"], [("delta", "text"), ("completed", "text")]),
     "before end": ([], []),
     "queued for the slot": ([], []),
-    "during the load": (["load"], []),
-    "during the decode": (["load", "decode"], []),
+    "during the load": (["load", "release"], []),
+    "during the decode": (["load", "decode", "release"], []),
 }
 
 
@@ -351,7 +356,7 @@ def test_stream_events_contract(cls, text, kinds):
 
     stages, got = asyncio.run(run())
     if text:
-        assert got == kinds and stages == ["load", "decode"]
+        assert got == kinds and stages == ["load", "decode", "release"]
     else:
         assert got == ["completed"] and stages == []
 
