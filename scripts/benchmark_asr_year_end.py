@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
 import platform
@@ -15,8 +16,11 @@ from collections.abc import AsyncIterator
 from math import ceil, isfinite
 from pathlib import Path
 from statistics import median
+from uuid import uuid4
 
+from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import WebSocketException
+from websockets.uri import parse_uri
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO_ROOT))
@@ -28,10 +32,38 @@ from stt_server.client import TranscriptionClient
 SCHEMA = 1
 FRAME_BYTES = P.AUDIO_SAMPLE_RATE_HZ * P.AUDIO_SAMPLE_WIDTH_BYTES
 TEXT_EVENTS = {P.EVT_TRANSCRIPT_DELTA, P.EVT_TRANSCRIPT_COMPLETED}
+SESSION_ALIASES = {P.EVT_TRANSCRIPTION_SESSION_CREATED, P.EVT_TRANSCRIPTION_SESSION_UPDATED}
+ERROR_CODES = {code.value for code in P.ErrorCode}
 
 
 class BenchmarkError(RuntimeError):
     """The measurement did not complete as specified."""
+
+
+class _DirectConnect(connect):
+    def process_redirect(self, exc: Exception) -> Exception:
+        # A redirect would create another handshake carrying the bearer token.
+        return exc
+
+
+class _LocalClient(TranscriptionClient):
+    async def _connect_tcp(self, uri: str, headers: dict[str, str]) -> ClientConnection:
+        return await _DirectConnect(
+            uri, additional_headers=headers or None, max_size=P.MAX_APPEND_BYTES, proxy=None
+        )
+
+
+def _check_local_uri(uri: str) -> None:
+    error = "--uri must be a WebSocket URL with a numeric loopback address and no userinfo"
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in uri):
+        raise BenchmarkError(error)
+    try:
+        endpoint = parse_uri(uri)
+        address = ipaddress.ip_address(endpoint.host)
+    except (WebSocketException, ValueError):
+        raise BenchmarkError(error) from None
+    if not address.is_loopback or "%" in endpoint.host or endpoint.username is not None:
+        raise BenchmarkError(error)
 
 
 def _digest(data: bytes) -> str:
@@ -57,9 +89,17 @@ async def _receive(events: AsyncIterator[dict]) -> dict:
     if event is None:
         raise BenchmarkError("server disconnected before replying")
     if event.get("type") in (P.EVT_ERROR, P.EVT_TRANSCRIPT_FAILED):
-        code = (event.get("error") or {}).get("code", event["type"])
-        raise BenchmarkError(f"server error: {code}")
+        error = event.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        detail = code if isinstance(code, str) and code in ERROR_CODES else event["type"]
+        raise BenchmarkError(f"server error: {detail}")
     return event
+
+
+async def _canonical_events(events: AsyncIterator[dict]) -> AsyncIterator[dict]:
+    async for event in events:
+        if event.get("type") not in SESSION_ALIASES:
+            yield event
 
 
 async def _utterance(
@@ -85,7 +125,7 @@ async def _utterance(
         if first is None and text.strip():
             first = elapsed
         if kind == P.EVT_TRANSCRIPT_COMPLETED:
-            return text, first
+            return text, first if text.strip() else None
 
 
 async def _measure(args: argparse.Namespace, report: dict) -> None:
@@ -111,20 +151,23 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
     if not clips:
         raise BenchmarkError("no utterances found")
 
-    client = TranscriptionClient(uri=args.uri, auth_token=os.environ.get("STT_WS_TOKEN"))
+    _check_local_uri(args.uri)
+    client = _LocalClient(uri=args.uri, auth_token=os.environ.get("STT_WS_TOKEN"))
     try:
         async with asyncio.timeout(args.timeout):
-            hello = await client.connect()
+            try:
+                hello = await client.connect()
+            except TimeoutError:
+                raise
+            except (OSError, RuntimeError, ValueError, WebSocketException):
+                raise BenchmarkError("WebSocket connection or handshake failed") from None
             identity = hello.get("backend", {})
             if (identity.get("name"), identity.get("model")) != (args.backend, args.model):
                 raise BenchmarkError(
                     "server backend or model differs from the requested configuration"
                 )
             await client.update_session(language="en")
-            events = client.events()
-            created = await _receive(events)
-            if created.get("type") != P.EVT_TRANSCRIPTION_SESSION_CREATED:
-                raise BenchmarkError("expected transcription session creation acknowledgement")
+            events = _canonical_events(client.events())
             acknowledgement = await _receive(events)
             updated = acknowledgement.get("session", {}).get("input_audio_transcription", {})
             if (
@@ -132,11 +175,6 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
                 or updated.get("language") != "en"
             ):
                 raise BenchmarkError("server did not acknowledge the English session")
-
-            # The server sends the legacy alias immediately after session.updated.
-            alias = await _receive(events)
-            if alias.get("type") != P.EVT_TRANSCRIPTION_SESSION_UPDATED:
-                raise BenchmarkError("expected transcription session acknowledgement")
 
         for _ in range(args.warmups):
             async with asyncio.timeout(args.timeout):
@@ -155,6 +193,10 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
                     "ttft_ms": first_ms,
                 }
             )
+    except TimeoutError:
+        raise
+    except (OSError, WebSocketException):
+        raise BenchmarkError("WebSocket connection failed during measurement") from None
     finally:
         await client.close()
 
@@ -195,10 +237,46 @@ def _compare(reports: list[dict]) -> list[tuple[str, dict]]:
     return rows
 
 
-def _measure_command(args: argparse.Namespace) -> int:
-    # Invalidate the old report before validation or transport work. An interruption
-    # or unexpected exception can then leave only a missing or incomplete report.
-    args.out.unlink(missing_ok=True)
+def _invalidate_report(args: argparse.Namespace, directory: int) -> None:
+    audio = list(args.corpus.glob("*.wav"))
+    references = list(args.corpus.glob("*.txt")) + [path.with_suffix(".txt") for path in audio]
+    inputs = {args.corpus, *audio, *references, *args.artifact}
+    output = args.out.resolve()
+    try:
+        output_stat = os.stat(args.out.name, dir_fd=directory)
+    except FileNotFoundError:
+        output_stat = None
+    for path in inputs:
+        if path.resolve() == output:
+            raise BenchmarkError("--out overlaps a corpus or model input")
+        if output_stat is not None:
+            try:
+                if os.path.samestat(path.stat(), output_stat):
+                    raise BenchmarkError("--out overlaps a corpus or model input")
+            except FileNotFoundError:
+                pass
+    # An interrupted run must leave no previous successful report to compare.
+    try:
+        os.unlink(args.out.name, dir_fd=directory)
+    except FileNotFoundError:
+        pass
+
+
+def _publish_report(directory: int, name: str, report: dict) -> None:
+    temporary = f".stt-report-{uuid4().hex}"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(report, stream, indent=2)
+            stream.write("\n")
+        # The rename never opens the destination and readers see complete JSON.
+        os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        os.unlink(temporary, dir_fd=directory)
+        raise
+
+
+def _collect_report(args: argparse.Namespace) -> dict:
     report = {
         "schema": SCHEMA,
         "status": "failed",
@@ -225,10 +303,24 @@ def _measure_command(args: argparse.Namespace) -> int:
         asyncio.run(_measure(args, report))
         report["summary"] = _summarize(report)
         report["status"] = "ok"
-    except (OSError, RuntimeError, ValueError, WebSocketException) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
         report["error"] = "server timed out" if isinstance(exc, TimeoutError) else str(exc)
         print(report["error"], file=sys.stderr)
-    args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def _measure_command(args: argparse.Namespace) -> int:
+    try:
+        directory = os.open(args.out.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            _invalidate_report(args, directory)
+            report = _collect_report(args)
+            _publish_report(directory, args.out.name, report)
+        finally:
+            os.close(directory)
+    except (OSError, BenchmarkError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
     return 0 if report["status"] == "ok" else 1
 
 

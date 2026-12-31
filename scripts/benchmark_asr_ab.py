@@ -108,7 +108,7 @@ _WORD_RE = re.compile(r"[^\w']+")
 
 
 def _normalize(text: str) -> list[str]:
-    """Lowercase, strip punctuation, collapse whitespace into a word list."""
+    """Lowercase and split on runs outside word characters and apostrophes."""
     return [w for w in _WORD_RE.split(text.lower()) if w]
 
 
@@ -167,7 +167,11 @@ def _read_wav_pcm16(path: Path) -> bytes:
             raise ValueError(
                 f"{path}: expected {P.AUDIO_SAMPLE_RATE_HZ} Hz, got {wf.getframerate()} Hz"
             )
-        return wf.readframes(wf.getnframes())
+        frames = wf.getnframes()
+        pcm = wf.readframes(frames)
+        if len(pcm) != frames * P.AUDIO_CHANNELS * P.AUDIO_SAMPLE_WIDTH_BYTES:
+            raise ValueError(f"{path}: truncated PCM data")
+        return pcm
 
 
 def load_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:

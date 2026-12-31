@@ -3,11 +3,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import copy
+import http
 import json
+import os
 import wave
 
 import pytest
-from websockets.exceptions import ConnectionClosedError, InvalidHandshake
+from websockets.asyncio.server import serve
+from websockets.exceptions import ConnectionClosedError, InvalidHandshake, InvalidURI
 
 from scripts import benchmark_asr_year_end as B
 from stt_server import protocol as P
@@ -46,6 +49,13 @@ async def events(*items):
         ),
         ([event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript="words")], 2),
         ([event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript="")], None),
+        (
+            [
+                event(P.EVT_TRANSCRIPT_DELTA, item_id="item", delta="words"),
+                event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript="  "),
+            ],
+            None,
+        ),
     ],
 )
 async def test_first_nonempty_wire_text(monkeypatch, transcript_events, first_ms):
@@ -150,14 +160,52 @@ def test_compare_rejects_ineligible_or_mismatched_reports(change):
         B._compare([original, altered])
 
 
+def _measure_argv(corpus, artifact, out, uri="ws://127.0.0.1:1"):
+    return [
+        "measure",
+        "--backend",
+        "echo",
+        "--model",
+        "test",
+        "--label",
+        "test",
+        "--uri",
+        uri,
+        "--model-revision",
+        "test",
+        "--machine",
+        "test",
+        "--build",
+        "test",
+        "--runtime",
+        "test",
+        "--corpus",
+        str(corpus),
+        "--out",
+        str(out),
+        "--artifact",
+        str(artifact),
+    ]
+
+
+def _write_corpus(corpus):
+    corpus.mkdir(exist_ok=True)
+    path = corpus / "clip.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
+        wav.writeframes(b"\0\0" * 100)
+    (corpus / "clip.txt").write_text("echo 200")
+    return path
+
+
 @pytest.mark.parametrize(
     ("failure", "error"),
     [
         ("missing corpus", "corpus directory not found"),
         ("invalid WAV", "clip.wav: invalid WAV"),
-        ("invalid URI", "isn't a valid URI"),
-        (InvalidHandshake("HTTP 403"), "HTTP 403"),
-        (ConnectionClosedError(None, None), "no close frame"),
+        ("invalid URI", "loopback"),
+        (InvalidHandshake("HTTP 403"), "connection"),
+        (ConnectionClosedError(None, None), "connection"),
         (KeyboardInterrupt(), None),
     ],
 )
@@ -184,33 +232,13 @@ def test_failed_rerun_invalidates_previous_success(tmp_path, monkeypatch, failur
             assert not out.exists()
             raise failure
 
-        monkeypatch.setattr(B, "_measure", fail)
+        if isinstance(failure, KeyboardInterrupt):
+            monkeypatch.setattr(B, "_measure", fail)
+        else:
+            monkeypatch.setattr(B.TranscriptionClient, "connect", fail)
 
-    argv = [
-        "measure",
-        "--backend",
-        "echo",
-        "--model",
-        "test",
-        "--label",
-        "test",
-        "--uri",
-        "not-a-uri",
-        "--model-revision",
-        "test",
-        "--machine",
-        "test",
-        "--build",
-        "test",
-        "--runtime",
-        "test",
-        "--corpus",
-        str(corpus),
-        "--out",
-        str(out),
-        "--artifact",
-        str(artifact),
-    ]
+    uri = "not-a-uri" if failure == "invalid URI" else "ws://127.0.0.1:1"
+    argv = _measure_argv(corpus, artifact, out, uri)
     if isinstance(failure, KeyboardInterrupt):
         with pytest.raises(KeyboardInterrupt):
             B.main(argv)
@@ -221,6 +249,170 @@ def test_failed_rerun_invalidates_previous_success(tmp_path, monkeypatch, failur
         assert report["status"] == "failed"
         assert error in report["error"]
     assert B.main(["compare", str(out), str(out)]) == 1
+
+
+@pytest.mark.parametrize("remaining", [0, 121, 200])
+def test_measure_validates_wav_before_connecting(tmp_path, monkeypatch, remaining):
+    corpus = tmp_path / "corpus"
+    wav = _write_corpus(corpus)
+    wav.write_bytes(wav.read_bytes()[: 44 + remaining])
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    connected = []
+
+    async def connect(self):
+        connected.append(True)
+        raise RuntimeError("transport reached")
+
+    monkeypatch.setattr(B.TranscriptionClient, "connect", connect)
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    report = json.loads(out.read_text())
+    assert report["samples"] == []
+    assert bool(connected) is (remaining == 200)
+    if remaining != 200:
+        assert "truncated PCM data" in report["error"]
+
+
+@pytest.mark.parametrize("input_kind", ["artifact", "audio", "reference"])
+@pytest.mark.parametrize("alias", ["same", "relative", "symlink", "hardlink", "input-symlink"])
+def test_report_output_cannot_alias_input(tmp_path, monkeypatch, input_kind, alias):
+    corpus = tmp_path / "corpus"
+    wav = _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.write_bytes(b"weights")
+    source = {"artifact": artifact, "audio": wav, "reference": wav.with_suffix(".txt")}[input_kind]
+    original = source.read_bytes()
+    out = source
+    if alias == "relative":
+        monkeypatch.chdir(tmp_path)
+        out = source.relative_to(tmp_path)
+    elif alias == "symlink":
+        out = tmp_path / "report.json"
+        out.symlink_to(source)
+    elif alias == "hardlink":
+        out = tmp_path / "report.json"
+        os.link(source, out)
+    elif alias == "input-symlink":
+        out = tmp_path / "report.json"
+        source.rename(out)
+        source.symlink_to(out)
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    assert source.read_bytes() == out.read_bytes() == original
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure", "interrupt"])
+def test_report_publication_does_not_follow_replaced_path(tmp_path, monkeypatch, outcome):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.write_bytes(b"weights")
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(_report()))
+    protected = tmp_path / "protected"
+    protected.write_text("keep this")
+
+    async def measure(args, report):
+        assert not out.exists()
+        if outcome == "interrupt":
+            raise KeyboardInterrupt()
+        out.symlink_to(protected)
+        if outcome == "failure":
+            raise B.BenchmarkError("measurement failed")
+        report["samples"] = _report()["samples"]
+
+    monkeypatch.setattr(B, "_measure", measure)
+    if outcome == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            B.main(_measure_argv(corpus, artifact, out))
+        assert not out.exists()
+    else:
+        assert B.main(_measure_argv(corpus, artifact, out)) == (outcome != "success")
+        assert not out.is_symlink()
+        assert (
+            json.loads(out.read_text())["status"] == {"failure": "failed", "success": "ok"}[outcome]
+        )
+    assert protected.read_text() == "keep this"
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        ["corpus", "protected", "weights"] + ([] if outcome == "interrupt" else ["report.json"])
+    )
+
+
+def test_interrupted_json_write_cleans_up_without_publishing(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(_report()))
+
+    def interrupt(report, stream, **kwargs):
+        stream.write('{"status": "ok"')
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(B.json, "dump", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        B.main(_measure_argv(corpus, artifact, out, "invalid"))
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["corpus", "weights"]
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "ws://example.invalid/",
+        "wss://example.invalid/",
+        "ws://localhost:80/",
+        "ws://127.0.0.1.evil.invalid/",
+        "ws://private-user:private-password@127.0.0.1/",
+        "ws://127.0.0.1:bad/",
+        "https://127.0.0.1/",
+    ],
+)
+@pytest.mark.parametrize("token", [None, "private-token"])
+def test_nonlocal_or_invalid_uri_is_rejected_without_disclosing_credentials(
+    tmp_path, monkeypatch, capsys, uri, token
+):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    if token is not None:
+        monkeypatch.setenv("STT_WS_TOKEN", token)
+    else:
+        monkeypatch.delenv("STT_WS_TOKEN", raising=False)
+
+    async def connect(self):
+        pytest.fail("connection attempted for a disallowed URI")
+
+    monkeypatch.setattr(B.TranscriptionClient, "connect", connect)
+    assert B.main(_measure_argv(corpus, artifact, out, uri)) == 1
+    report = json.loads(out.read_text())
+    assert report["status"] == "failed"
+    assert "loopback" in report["error"]
+    written = out.read_text() + capsys.readouterr().err
+    assert all(
+        value not in written for value in ("private-user", "private-password", "private-token")
+    )
+
+
+def test_connection_exceptions_are_redacted(tmp_path, monkeypatch, capsys):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    monkeypatch.setenv("STT_WS_TOKEN", "private-token")
+
+    async def connect(self):
+        raise InvalidURI("ws://127.0.0.1/?secret=private-token", "private detail")
+
+    monkeypatch.setattr(B.TranscriptionClient, "connect", connect)
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    written = out.read_text() + capsys.readouterr().err
+    assert "connection" in written
+    assert "private-token" not in written
+    assert "private detail" not in written
 
 
 @pytest.mark.asyncio
@@ -247,6 +439,120 @@ async def test_measure_round_trips_real_server_events(tmp_path):
         (sample,) = report["samples"]
         assert sample["word_edits"] == 0
         assert sample["ttft_ms"] >= 0
+    finally:
+        await server.shutdown()
+
+
+def _measure_args(uri, corpus):
+    return argparse.Namespace(
+        backend="echo", model=None, uri=uri, corpus=corpus, warmups=1, timeout=3
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("creation_alias", [False, True])
+@pytest.mark.parametrize("update_alias", [False, True])
+@pytest.mark.parametrize("canonical_update", [False, True])
+async def test_measure_consumes_canonical_events_with_optional_aliases(
+    tmp_path, monkeypatch, creation_alias, update_alias, canonical_update
+):
+    _write_corpus(tmp_path)
+    monkeypatch.delenv("STT_WS_TOKEN", raising=False)
+
+    async def handler(ws):
+        async def send(kind, **payload):
+            await ws.send(json.dumps(event(kind, **payload)))
+
+        await send(P.EVT_SERVER_HELLO, backend={"name": "echo", "model": None})
+        await send(P.EVT_SESSION_CREATED)
+        if creation_alias:
+            await send(P.EVT_TRANSCRIPTION_SESSION_CREATED)
+        assert json.loads(await ws.recv())["type"] == P.EVT_SESSION_UPDATE
+        session = {"input_audio_transcription": {"language": "en"}}
+        if canonical_update:
+            await send(P.EVT_SESSION_UPDATED, session=session)
+        if update_alias:
+            await send(P.EVT_TRANSCRIPTION_SESSION_UPDATED, session=session)
+        if not canonical_update:
+            return
+        for _ in range(2):
+            assert isinstance(await ws.recv(), bytes)
+            assert json.loads(await ws.recv())["type"] == P.EVT_AUDIO_COMMIT
+            await send(P.EVT_AUDIO_COMMITTED, item_id="item")
+            await send(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript="echo 200")
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        report = {"samples": []}
+        args = _measure_args(f"ws://127.0.0.1:{port}", tmp_path)
+        if canonical_update:
+            await B._measure(args, report)
+            assert report["samples"][0]["word_edits"] == 0
+        else:
+            with pytest.raises(B.BenchmarkError):
+                await B._measure(args, report)
+            assert report["samples"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("form", ["same-origin", "other-loopback"])
+async def test_measure_never_follows_redirects(tmp_path, monkeypatch, form):
+    _write_corpus(tmp_path)
+    monkeypatch.setenv("STT_WS_TOKEN", "test-loopback-token")
+    requests = []
+
+    async def handler(ws):
+        await ws.wait_closed()
+
+    def record(connection, request):
+        requests.append((request.path, request.headers.get("Authorization")))
+
+    async with serve(handler, "127.0.0.1", 0, process_request=record) as target:
+        port = target.sockets[0].getsockname()[1]
+
+        def redirect(connection, request):
+            record(connection, request)
+            if request.path != "/redirected":
+                response = connection.respond(http.HTTPStatus.TEMPORARY_REDIRECT, "redirect")
+                response.headers["Location"] = (
+                    "/redirected" if form == "same-origin" else f"ws://127.0.0.1:{port}/redirected"
+                )
+                return response
+
+        async with serve(handler, "127.0.0.1", 0, process_request=redirect) as server:
+            origin_port = server.sockets[0].getsockname()[1]
+            args = _measure_args(f"ws://127.0.0.1:{origin_port}", tmp_path)
+            with pytest.raises((B.BenchmarkError, TimeoutError)):
+                await B._measure(args, {"samples": []})
+    assert requests == [("/", "Bearer test-loopback-token")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1"])
+async def test_measure_bypasses_ambient_proxy(tmp_path, monkeypatch, host):
+    _write_corpus(tmp_path)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("STT_WS_TOKEN", raising=False)
+    requests = []
+
+    async def proxy(reader, writer):
+        requests.append(await reader.read(4096))
+        writer.close()
+        await writer.wait_closed()
+
+    server = TranscriptionServer(EchoBackend(), ServerConfig(host=host, port=0))
+    await server.start()
+    try:
+        async with await asyncio.start_server(proxy, "127.0.0.1", 0) as trap:
+            port = trap.sockets[0].getsockname()[1]
+            monkeypatch.setenv("ws_proxy", f"http://127.0.0.1:{port}")
+            address = f"[{host}]" if ":" in host else host
+            args = _measure_args(f"ws://{address}:{server.listening_port()}", tmp_path)
+            report = {"samples": []}
+            await B._measure(args, report)
+            assert report["samples"][0]["word_edits"] == 0
+            assert requests == []
     finally:
         await server.shutdown()
 

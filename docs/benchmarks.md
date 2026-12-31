@@ -59,8 +59,10 @@ running on port 10165 with the default pack. Set `MODEL_DIR` from the `path`
 in the JSON `check` event with `cached: true`.
 
 ```bash
-MODEL_DIR=$(uv run --no-sync python -m stt_server prefetch --backend tinyasr --check --json |
+MODEL_DIR=$(.venv-tinyasr/bin/python -P -m stt_server prefetch --backend tinyasr --check --json |
   jq -er 'select(.event == "check" and .cached == true) | .path')
+SERVER_BUILD=$(.venv-tinyasr/bin/python -P -c \
+  'from importlib.metadata import version; print("pipecat-local-stt-server==" + version("pipecat-local-stt-server"))')
 ```
 
 If this produces no path, prefetch the TinyASR pack and repeat the check.
@@ -68,38 +70,47 @@ Prefetch's `--check` can exit successfully even when the pack is missing.
 
 ```bash
 BENCH=scripts/benchmark_asr_year_end.py
+REPORT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/stt-year-end.XXXXXX")
 uv run --no-sync python "$BENCH" measure \
   --backend tinyasr --model TelegramMessenger/TinyASR --label "TinyASR INT4" \
-  --uri ws://127.0.0.1:10165 --corpus /path/to/corpus --out /tmp/tinyasr.json \
-  --build "$(git rev-parse HEAD)" --machine "Apple M4 Max" \
+  --uri ws://127.0.0.1:10165 --corpus /path/to/corpus --out "$REPORT_DIR/tinyasr.json" \
+  --build "$SERVER_BUILD" --machine "Apple M4 Max" \
   --model-revision 444b8ff30da9237f4b0e9532bf483d158dde40cb \
   --runtime tinyasr=c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
   --artifact "$MODEL_DIR/en-ru-uk.tzf.gz" \
   --artifact "$MODEL_DIR/silero_vad.onnx.gz"
 
-uv run --no-sync python "$BENCH" compare /tmp/tinyasr.json /tmp/parakeet.json
+uv run --no-sync python "$BENCH" compare "$REPORT_DIR/tinyasr.json" "$REPORT_DIR/parakeet.json"
 ```
 
-The runner checks server identity, requests English, and sends each file
-without real-time pacing. It repeats the first clip twice for warm-up, then
+Use a numeric loopback address such as `127.0.0.1` or `[::1]`. The runner
+connects directly, rejects redirects and URI userinfo, and reads an optional
+bearer token from `STT_WS_TOKEN`. It checks server identity, requests English,
+and sends each file without real-time pacing. It repeats the first clip twice for warm-up, then
 measures each clip once. TTFT is elapsed wall-clock time from sending commit
 to receiving the first nonempty text event. These backends currently send
 their first text after the decode finishes. Use p50 and nearest-rank p95 to
 describe the distribution of the observed warm requests. Corpus WER divides
-total word edits by total reference words after lowercasing and stripping
-punctuation except apostrophes. Empty final transcripts contribute all their
-reference words as deletions and have no TTFT sample.
+total word edits by total reference words. It lowercases both texts and splits
+them at runs of characters other than word characters and straight apostrophes.
+For example, `one-two` counts as two words. Empty final transcripts contribute
+all their reference words as deletions and have no TTFT sample.
 
 List the model files the server uses, including required auxiliary models
 and tokenizer files. The runner counts logical file bytes, follows cache
 symlinks, and keeps compressed artifacts at their stored size. Omit runtime
 libraries, documentation, and weights for other configurations. Record the
-exact revisions and runtime versions of the process you start. Reports
-contain timings, counts, and input hashes. A new measurement removes the
-previous report at `--out` before it starts. Input and connection failures
-produce a failed report. `compare` requires successful runs on the same build
-and hardware with matching measurement settings and ordered PCM and reference
-hashes.
+exact revisions and runtime versions of the process you start. Set `--build`
+from the server's installed release version, as above, or use the commit ID
+from the checkout that runs a source-built server. Use that same server release
+or source revision for every configuration you intend to compare.
+
+Reports contain timings, counts, and input hashes. Use a separate output path
+from all corpus and model inputs. After checking those paths, a new measurement
+removes the previous report before it runs and publishes its complete report
+in one operation. A truncated WAV or failed connection produces a failed
+report. `compare` requires successful runs on the same build and hardware with
+matching measurement settings and ordered PCM and reference hashes.
 
 ### Recorded year-end results
 
