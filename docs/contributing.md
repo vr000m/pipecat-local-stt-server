@@ -90,9 +90,9 @@ until worker threads finish. The full contracts are in `stt_server/backend.py`.
 Add module-level `prefetch_specs(model) -> list[SnapshotSpec]`.
 Each `SnapshotSpec.required` entry is checked against the top level of the
 resolved artifact directory. A plain string is one literal file name, never a
-glob or a path. For Hub artifacts under a single subdirectory, declare
-`hub_subdirectory` and use repository-relative `allow_patterns`. Local model
-paths point directly at their artifact directory.
+glob or a path. For fixed Hub filenames under one subdirectory, declare
+`hub_subdirectory` and use repository-relative `allow_patterns`. Local
+model paths point directly at their artifact directory.
 Use `SafetensorsWeights` for weights a loader globs, `FirstExisting` when the
 loader opens the first of several names that exists, `UsableIfPresent` for
 files the loader opens only when they are there, and `RequiredIfConfig` for

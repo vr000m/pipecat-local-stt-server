@@ -11,6 +11,7 @@ import pytest
 from stt_server import _hub, prefetch
 from stt_server.backends import tinyasr as T
 from stt_server.backends._language import UnsupportedLanguageError
+from stt_server.snapshot import SnapshotSpec
 from stt_server.supervise import classify_startup_error
 
 
@@ -18,6 +19,16 @@ def write_assets(path, spec):
     path.mkdir(parents=True, exist_ok=True)
     for name, data in zip(spec.required, (b"recognizer", b"vad"), strict=True):
         (path / name).write_bytes(gzip.compress(data))
+
+
+def test_nested_snapshot_keeps_dynamic_resolution_at_the_hub_root():
+    def weight_files(config):
+        return (config["weights"],)
+
+    args = ("org/repo", None, ("config.json",), ("config.json",), "model", weight_files)
+    assert SnapshotSpec(*args).resolve is weight_files
+    with pytest.raises(ValueError, match="fixed file names"):
+        SnapshotSpec(*args, hub_subdirectory="models")
 
 
 class FakeLibrary:
