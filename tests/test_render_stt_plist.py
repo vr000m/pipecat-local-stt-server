@@ -290,6 +290,25 @@ def test_backend_allowlist_accepts_supported_backends(tmp_path: Path, backend: s
     assert backend in plist["ProgramArguments"]
 
 
+@pytest.mark.parametrize("bad_field", ["library", "pack"])
+def test_tinyasr_agent_requires_usable_artifact_configuration(tmp_path: Path, bad_field: str):
+    library = tmp_path / "libtinyasr.dylib"
+    if bad_field == "pack":
+        library.touch()
+    dst = tmp_path / "tinyasr.plist"
+    result = _run_render(
+        {
+            "BACKEND": "tinyasr",
+            "PIPECAT_STT_TINYASR_LIBRARY": str(library),
+            "PIPECAT_STT_TINYASR_PACK": "../bad" if bad_field == "pack" else "fr-de",
+        },
+        dst,
+    )
+    assert result.returncode != 0
+    assert f"PIPECAT_STT_TINYASR_{bad_field.upper()}" in result.stderr
+    assert not dst.exists()
+
+
 def test_backend_allowlist_rejects_bogus_backend(tmp_path: Path):
     """A backend outside ``_BACKEND_RE`` fails loudly with ``sys.exit(2)``."""
     dst = tmp_path / "bogus.plist"

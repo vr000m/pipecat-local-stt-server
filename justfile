@@ -62,7 +62,8 @@ _resolve backend:
       cohere)   label="pipecat.stt-server.cohere";   bk="cohere" ;;
       kyutai)   label="pipecat.stt-server.kyutai";   bk="kyutai" ;;
       moonshine) label="pipecat.stt-server.moonshine"; bk="moonshine" ;;
-      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine)" >&2; exit 1 ;;
+      tinyasr)   label="pipecat.stt-server.tinyasr";   bk="tinyasr" ;;
+      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine, tinyasr)" >&2; exit 1 ;;
     esac
     # The real installer (not the overridable `script`, which tests point at a
     # delegation stub): its `port` subcommand prints the canonical port and calls
@@ -378,7 +379,8 @@ _agent-python backend:
       cohere)   py={{quote(venv / "bin" / "python")}} ;;
       kyutai)   py={{quote(kyutai_venv / "bin" / "python")}} ;;
       moonshine) py={{quote(venv / "bin" / "python")}} ;;
-      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine)" >&2; exit 1 ;;
+      tinyasr)   py={{quote(venv / "bin" / "python")}} ;;
+      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine, tinyasr)" >&2; exit 1 ;;
     esac
     printf '%s\n' "${PIPECAT_STT_PYTHON:-$py}"
 
@@ -435,7 +437,8 @@ _ensure-extra backend python='' plist='':
       # moonshine also needs the exact pin (backend.start() refuses any other
       # version: an older wheel imports but lacks the API and the model URLs).
       moonshine) extra="moonshine"; probe="import moonshine_voice as m; raise SystemExit(getattr(m, '__version__', None) != '0.1.6')" ;;
-      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine)" >&2; exit 1 ;;
+      tinyasr)   extra="tinyasr";   probe="import huggingface_hub, numpy" ;;
+      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine, tinyasr)" >&2; exit 1 ;;
     esac
     desc=${desc:-$probe}
     if [[ -n "${PIPECAT_STT_SKIP_DEP_SYNC:-}" ]]; then

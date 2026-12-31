@@ -100,6 +100,7 @@ and mlx-audio 0.6.10 (2026-12-11):
 | `cohere` | The 14 codes [below](#cohere) | Yes (`zh-TW` is `zh`) | No | A hint: a wrong one still decoded French audio correctly on Nano. |
 | `kyutai` | Ignores `language` | | | The model handles English and French itself. |
 | `moonshine` | The served languages | Yes | No | Selects that language's model: an English model turns French audio into plausible but wrong English. |
+| `tinyasr` | Languages advertised by the selected pack | Yes | Yes, for a unique match | Runs recognition in the selected language. |
 
 Matching ignores case when exactly one spelling exists (`EN` selects `en`).
 When a checkpoint has two spellings that differ only in case and neither is an
@@ -304,6 +305,47 @@ removing models is the operator's or the supervising tool's job.
 See the [Moonshine latency benchmark](benchmarks.md#moonshine-latency) for the
 command and measured intervals.
 
+### TinyASR
+
+TinyASR runs on CPU and decodes the buffered utterance on commit. It uses
+Telegram's INT4 recognizer pack and Silero voice activity detection through
+the official native runtime.
+
+Build the shared library with Rust and a platform C toolchain, then run the
+remaining commands from this repository's root. Keep the checkout or copy
+the resulting library to a stable path.
+
+```bash
+git clone --filter=blob:none https://github.com/dkaraush/tinyasr.git /tmp/tinyasr-src \
+  --no-checkout
+git -C /tmp/tinyasr-src restore --source c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
+  -- Cargo.toml src
+cargo rustc --manifest-path /tmp/tinyasr-src/Cargo.toml --release --features c-api \
+  --lib --crate-type cdylib
+export PIPECAT_STT_TINYASR_LIBRARY=/tmp/tinyasr-src/target/release/libtinyasr.dylib
+
+uv sync --locked --extra tinyasr --inexact
+uv run --no-sync python -m stt_server prefetch --backend tinyasr
+HF_HUB_OFFLINE=1 uv run --no-sync python -m stt_server serve --backend tinyasr \
+  --host 127.0.0.1 --port 10165
+```
+
+Use `libtinyasr.so` on Linux. The server checks for C ABI version 10 at
+startup. For a persistent service, see [LaunchAgent installation](operations.md#installing-agents).
+
+Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
+such as `fr-de` before running both prefetch and serve. The default is
+`en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
+(`<pack>.tzf.gz`) and `silero_vad.onnx.gz`. To use local files, pass
+`--model /path/to/artifacts` with these files directly in that directory.
+`prefetch --check` checks that both files are readable regular files. Startup also
+decompresses and validates them.
+
+Send a session language supported by the selected pack. The default pack
+accepts `en`, `ru`, and `uk`. An omitted language or `auto` selects English
+when available, or the pack's first advertised language. An unsupported
+explicit language fails the utterance with `backend_error`.
+
 ## Models and revisions
 
 `--model` is passed to the selected backend. When it is unset, the backend uses
@@ -460,44 +502,3 @@ backchannels are not rejected.
 The older `KODA_TEXT_QUALITY_DEGENERATE_*` and
 `KODA_STT_WHISPER_DEGENERATE_*` names remain deprecated compatibility aliases.
 New deployments should use `PIPECAT_STT_WHISPER_DEGENERATE_*`.
-
-## TinyASR
-
-TinyASR runs on CPU and decodes the buffered utterance on commit. It uses
-Telegram's INT4 recognizer pack and Silero voice activity detection through
-the official native runtime.
-
-Build the shared library with Rust and a platform C toolchain, then run the
-remaining commands from this repository's root. Keep the checkout or copy
-the resulting library to a stable path.
-
-```bash
-git clone --filter=blob:none https://github.com/dkaraush/tinyasr.git /tmp/tinyasr-src \
-  --no-checkout
-git -C /tmp/tinyasr-src restore --source c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
-  -- Cargo.toml src
-cargo rustc --manifest-path /tmp/tinyasr-src/Cargo.toml --release --features c-api \
-  --lib --crate-type cdylib
-export PIPECAT_STT_TINYASR_LIBRARY=/tmp/tinyasr-src/target/release/libtinyasr.dylib
-
-uv sync --locked --extra tinyasr --inexact
-uv run --no-sync python -m stt_server prefetch --backend tinyasr
-HF_HUB_OFFLINE=1 uv run --no-sync python -m stt_server serve --backend tinyasr \
-  --host 127.0.0.1 --port 10165
-```
-
-Use `libtinyasr.so` on Linux. The server checks for C ABI version 10 at
-startup. The command starts a directly managed server.
-
-Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
-such as `fr-de` before running both prefetch and serve. The default is
-`en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
-(`<pack>.tzf.gz`) and `silero_vad.onnx.gz`. To use local files, pass
-`--model /path/to/artifacts` with these files directly in that directory.
-`prefetch --check` checks that both files are readable regular files. Startup also
-decompresses and validates them.
-
-Send a session language supported by the selected pack. The default pack
-accepts `en`, `ru`, and `uk`. An omitted language or `auto` selects English
-when available, or the pack's first advertised language. An unsupported
-explicit language fails the utterance with `backend_error`.

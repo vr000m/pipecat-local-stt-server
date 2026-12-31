@@ -50,7 +50,7 @@ RENDERER = REPO_ROOT / "scripts" / "render_stt_plist.py"
 VENV_PYTHON = REPO_ROOT / ".venv" / "bin" / "python"
 
 FAKE_UID = "501"
-BACKENDS = ("whisper", "parakeet", "nemotron", "cohere", "kyutai", "moonshine")
+BACKENDS = ("whisper", "parakeet", "nemotron", "cohere", "kyutai", "moonshine", "tinyasr")
 # backend -> (label, port, installer backend-name)
 EXPECTED = {
     "whisper": ("pipecat.stt-server", 9565, "mlx"),
@@ -59,6 +59,7 @@ EXPECTED = {
     "cohere": ("pipecat.stt-server.cohere", 10065, "cohere"),
     "kyutai": ("pipecat.stt-server.kyutai", 9665, "kyutai"),
     "moonshine": ("pipecat.stt-server.moonshine", 9965, "moonshine"),
+    "tinyasr": ("pipecat.stt-server.tinyasr", 10165, "tinyasr"),
 }
 
 pytestmark = pytest.mark.skipif(
@@ -478,6 +479,10 @@ def _installer_default_port(tmp_path: Path, installer_backend: str) -> tuple[str
         "PIPECAT_STT_PYTHON": str(fake_py),
         "PIPECAT_STT_MODEL": "test/model",
     }
+    if installer_backend == "tinyasr":
+        library = inst / "libtinyasr.dylib"
+        library.touch()
+        env["PIPECAT_STT_TINYASR_LIBRARY"] = str(library)
     res = subprocess.run(
         ["bash", str(INSTALLER), "install"],
         capture_output=True,

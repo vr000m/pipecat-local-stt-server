@@ -122,4 +122,6 @@ Unit-check ABI failure, bad assets, word joining, language selection, cache pari
 
 ## Issues & Solutions
 
+- The full suite exposed an installer contract shared by every registered backend. Added the TinyASR agent on port 10165 and verified that its plist captures the same pack and native library used by serving. The focused installer, renderer, and operator tests passed.
+
 ## Final Results

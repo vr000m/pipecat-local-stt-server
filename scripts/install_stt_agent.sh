@@ -17,8 +17,8 @@
 #                       the agent listens on loopback TCP (the default).
 #   PIPECAT_STT_HOST    loopback host for TCP mode (default: 127.0.0.1)
 #   PIPECAT_STT_PORT    TCP port (default: backend canonical port — whisper/mlx
-#                       9565, kyutai 9665, parakeet 9765, nemotron 9865, moonshine 9965, cohere 10065; the echo
-#                       backend has none and requires an explicit port)
+#                       9565, kyutai 9665, parakeet 9765, nemotron 9865, moonshine 9965,
+#                       cohere 10065, tinyasr 10165; echo requires an explicit port)
 #   PIPECAT_STT_AUTH_TOKEN_FILE  absolute path to a file holding the auth token
 #                       (TCP mode). Raw PIPECAT_STT_AUTH_TOKEN is refused. The
 #                       policy below is stt_server.auth.load_token_file, which
@@ -40,16 +40,18 @@
 #                       (default 30)
 #   PIPECAT_STT_PYTHON  interpreter (default: .venv/bin/python, or
 #                       .venv-kyutai/bin/python for the kyutai backend)
-#   PIPECAT_STT_BACKEND (KODA_STT_BACKEND) backend name: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine (default: mlx)
+#   PIPECAT_STT_BACKEND (KODA_STT_BACKEND) backend name: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine|tinyasr (default: mlx)
 #   PIPECAT_STT_MODEL   (KODA_STT_MODEL)   model id (default: backend-aware — Whisper repo for
 #                       mlx/echo, mlx-community/parakeet-tdt-0.6b-v3 for parakeet,
 #                       mlx-community/nemotron-3.5-asr-streaming-0.6b for nemotron,
 #                       CohereLabs/cohere-transcribe-2.0 for cohere,
 #                       kyutai/stt-1b-en_fr-mlx for kyutai, medium-streaming@en for
-#                       moonshine; spec grammar [<arch>][@<lang>[,<lang>...]])
+#                       moonshine, TelegramMessenger/TinyASR for tinyasr)
 #   PIPECAT_STT_COHERE_TRANSCRIPT_MODE  cohere backend only: clean|verbatim, written into the
 #                       plist so the agent sees it (launchd passes no other environment).
 #                       Anything else fails the install; ignored for other backends.
+#   PIPECAT_STT_TINYASR_LIBRARY  absolute shared library path for tinyasr
+#   PIPECAT_STT_TINYASR_PACK     TinyASR pack filename stem (default: en-ru-uk)
 #
 # Two-agent install recipe (run Whisper and Parakeet ASR side by side). The
 # default transport is loopback TCP on the backend's canonical port:
@@ -148,6 +150,8 @@ elif [[ "$BACKEND" == "kyutai" ]]; then
     DEFAULT_MODEL="kyutai/stt-1b-en_fr-mlx"
 elif [[ "$BACKEND" == "moonshine" ]]; then
     DEFAULT_MODEL="medium-streaming@en"
+elif [[ "$BACKEND" == "tinyasr" ]]; then
+    DEFAULT_MODEL="TelegramMessenger/TinyASR"
 else
     DEFAULT_MODEL="mlx-community/whisper-large-v3-turbo"
 fi
@@ -171,6 +175,7 @@ canonical_port() {
     nemotron) echo 9865 ;;
     moonshine) echo 9965 ;;
     cohere) echo 10065 ;;
+    tinyasr) echo 10165 ;;
     *) return 1 ;;
     esac
 }
@@ -199,7 +204,7 @@ cmd="${1:-install}"
 # nothing on stdout, for a backend that has no canonical port.
 if [[ "$cmd" == "port" ]]; then
     if ! canonical_port "${2:-$BACKEND}"; then
-        echo "error: backend '${2:-$BACKEND}' has no canonical port (backends with one: mlx|kyutai|parakeet|nemotron|moonshine|cohere)" >&2
+        echo "error: backend '${2:-$BACKEND}' has no canonical port (backends with one: mlx|kyutai|parakeet|nemotron|moonshine|cohere|tinyasr)" >&2
         exit 1
     fi
     exit 0
@@ -626,9 +631,9 @@ validate_socket_path() {
 render_plist() {
     # Same names as the renderer's _BACKEND_RE; fail here, before any mkdir.
     case "$BACKEND" in
-    echo | mlx | parakeet | nemotron | cohere | kyutai | moonshine) : ;;
+    echo | mlx | parakeet | nemotron | cohere | kyutai | moonshine | tinyasr) : ;;
     *)
-        echo "error: unknown backend '$BACKEND' (valid: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine)" >&2
+        echo "error: unknown backend '$BACKEND' (valid: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine|tinyasr)" >&2
         exit 2
         ;;
     esac

@@ -213,6 +213,22 @@ against 0.07 s recorded; the clip text differs, so the two are not comparable):
 | `cohere` Nano | 0.03 s | 0.06 s | 0.20 s |
 | `nemotron` (one-shot) | 0.07 s | 0.12 s | 0.42 s |
 
+## TinyASR live check
+
+[Build the native library and prefetch the English pack](backends.md#tinyasr),
+then start the server offline on port 10165. Use an English WAV at 16 kHz in
+mono PCM16 format.
+
+```bash
+uv run --no-sync python -m stt_server.examples.file_stream \
+  --host 127.0.0.1 --port 10165 path/to/english.wav
+```
+
+Expect a nonempty transcript. To check language rejection with the default
+`en-ru-uk` pack, call `client.update_session(language="de")` in a Python
+[client session](integration.md#client-usage) before committing the clip.
+Expect `transcription.failed` with `backend_error`.
+
 ## References
 
 <a id="timeouts-and-interruption"></a>
@@ -234,11 +250,3 @@ See [Benchmarks](benchmarks.md) for the
 [Whisper–Parakeet comparison](benchmarks.md#ab-benchmark-whisper-vs-parakeet),
 [Cohere decode timings](benchmarks.md#cohere-decode-timings), and
 [Nemotron decode timings](benchmarks.md#nemotron-decode-timings).
-
-## TinyASR live check
-
-[Build the native library and prefetch the model](backends.md#tinyasr), then
-start the server with `HF_HUB_OFFLINE=1`. Send a recorded 16 kHz mono PCM16 WAV
-through the [file client](integration.md#client-usage) with the selected pack's
-language. Expect a nonempty `transcription.completed` for intelligible speech
-and `transcription.failed` with `backend_error` for an unsupported language.

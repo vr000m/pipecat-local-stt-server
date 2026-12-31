@@ -31,9 +31,16 @@ see [Kyutai](#kyutai-agent-and-its-own-venv). Set
 A bare `uv sync` or `uv run` can remove extras, so use `uv run --no-sync`
 for commands in an existing environment.
 
-Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, or `moonshine` to
-install another backend. The [port table](#per-backend-port-convention) lists
-their endpoints. Each install starts that agent.
+Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, `moonshine`,
+or `tinyasr` to install another backend. The
+[port table](#per-backend-port-convention) lists their endpoints. Each install
+starts that agent.
+
+For TinyASR, [build the shared library and prefetch the pack](backends.md#tinyasr)
+first. Export `PIPECAT_STT_TINYASR_LIBRARY` with the absolute path to the library
+in a persistent directory and optionally set `PIPECAT_STT_TINYASR_PACK`. The
+installer saves both values in the LaunchAgent. Rerun `just stt-install tinyasr`
+to change the library or pack.
 
 A cold start can spend minutes downloading weights. Prefetch first so a
 launch failure does not repeat that work under launchd's restart policy. See
@@ -97,6 +104,7 @@ by choosing its endpoint.
 | kyutai | `pipecat.stt-server.kyutai` | 9665 |
 | moonshine | `pipecat.stt-server.moonshine` | 9965 |
 | cohere | `pipecat.stt-server.cohere` | 10065 |
+| tinyasr | `pipecat.stt-server.tinyasr` | 10165 |
 
 Agents bind loopback TCP (`127.0.0.1:<port>`) by default. A Unix socket is
 opt-in: set `PIPECAT_STT_SOCKET` when running `just stt-install` (see

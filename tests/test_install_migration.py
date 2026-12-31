@@ -1901,6 +1901,10 @@ def test_installer_backend_allowlist_equals_renderer(tmp_path: Path, backend: st
         "PIPECAT_STT_PORT": "9123",
         "PIPECAT_STT_LOG_DIR": str(log_dir),
     }
+    if backend == "tinyasr":
+        library = tmp_path / "libtinyasr.dylib"
+        library.touch()
+        env["PIPECAT_STT_TINYASR_LIBRARY"] = str(library)
     r = _run_install(tmp_path, stub_dir, env_overrides=env)
     if backend in _renderer_backends():
         assert r.returncode == 0, f"{backend}: stdout={r.stdout!r} stderr={r.stderr!r}"
@@ -2776,3 +2780,26 @@ def test_moonshine_default_model_install(tmp_path: Path):
     r = _run_install(tmp_path, stub_dir, env_overrides={"PIPECAT_STT_BACKEND": "moonshine"})
     assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
     assert _flag(_rendered(home)["ProgramArguments"], "--model") == "medium-streaming@en"
+
+
+def test_tinyasr_agent_retains_selected_artifacts(tmp_path: Path):
+    from stt_server.backends import DEFAULT_TINYASR_MODEL
+
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    library = tmp_path / "libtinyasr.dylib"
+    library.touch()
+    r = _run_install(
+        tmp_path,
+        stub_dir,
+        env_overrides={
+            "PIPECAT_STT_BACKEND": "tinyasr",
+            "PIPECAT_STT_TINYASR_LIBRARY": str(library),
+            "PIPECAT_STT_TINYASR_PACK": "fr-de",
+        },
+    )
+    assert r.returncode == 0, r.stderr
+    plist = _rendered(tmp_path / "home")
+    assert _flag(plist["ProgramArguments"], "--model") == DEFAULT_TINYASR_MODEL
+    assert _flag(plist["ProgramArguments"], "--port") == "10165"
+    assert plist["EnvironmentVariables"]["PIPECAT_STT_TINYASR_LIBRARY"] == str(library)
+    assert plist["EnvironmentVariables"]["PIPECAT_STT_TINYASR_PACK"] == "fr-de"

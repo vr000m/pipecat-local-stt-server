@@ -22,6 +22,7 @@ token is never read from the environment: ``PIPECAT_STT_AUTH_TOKEN`` /
 For the cohere backend only, ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE`` (``clean`` or
 ``verbatim``) is written into the plist's ``EnvironmentVariables``; any other value
 is refused.
+For TinyASR, the shared library and selected pack are recorded together.
 """
 
 from __future__ import annotations
@@ -206,6 +207,17 @@ def main() -> None:
                     file=sys.stderr,
                 )
                 sys.exit(2)
+    tinyasr_env: dict[str, str] = {}
+    if backend == "tinyasr":
+        from stt_server.backends.tinyasr import LIBRARY_ENV, PACK_ENV, selected_pack
+
+        library = _require(LIBRARY_ENV, os.environ.get(LIBRARY_ENV), _ABSPATH_RE, "absolute path")
+        if not Path(library).is_file():
+            sys.exit(f"error: {LIBRARY_ENV} must name an existing shared library file")
+        try:
+            tinyasr_env = {LIBRARY_ENV: library, PACK_ENV: selected_pack()}
+        except ConfigError as exc:
+            sys.exit(f"error: {exc}")
     home = _require("HOME", os.environ.get("HOME"), _ABSPATH_RE, "absolute path")
     log_dir = _require("LOG_DIR", os.environ.get("LOG_DIR"), _ABSPATH_RE, "absolute path")
     plist_dst = _require("PLIST_DST", os.environ.get("PLIST_DST"), _ABSPATH_RE, "absolute path")
@@ -233,6 +245,7 @@ def main() -> None:
         "EnvironmentVariables": {
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
             "HOME": home,
+            **tinyasr_env,
         },
         "StandardOutPath": str(Path(log_dir) / f"{basename}.log"),
         "StandardErrorPath": str(Path(log_dir) / f"{basename}.err"),

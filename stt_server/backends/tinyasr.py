@@ -29,11 +29,17 @@ ABI_VERSION = 10
 _ERROR_BYTES = 512
 
 
-def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
-    repo = model or DEFAULT_TINYASR_MODEL
+def selected_pack() -> str:
+    """The pack used by prefetch, serving, and the LaunchAgent renderer."""
     pack = os.environ.get(PACK_ENV, DEFAULT_PACK)
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", pack):
         raise ConfigError(f"{PACK_ENV} must be a TinyASR pack name, such as {DEFAULT_PACK}")
+    return pack
+
+
+def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
+    repo = model or DEFAULT_TINYASR_MODEL
+    pack = selected_pack()
     required = (f"{pack}.tzf.gz", VAD_FILE)
     return [
         SnapshotSpec(
