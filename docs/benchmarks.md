@@ -5,6 +5,8 @@ Nemotron results describe specific environments and clips.
 
 - [Dependency update regression check](#dependency-update-regression-check)
   compares repeated ASR decodes across lockfiles.
+- [2026 year-end ASR comparison](#2026-year-end-asr-comparison) reports
+  corpus WER, commit-to-first-text latency, and model artifact size.
 - [Whisper versus Parakeet](#ab-benchmark-whisper-vs-parakeet) measures word
   error rate and commit-to-result latency across two live servers.
 - [Moonshine latency](#moonshine-latency) measures paced commit-to-result
@@ -45,6 +47,49 @@ more than both 10% and 20 ms. RSS fails when it rises by more than both 10%
 and 64 MiB. Compare exits 1 for a regression and 2 for invalid inputs.
 Repeat flagged cases in alternating order on an idle machine to check that a
 slowdown persists. Keep the JSON reports with the source WAVs.
+
+## 2026 year-end ASR comparison
+
+Use [the year-end benchmark](../scripts/benchmark_asr_year_end.py) to compare
+local WebSocket servers one at a time on the same 16 kHz mono PCM16 WAVs and
+same-stem text references. Start each server with the backend, model, and
+runtime you intend to measure. For Kyutai, use its separate locked Python
+3.12 environment. The example assumes the [TinyASR server](backends.md#tinyasr)
+is running on port 10165 and `MODEL_DIR` is the artifact directory reported
+by `prefetch --backend tinyasr --check`.
+
+```bash
+BENCH=scripts/benchmark_asr_year_end.py
+uv run --no-sync python "$BENCH" measure \
+  --backend tinyasr --model TelegramMessenger/TinyASR --label "TinyASR INT4" \
+  --uri ws://127.0.0.1:10165 --corpus /path/to/corpus --out /tmp/tinyasr.json \
+  --build "$(git rev-parse HEAD)" --machine "Apple M4 Max" \
+  --model-revision 444b8ff30da9237f4b0e9532bf483d158dde40cb \
+  --runtime tinyasr=c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
+  --artifact "$MODEL_DIR/en-ru-uk.tzf.gz" \
+  --artifact "$MODEL_DIR/silero_vad.onnx.gz"
+
+uv run --no-sync python "$BENCH" compare /tmp/tinyasr.json /tmp/parakeet.json
+```
+
+The runner checks server identity, requests English, and sends each file
+without real-time pacing. It repeats the first clip twice for warm-up, then
+measures each clip once. TTFT is elapsed wall-clock time from sending commit
+to receiving the first nonempty text event. These backends currently send
+their first text after the decode finishes. Use p50 and nearest-rank p95 to
+describe the distribution of the observed warm requests. Corpus WER divides
+total word edits by total reference words after lowercasing and stripping
+punctuation except apostrophes. Empty final transcripts contribute all their
+reference words as deletions and have no TTFT sample.
+
+List the model files the server uses, including required auxiliary models
+and tokenizer files. The runner counts logical file bytes, follows cache
+symlinks, and keeps compressed artifacts at their stored size. Omit runtime
+libraries, documentation, and weights for other configurations. Record the
+exact revisions and runtime versions of the process you start. Reports
+contain timings, counts, and input hashes. `compare` requires successful
+runs on the same build and hardware with matching measurement settings and
+ordered PCM and reference hashes.
 
 ## A/B benchmark: Whisper vs Parakeet
 

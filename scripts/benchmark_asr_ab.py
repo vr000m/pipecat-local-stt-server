@@ -112,17 +112,10 @@ def _normalize(text: str) -> list[str]:
     return [w for w in _WORD_RE.split(text.lower()) if w]
 
 
-def word_error_rate(reference: str, hypothesis: str) -> float:
-    """Levenshtein-based WER = (S + D + I) / N over whitespace-ish tokens.
-
-    Returns 0.0 when the reference is empty and the hypothesis is also empty;
-    returns 1.0 when the reference is empty but the hypothesis is not (pure
-    insertions, undefined denominator — treated as a full miss).
-    """
+def word_edit_counts(reference: str, hypothesis: str) -> tuple[int, int]:
+    """Return the Levenshtein word edit count and reference word count."""
     ref = _normalize(reference)
     hyp = _normalize(hypothesis)
-    if not ref:
-        return 0.0 if not hyp else 1.0
     # Classic edit-distance DP over the two token sequences.
     prev = list(range(len(hyp) + 1))
     for i, r in enumerate(ref, start=1):
@@ -137,7 +130,13 @@ def word_error_rate(reference: str, hypothesis: str) -> float:
                 )
             )
         prev = curr
-    return prev[-1] / len(ref)
+    return prev[-1], len(ref)
+
+
+def word_error_rate(reference: str, hypothesis: str) -> float:
+    """Return WER, treating insertions against an empty reference as a full miss."""
+    edits, words = word_edit_counts(reference, hypothesis)
+    return edits / words if words else float(edits > 0)
 
 
 # ---------------------------------------------------------------------------
