@@ -3,9 +3,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import copy
+import json
 import wave
 
 import pytest
+from websockets.exceptions import ConnectionClosedError, InvalidHandshake
 
 from scripts import benchmark_asr_year_end as B
 from stt_server import protocol as P
@@ -146,6 +148,79 @@ def test_compare_rejects_ineligible_or_mismatched_reports(change):
         altered[change] = "changed"
     with pytest.raises(B.BenchmarkError):
         B._compare([original, altered])
+
+
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        ("missing corpus", "corpus directory not found"),
+        ("invalid WAV", "clip.wav: invalid WAV"),
+        ("invalid URI", "isn't a valid URI"),
+        (InvalidHandshake("HTTP 403"), "HTTP 403"),
+        (ConnectionClosedError(None, None), "no close frame"),
+        (KeyboardInterrupt(), None),
+    ],
+)
+def test_failed_rerun_invalidates_previous_success(tmp_path, monkeypatch, failure, error):
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(_report()))
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    corpus = tmp_path / "corpus"
+    if failure != "missing corpus":
+        corpus.mkdir()
+        wav_path = corpus / "clip.wav"
+        if failure == "invalid WAV":
+            wav_path.touch()
+        else:
+            with wave.open(str(wav_path), "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                wav.writeframes(b"\0\0")
+        (corpus / "clip.txt").write_text("reference")
+
+    if isinstance(failure, BaseException):
+
+        async def fail(*args):
+            assert not out.exists()
+            raise failure
+
+        monkeypatch.setattr(B, "_measure", fail)
+
+    argv = [
+        "measure",
+        "--backend",
+        "echo",
+        "--model",
+        "test",
+        "--label",
+        "test",
+        "--uri",
+        "not-a-uri",
+        "--model-revision",
+        "test",
+        "--machine",
+        "test",
+        "--build",
+        "test",
+        "--runtime",
+        "test",
+        "--corpus",
+        str(corpus),
+        "--out",
+        str(out),
+        "--artifact",
+        str(artifact),
+    ]
+    if isinstance(failure, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            B.main(argv)
+        assert not out.exists()
+    else:
+        assert B.main(argv) == 1
+        report = json.loads(out.read_text())
+        assert report["status"] == "failed"
+        assert error in report["error"]
+    assert B.main(["compare", str(out), str(out)]) == 1
 
 
 @pytest.mark.asyncio

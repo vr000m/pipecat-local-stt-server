@@ -123,6 +123,7 @@ Unit-check ABI failure, bad assets, word joining, language selection, cache pari
 ## Issues & Solutions
 
 - The full suite exposed an installer contract shared by every registered backend. Added the TinyASR agent on port 10165 and verified that its plist captures the same pack and native library used by serving. The focused installer, renderer, and operator tests passed.
+- 2026-12-31 review follow-up. Install and enable now check the native ABI using the agent's interpreter and library setting. A cancelled decode stops before the next native piece. After shutdown detaches a borrowed model, the worker frees the file and model before it releases the in-flight guard. The benchmark removes old output before measuring so comparison rejects failed and interrupted reruns. The benchmark guide shows how to extract the cached artifact path.
 
 ## Final Results
 

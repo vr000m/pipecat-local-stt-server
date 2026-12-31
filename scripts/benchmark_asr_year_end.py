@@ -10,10 +10,13 @@ import os
 import platform
 import sys
 import time
+import wave
 from collections.abc import AsyncIterator
-from math import ceil
+from math import ceil, isfinite
 from pathlib import Path
 from statistics import median
+
+from websockets.exceptions import WebSocketException
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO_ROOT))
@@ -86,10 +89,19 @@ async def _utterance(
 
 
 async def _measure(args: argparse.Namespace, report: dict) -> None:
+    try:
+        corpus = load_corpus(args.corpus, allow_pii=False)
+    except SystemExit as exc:
+        raise BenchmarkError(str(exc)) from exc
     clips = []
-    for clip in load_corpus(args.corpus, allow_pii=False):
+    for clip in corpus:
         ref = clip.reference or ""
-        pcm = _read_wav_pcm16(clip.audio_path)
+        try:
+            pcm = _read_wav_pcm16(clip.audio_path)
+        except (EOFError, wave.Error) as exc:
+            raise BenchmarkError(
+                f"{clip.audio_path}: invalid WAV ({exc or 'unexpected EOF'})"
+            ) from exc
         _, words = word_edit_counts(ref, "")
         if not words or not pcm or len(pcm) > P.MAX_UNCOMMITTED_BYTES:
             raise BenchmarkError(
@@ -184,6 +196,9 @@ def _compare(reports: list[dict]) -> list[tuple[str, dict]]:
 
 
 def _measure_command(args: argparse.Namespace) -> int:
+    # Invalidate the old report before validation or transport work. An interruption
+    # or unexpected exception can then leave only a missing or incomplete report.
+    args.out.unlink(missing_ok=True)
     report = {
         "schema": SCHEMA,
         "status": "failed",
@@ -204,11 +219,13 @@ def _measure_command(args: argparse.Namespace) -> int:
         "samples": [],
     }
     try:
+        if args.warmups < 1 or not isfinite(args.timeout) or args.timeout <= 0:
+            raise BenchmarkError("warm-ups and timeout must be positive and finite")
         report["artifacts"] = _artifact_inventory(args.artifact)
         asyncio.run(_measure(args, report))
         report["summary"] = _summarize(report)
         report["status"] = "ok"
-    except (BenchmarkError, OSError, RuntimeError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError, WebSocketException) as exc:
         report["error"] = "server timed out" if isinstance(exc, TimeoutError) else str(exc)
         print(report["error"], file=sys.stderr)
     args.out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -235,8 +252,6 @@ def main(argv: list[str] | None = None) -> int:
     compare.add_argument("reports", type=Path, nargs="+")
     args = parser.parse_args(argv)
     if args.command == "measure":
-        if args.warmups < 1 or args.timeout <= 0:
-            parser.error("warm-ups and timeout must be positive")
         return _measure_command(args)
 
     try:

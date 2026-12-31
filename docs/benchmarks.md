@@ -54,9 +54,17 @@ Use [the year-end benchmark](../scripts/benchmark_asr_year_end.py) to compare
 local WebSocket servers one at a time on the same 16 kHz mono PCM16 WAVs and
 same-stem text references. Start each server with the backend, model, and
 runtime you intend to measure. For Kyutai, use its separate locked Python
-3.12 environment. The example assumes the [TinyASR server](backends.md#tinyasr)
-is running on port 10165 and `MODEL_DIR` is the artifact directory reported
-by `prefetch --backend tinyasr --check`.
+3.12 environment. The example assumes [TinyASR](backends.md#tinyasr) is
+running on port 10165 with the default pack. Set `MODEL_DIR` from the `path`
+in the JSON `check` event with `cached: true`.
+
+```bash
+MODEL_DIR=$(uv run --no-sync python -m stt_server prefetch --backend tinyasr --check --json |
+  jq -er 'select(.event == "check" and .cached == true) | .path')
+```
+
+If this produces no path, prefetch the TinyASR pack and repeat the check.
+Prefetch's `--check` can exit successfully even when the pack is missing.
 
 ```bash
 BENCH=scripts/benchmark_asr_year_end.py
@@ -87,9 +95,11 @@ and tokenizer files. The runner counts logical file bytes, follows cache
 symlinks, and keeps compressed artifacts at their stored size. Omit runtime
 libraries, documentation, and weights for other configurations. Record the
 exact revisions and runtime versions of the process you start. Reports
-contain timings, counts, and input hashes. `compare` requires successful
-runs on the same build and hardware with matching measurement settings and
-ordered PCM and reference hashes.
+contain timings, counts, and input hashes. A new measurement removes the
+previous report at `--out` before it starts. Input and connection failures
+produce a failed report. `compare` requires successful runs on the same build
+and hardware with matching measurement settings and ordered PCM and reference
+hashes.
 
 ### Recorded year-end results
 
