@@ -44,8 +44,13 @@ the release wheel.
 PIPECAT_STT_PYTHON="$PWD/.venv-tinyasr/bin/python" just stt-install tinyasr
 ```
 
-The installer records the pack and any explicit `PIPECAT_STT_TINYASR_LIBRARY`
-override. Rerun the install to change those settings.
+`just stt-install tinyasr` and `just stt-enable tinyasr` check that the
+agent's Python can load the TinyASR ABI before starting the agent. If the
+check fails, install the release wheel in that interpreter or set
+`PIPECAT_STT_TINYASR_LIBRARY` to the absolute path of an ABI 10 shared
+library when installing. The installer records the pack and any library
+override in the plist. Enable checks the library using the saved override
+when present. Rerun the install to change either setting.
 
 A cold start can spend minutes downloading weights. Prefetch first so a
 launch failure does not repeat that work under launchd's restart policy. See

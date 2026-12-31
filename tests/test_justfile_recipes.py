@@ -1231,7 +1231,8 @@ def test_consumers_read_the_plist_by_field_name():
         if ln.lstrip().startswith("#") or ln.startswith("_plist_field"):
             continue
         assert re.search(
-            r'_plist_field "\$plist" (host|port|socket-path|auth-token-file|interpreter)\b', ln
+            r'_plist_field "\$plist" (host|port|socket-path|auth-token-file|interpreter|tinyasr-library)\b',
+            ln,
         ), ln
     reader_line = next(
         ln for ln in JUSTFILE.read_text().splitlines() if "read_stt_plist.py" in ln and "exec" in ln
@@ -1956,6 +1957,54 @@ def _logging_python(path: Path, log: Path, rc: int) -> Path:
         path, f"#!/usr/bin/env bash\nprintf 'python %s\\n' \"$*\" >> {log!s}\nexit {rc}\n"
     )
     return path
+
+
+@pytest.mark.parametrize("recipe", ["stt-install", "stt-enable"])
+@pytest.mark.parametrize("library", ["", "/native/bad.dylib", "/native/valid library.dylib"])
+def test_tinyasr_agent_requires_the_configured_native_runtime(tmp_path, recipe, library):
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    home = _home_with_agents(tmp_path, [])
+    fake_script, env_log = _delegation_stub(tmp_path)
+    probe_log = tmp_path / "runtime.log"
+    py = tmp_path / "agent-python"
+    _write_executable(
+        py,
+        f"""#!/usr/bin/env bash
+if [[ "$*" == *"import huggingface_hub, numpy"* ]]; then exit 0; fi
+[[ "$1 $2 $3" == "-E -P -c" && "$4" == *"_load_library()"* ]] || exit 2
+printf '%s' "$PIPECAT_STT_TINYASR_LIBRARY" > '{probe_log}'
+[[ "$PIPECAT_STT_TINYASR_LIBRARY" == '/native/valid library.dylib' ]]
+""",
+    )
+    env = {
+        "PIPECAT_STT_SKIP_DEP_SYNC": "",
+        "PIPECAT_STT_PYTHON": str(py),
+        "PIPECAT_STT_TINYASR_LIBRARY": library,
+    }
+    if recipe == "stt-enable":
+        plist = _write_agent_plist(home, EXPECTED["tinyasr"][0], py)
+        data = plistlib.loads(plist.read_bytes())
+        if library:
+            data["EnvironmentVariables"] = {"PIPECAT_STT_TINYASR_LIBRARY": library}
+        plist.write_bytes(plistlib.dumps(data))
+        env["PIPECAT_STT_PYTHON"] = str(tmp_path / "wrong-python")
+        env["PIPECAT_STT_TINYASR_LIBRARY"] = "/wrong/caller.dylib"
+
+    result = _run_just(
+        [f"script={fake_script}", recipe, "tinyasr"], home=home, stub_dir=stub_dir, extra_env=env
+    )
+    assert probe_log.read_text() == library
+    ready = library == "/native/valid library.dylib"
+    assert (result.returncode == 0) == ready, result.stderr
+    assert not _uv_calls(argv_log)
+    if recipe == "stt-install":
+        assert ("CMD=install" in _read(env_log)) == ready
+    else:
+        assert (
+            any(line.startswith("launchctl bootstrap") for line in _argv_lines(argv_log)) == ready
+        )
+    if not ready:
+        assert "docs/operations.md#installing-agents" in result.stderr
 
 
 # stt-enable re-loads an EXISTING plist, so the interpreter launchd will run is

@@ -7,8 +7,9 @@ Usage:
     read_stt_plist.py --has-auth PLIST             # exit 0: requires a token; 3: no token; else: error
 
 NAME is one of ``host``, ``port``, ``socket-path``, ``auth-token-file`` (the serve
-flags of the same name in ``ProgramArguments``) or ``interpreter``
-(``ProgramArguments[0]``, the program launchd runs). The value is written to
+flags of the same name in ``ProgramArguments``), ``interpreter``
+(``ProgramArguments[0]``, the program launchd runs), or ``tinyasr-library`` (the
+recorded ``PIPECAT_STT_TINYASR_LIBRARY`` override). The value is written to
 stdout exactly, with no trailing newline, and is empty when the plist is absent
 or does not carry it. One field per call, by name: no caller depends on the
 order of anything in the output, and a value can hold any character (a newline
@@ -59,9 +60,10 @@ import stat
 import sys
 
 _FLAGS = ("--host", "--port", "--socket-path", "--auth-token-file")
-# --field NAME -> what it reads: a serve flag ("--NAME"), or the interpreter.
+# --field NAME -> a serve flag ("--NAME") or one of the named plist settings.
 INTERPRETER = "interpreter"
-FIELDS = (*(f[2:] for f in _FLAGS), INTERPRETER)
+TINYASR_LIBRARY = "tinyasr-library"
+FIELDS = (*(f[2:] for f in _FLAGS), INTERPRETER, TINYASR_LIBRARY)
 # The serve flags that take no value; every other ``--flag`` takes one. Pinned to
 # the serve parser by tests/test_justfile_recipes.py.
 _SWITCHES = frozenset({"--supervised", "--help"})
@@ -182,6 +184,11 @@ def read_field(plist: dict, name: str) -> str:
     if name == INTERPRETER:
         args = plist.get("ProgramArguments")
         return str(args[0]) if isinstance(args, list) and args else ""
+    if name == TINYASR_LIBRARY:
+        library = plist.get("EnvironmentVariables", {}).get("PIPECAT_STT_TINYASR_LIBRARY", "")
+        if not isinstance(library, str) or "\0" in library:
+            raise MalformedPlist("invalid PIPECAT_STT_TINYASR_LIBRARY in EnvironmentVariables")
+        return library
     return read_flags(plist).get(f"--{name}", "")
 
 
