@@ -234,3 +234,11 @@ See [Benchmarks](benchmarks.md) for the
 [Whisper–Parakeet comparison](benchmarks.md#ab-benchmark-whisper-vs-parakeet),
 [Cohere decode timings](benchmarks.md#cohere-decode-timings), and
 [Nemotron decode timings](benchmarks.md#nemotron-decode-timings).
+
+## TinyASR live check
+
+[Build the native library and prefetch the model](backends.md#tinyasr), then
+start the server with `HF_HUB_OFFLINE=1`. Send a recorded 16 kHz mono PCM16 WAV
+through the [file client](integration.md#client-usage) with the selected pack's
+language. Expect a nonempty `transcription.completed` for intelligible speech
+and `transcription.failed` with `backend_error` for an unsupported language.

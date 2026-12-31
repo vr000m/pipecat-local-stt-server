@@ -34,6 +34,7 @@ DEFAULT_MOONSHINE_MODEL = "medium-streaming@en"
 # Cohere Transcribe 2 (2B). ``cohere-transcribe-2.0-nano`` (450M) is the small variant.
 DEFAULT_COHERE_MODEL = "CohereLabs/cohere-transcribe-2.0"
 COHERE_NANO_MODEL = "CohereLabs/cohere-transcribe-2.0-nano"
+DEFAULT_TINYASR_MODEL = "TelegramMessenger/TinyASR"
 
 # Hub commit each pinned default loads, so a push to the repo's ``main`` cannot
 # change the weights under a released server. Keyed by the exact repo id: any
@@ -51,6 +52,7 @@ PINNED_REVISIONS: dict[str, str] = {
     # mlx-audio 0.6.10; Nano is pinned too because it is the documented small variant.
     DEFAULT_COHERE_MODEL: "e317dfd3fbb332e2478a9d8f6672a5a73731ce6b",
     COHERE_NANO_MODEL: "bb5db01cc62986c11ea68c7e141ca95a262cc35b",
+    DEFAULT_TINYASR_MODEL: "444b8ff30da9237f4b0e9532bf483d158dde40cb",
 }
 
 
@@ -123,6 +125,7 @@ BACKENDS: dict[str, BackendEntry] = {
         DEFAULT_MOONSHINE_MODEL,
         local_model_paths=False,
     ),
+    "tinyasr": BackendEntry("stt_server.backends.tinyasr", "TinyASRBackend", DEFAULT_TINYASR_MODEL),
 }
 
 

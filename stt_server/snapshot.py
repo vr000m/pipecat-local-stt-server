@@ -386,6 +386,10 @@ class SnapshotSpec:
     #: partial snapshot folder from ``local_files_only=True``.
     required: tuple[RequiredEntry, ...] = ()
     kind: str = "model"
+    #: One directory inside the Hub snapshot that contains the required files.
+    #: Patterns remain relative to the Hub repository. A local model directory
+    #: already points at the files, so the Hub prefix does not apply to it.
+    hub_subdirectory: str | None = None
     #: For repos whose weight filenames live in their own ``config.json`` (Kyutai:
     #: ``moshi_name`` may be a ``.q4``/``.q8`` variant). Called with the parsed
     #: config, it returns the exact filenames to fetch and require, replacing
@@ -423,6 +427,8 @@ class SnapshotSpec:
         # with only one would send the other down the Hugging Face path.
         if (self.check is None) != (self.fetch is None):
             raise ValueError(f"SnapshotSpec {self.repo_id!r}: set both check and fetch, or neither")
+        if self.hub_subdirectory is not None:
+            check_plain_filenames((self.hub_subdirectory,), source="hub_subdirectory")
         _check_required(self.required, source=f"SnapshotSpec {self.repo_id!r}")
 
 

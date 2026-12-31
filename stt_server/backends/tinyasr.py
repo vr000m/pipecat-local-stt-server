@@ -1,0 +1,204 @@
+"""Commit-oriented CPU recognition through TinyASR's official C API."""
+
+from __future__ import annotations
+
+import ctypes
+import gzip
+import json
+import logging
+import os
+import re
+import weakref
+import zlib
+from pathlib import Path
+
+from ..errors import ConfigError
+from ..snapshot import SnapshotSpec, mark_model_invalid
+from . import DEFAULT_TINYASR_MODEL, model_is_local, pinned_revision
+from ._language import LanguageSet, resolve_language
+from ._mlx_loader import resolve_checked
+from ._thread_util import BufferedDecodeStream, DecodeGuardMixin
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_PACK = "en-ru-uk"
+VAD_FILE = "silero_vad.onnx.gz"
+LIBRARY_ENV = "PIPECAT_STT_TINYASR_LIBRARY"
+PACK_ENV = "PIPECAT_STT_TINYASR_PACK"
+ABI_VERSION = 10
+_ERROR_BYTES = 512
+
+
+def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
+    repo = model or DEFAULT_TINYASR_MODEL
+    pack = os.environ.get(PACK_ENV, DEFAULT_PACK)
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", pack):
+        raise ConfigError(f"{PACK_ENV} must be a TinyASR pack name, such as {DEFAULT_PACK}")
+    required = (f"{pack}.tzf.gz", VAD_FILE)
+    return [
+        SnapshotSpec(
+            repo,
+            revision=pinned_revision(repo),
+            required=required,
+            allow_patterns=tuple(f"models/{name}" for name in required),
+            hub_subdirectory="models",
+        )
+    ]
+
+
+def _bind(lib: ctypes.CDLL, name: str, args: tuple, result):
+    try:
+        func = getattr(lib, f"tinyasr_{name}")
+    except AttributeError as exc:
+        raise ConfigError(f"TinyASR library is missing tinyasr_{name}") from exc
+    func.argtypes = args
+    func.restype = result
+    return func
+
+
+def _load_library() -> ctypes.CDLL:
+    configured = os.environ.get(LIBRARY_ENV)
+    if not configured:
+        raise ConfigError(f"set {LIBRARY_ENV} to the path of the TinyASR shared library")
+    try:
+        lib = ctypes.CDLL(str(Path(configured).absolute()))
+    except OSError as exc:
+        raise ConfigError(
+            f"cannot open the TinyASR shared library set by {LIBRARY_ENV}: {exc}"
+        ) from exc
+    version = _bind(lib, "version", (), ctypes.c_uint32)()
+    if version != ABI_VERSION:
+        raise ConfigError(f"TinyASR library ABI {version} is incompatible. Use ABI {ABI_VERSION}.")
+
+    handle, string, size, uint = ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32
+    _bind(lib, "load", (string, size, string, size, string, size), handle)
+    _bind(lib, "free", (handle,), None)
+    _bind(lib, "lang_count", (handle,), uint)
+    _bind(lib, "lang", (handle, uint), string)
+    _bind(lib, "file_new", (handle, string, uint, string, size), handle)
+    _bind(lib, "file_push", (handle, ctypes.POINTER(ctypes.c_float), size), None)
+    _bind(lib, "file_finish", (handle,), None)
+    _bind(lib, "file_next", (handle,), string)
+    _bind(lib, "file_free", (handle,), None)
+    return lib
+
+
+class _NativeModel:
+    def __init__(self, lib: ctypes.CDLL, recognizer: bytes, vad: bytes):
+        error = ctypes.create_string_buffer(_ERROR_BYTES)
+        self.lib = lib
+        self.handle = lib.tinyasr_load(
+            recognizer, len(recognizer), vad, len(vad), error, len(error)
+        )
+        if not self.handle:
+            raise ValueError(error.value.decode("utf-8", errors="replace"))
+        # A decode keeps a strong reference through file_free. If its asyncio
+        # waiter cancels, the native model is freed only after that reference drops.
+        release = weakref.finalize(self, lib.tinyasr_free, self.handle)
+        release.atexit = False  # A daemon worker may still be inside the native API at exit.
+        try:
+            codes = tuple(
+                lib.tinyasr_lang(self.handle, i).decode("utf-8")
+                for i in range(lib.tinyasr_lang_count(self.handle))
+            )
+            if not codes:
+                raise ValueError("model advertises no languages")
+        except (AttributeError, ValueError):
+            release()
+            raise
+        self.languages = LanguageSet(
+            "tinyasr", frozenset(codes), cut_region=True, prefix_match=True
+        )
+        self.default_language = "en" if "en" in codes else codes[0]
+
+    def decode(self, pcm: bytes, language: str | None) -> str:
+        import numpy as np
+
+        code = resolve_language(language, self.languages) or self.default_language
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+        samples /= 32768.0
+        error = ctypes.create_string_buffer(_ERROR_BYTES)
+        file = self.lib.tinyasr_file_new(self.handle, code.encode("utf-8"), 0, error, len(error))
+        if not file:
+            raise RuntimeError(error.value.decode("utf-8", errors="replace"))
+        try:
+            data = samples.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+            self.lib.tinyasr_file_push(file, data, samples.size)
+            self.lib.tinyasr_file_finish(file)
+            parts: list[str] = []
+            while piece := self.lib.tinyasr_file_next(file):
+                for word in json.loads(piece):
+                    if parts and not word.get("join"):
+                        parts.append(" ")
+                    parts.append(word["text"])
+            return "".join(parts).strip()
+        finally:
+            self.lib.tinyasr_file_free(file)
+
+
+class _TinyASRStream(BufferedDecodeStream):
+    thread_name = "tinyasr-decode"
+
+    def _load(self) -> _NativeModel:
+        model = self._backend._native
+        if model is None:
+            raise RuntimeError("TinyASR backend is not started")
+        return model
+
+    def _decode(self, loaded: _NativeModel, pcm: bytes) -> str:
+        return loaded.decode(pcm, self._language)
+
+
+class TinyASRBackend(DecodeGuardMixin):
+    backend_name = "tinyasr"
+
+    def __init__(self, *, model: str | None = None):
+        self.model = model or DEFAULT_TINYASR_MODEL
+        self._native: _NativeModel | None = None
+        self._init_decode_guards()
+
+    def _load_model(self) -> _NativeModel:
+        try:
+            import numpy  # noqa: F401
+
+            if not model_is_local(self.model, self.backend_name):
+                import huggingface_hub  # noqa: F401
+        except ImportError as exc:
+            raise ModuleNotFoundError(
+                "the 'tinyasr' extra is required: uv sync --extra tinyasr --inexact"
+            ) from exc
+        lib = _load_library()
+        (spec,) = prefetch_specs(self.model)
+        path = resolve_checked(spec, backend=self.backend_name)
+        recognizer, vad = spec.required
+        try:
+            with (
+                gzip.open(path / recognizer, "rb") as weights,
+                gzip.open(path / vad, "rb") as vad_data,
+            ):
+                return _NativeModel(lib, weights.read(), vad_data.read())
+        except (EOFError, OSError, ValueError, zlib.error) as exc:
+            mark_model_invalid(exc)
+            raise
+
+    async def start(self) -> None:
+        if self._native is not None:
+            return
+
+        def load() -> _NativeModel:
+            try:
+                return self._load_model()
+            finally:
+                self._mark_inflight_end()
+
+        self._native = await self._run_guarded_decode(load, thread_name="tinyasr-load")
+
+    async def open_stream(self, *, language: str | None = None) -> _TinyASRStream:
+        return _TinyASRStream(language, self)
+
+    def abort(self) -> None:
+        self._native = None
+
+    async def close(self) -> None:
+        self.abort()
+        await self._drain_inflight(self.backend_name, logger)

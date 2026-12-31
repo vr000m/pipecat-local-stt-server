@@ -408,7 +408,7 @@ def test_options_backend_stream_copies_its_options(name):
 # ``materialize_parameters``: this package calls the shared helper after load.
 # ``library``: the backend never holds the model object (``mlx_whisper.transcribe``
 # loads and caches it), and the library's own loader evaluates the parameters.
-# ``not mlx``: decodes on ONNX Runtime, no MLX arrays.
+# ``not mlx``: CPU decode, no MLX arrays.
 _MATERIALISED_BY = {
     "mlx": "library",
     "parakeet": "materialize_parameters",
@@ -416,6 +416,7 @@ _MATERIALISED_BY = {
     "cohere": "materialize_parameters",
     "kyutai": "materialize_parameters",
     "moonshine": "not mlx",
+    "tinyasr": "not mlx",
 }
 
 
@@ -441,4 +442,5 @@ def test_loaded_weights_are_materialised(name):
         load_models = pytest.importorskip("mlx_whisper.load_models")
         assert "mx.eval(model.parameters())" in inspect.getsource(load_models.load_model)
     else:
-        assert "mlx" not in inspect.getsource(module).replace("mlx_whisper", "")
+        src = inspect.getsource(module).replace("_mlx_loader", "")
+        assert "mlx" not in src

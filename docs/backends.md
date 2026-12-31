@@ -5,7 +5,7 @@
 > deployment, see [Operations](operations.md#multi-backend-operation).
 
 - [Choose and install a backend](#choosing-a-backend)
-- Configure [Nemotron](#nemotron), [Cohere](#cohere), or [Moonshine](#moonshine)
+- Configure [Nemotron](#nemotron), [Cohere](#cohere), [Moonshine](#moonshine), or [TinyASR](#tinyasr)
 - [Select a model or revision](#models-and-revisions)
 - [Prefetch and check the cache](#prefetching-and-cache-checks)
 - [Tune Whisper](#whisper-hallucination-suppression)
@@ -25,6 +25,7 @@ endpoints and point the client at the one you want.
 | `cohere` | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` | [2B and Nano models](#choosing-the-2b-or-nano-model), 14 languages, clean or verbatim output. |
 | `kyutai` | [Separate Python 3.12 environment](operations.md#kyutai-agent-and-its-own-venv) | `kyutai/stt-1b-en_fr-mlx` | Streaming English and French (CC-BY-4.0). |
 | `moonshine` | `uv sync --extra moonshine --inexact` | `medium-streaming@en` | [CPU decoding](#moonshine) via ONNX Runtime, with an explicit set of languages. |
+| `tinyasr` | [Native library and TinyASR extra](#tinyasr) | `TelegramMessenger/TinyASR` | CPU decoding with one quantized language pack and Silero VAD. |
 
 Missing extras fail with an actionable `uv sync --extra <name> --inexact`
 message. `just stt-install kyutai` creates the separate Python 3.12 environment
@@ -359,17 +360,17 @@ Hugging Face models are stored in the standard cache (`HF_HOME` /
 For backends that support local models, a value beginning with `/`, `./`,
 `../`, or `~`, or an existing relative path, is treated as a model directory,
 except that a pinned repository ID always resolves to the Hub repository (MLX
-Whisper, Parakeet, Nemotron and Cohere apply the same rule, and the same
+Whisper, Parakeet, Nemotron, Cohere, and TinyASR apply the same rule and
 completeness check, when serving). Local models are never
 downloaded. Kyutai accepts Hub repository IDs only and rejects local paths in
 `prefetch` and `serve`. To select a local directory named like a pinned
 repository, pass an explicit path such as `./<dir>`.
 
 `--check` reports `cached: true` when a local or cached Hub snapshot passes the
-backend's file and configuration checks. MLX Whisper, Parakeet, Nemotron, and
-Cohere apply those same checks before loading. Fetch mode raises
-`ModelInvalidError` when the checks fail. For those four backends, only the top
-level of the snapshot directory counts:
+backend's file and configuration checks. Fetch and serve both apply the checks
+for MLX Whisper, Parakeet, Nemotron, Cohere, and TinyASR. A failed check during
+fetch or serve raises `ModelInvalidError`. Checks look at the top level of the
+snapshot directory, or its `models/` subdirectory for a TinyASR Hub snapshot:
 
 - Every file the loader opens is a usable file: a regular file, or a link to
   one, that this user can read. A directory, a FIFO, a broken link or an
@@ -459,3 +460,44 @@ backchannels are not rejected.
 The older `KODA_TEXT_QUALITY_DEGENERATE_*` and
 `KODA_STT_WHISPER_DEGENERATE_*` names remain deprecated compatibility aliases.
 New deployments should use `PIPECAT_STT_WHISPER_DEGENERATE_*`.
+
+## TinyASR
+
+TinyASR runs on CPU and decodes the buffered utterance on commit. It uses
+Telegram's INT4 recognizer pack and Silero voice activity detection through
+the official native runtime.
+
+Build the shared library with Rust and a platform C toolchain, then run the
+remaining commands from this repository's root. Keep the checkout or copy
+the resulting library to a stable path.
+
+```bash
+git clone --filter=blob:none https://github.com/dkaraush/tinyasr.git /tmp/tinyasr-src \
+  --no-checkout
+git -C /tmp/tinyasr-src restore --source c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
+  -- Cargo.toml src
+cargo rustc --manifest-path /tmp/tinyasr-src/Cargo.toml --release --features c-api \
+  --lib --crate-type cdylib
+export PIPECAT_STT_TINYASR_LIBRARY=/tmp/tinyasr-src/target/release/libtinyasr.dylib
+
+uv sync --locked --extra tinyasr --inexact
+uv run --no-sync python -m stt_server prefetch --backend tinyasr
+HF_HUB_OFFLINE=1 uv run --no-sync python -m stt_server serve --backend tinyasr \
+  --host 127.0.0.1 --port 10165
+```
+
+Use `libtinyasr.so` on Linux. The server checks for C ABI version 10 at
+startup. The command starts a directly managed server.
+
+Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
+such as `fr-de` before running both prefetch and serve. The default is
+`en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
+(`<pack>.tzf.gz`) and `silero_vad.onnx.gz`. To use local files, pass
+`--model /path/to/artifacts` with these files directly in that directory.
+`prefetch --check` checks that both files are readable regular files. Startup also
+decompresses and validates them.
+
+Send a session language supported by the selected pack. The default pack
+accepts `en`, `ru`, and `uk`. An omitted language or `auto` selects English
+when available, or the pack's first advertised language. An unsupported
+explicit language fails the utterance with `backend_error`.
