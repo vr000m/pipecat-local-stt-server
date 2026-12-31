@@ -91,6 +91,56 @@ contain timings, counts, and input hashes. `compare` requires successful
 runs on the same build and hardware with matching measurement settings and
 ordered PCM and reference hashes.
 
+### Recorded year-end results
+
+The 2026 comparison used macOS 27.2.1 on a 16-core Apple M4 Max with 128 GB
+of unified memory, Python 3.12.7, and WebSockets 16.1.1. Each configuration
+ran on its own supervised loopback server. Both Cohere models used clean
+mode. TinyASR used the `en-ru-uk` INT4 pack, one CPU thread, and the native
+file API's default beam of four.
+
+The corpus was 80 utterances from LibriSpeech test-clean,
+with two clips from each of its 40 speakers. We picked the two lowest SHA-256
+digests of `stt-2026:<clip-id>` per speaker, then sorted by clip ID. FFmpeg 9.1
+converted each FLAC to 16 kHz mono PCM16. The reference for each utterance came
+from the corresponding line of its chapter's transcript. The selected corpus
+contains 1,790 reference words across 668.86 seconds of read English. [OpenSLR LibriSpeech corpus](https://openslr.org/12/).
+
+The OpenSLR archive checksum was `32fa31d27d2e1cad72775fee3f4849a9`.
+The ordered corpus digest was `1312afaba0969293bf52c4a3725a79b06e7d7c239a30e826c077c525345d6a9d`.
+It hashes a compact UTF-8 JSON array of `[clip ID, PCM SHA-256, reference SHA-256]`
+rows. Reference hashes use the stripped transcript text.
+
+The benchmark runner was `3470b0f`. The follow-up commits changed LaunchAgent
+setup and snapshot validation. Whisper used mlx-whisper 0.4.3, Parakeet used
+parakeet-mlx 0.8.2, and Nemotron and Cohere used mlx-audio 0.6.13. These ran on
+MLX 0.33.0. Kyutai used moshi-mlx 0.3.0 and MLX 0.26.5. Moonshine used
+moonshine-voice 0.1.6. TinyASR used native revision
+`c2e03f26442ab2e4b9e14c3919a85eede2f86d84` built with Rust 1.101.0.
+
+Each pass returned text for all 80 clips per model. WER and measured model
+bytes matched across passes. The table shows the second pass on December 31.
+Spot CPU-idle checks immediately before startup ranged from 29% to 87%, and
+CPU load also changed during the pass. For example, Moonshine's median TTFT
+was 1,586.9 ms on the first pass and 582.8 ms on the second. These are
+point-in-time latencies on this Mac.
+
+| Model | Artifact revision | WER | TTFT p50 (ms) | TTFT p95 (ms) | Model (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TinyASR INT4 | `444b8ff` | 4.13% | 107.6 | 375.6 | 33.70 |
+| Moonshine medium-streaming | `quantized_26_11_02` | 3.24% | 582.8 | 2759.3 | 256.83 |
+| Cohere Transcribe 2 Nano | `bb5db01` | 1.56% | 79.8 | 137.5 | 871.64 |
+| Nemotron 3.5 ASR 0.6B | `e550040` | 3.07% | 110.9 | 263.2 | 1217.56 |
+| Whisper large-v3-turbo | `a4aaeec` | 2.18% | 534.5 | 1024.9 | 1539.21 |
+| Kyutai STT 1B | `2b99572` | 3.74% | 2010.5 | 5399.4 | 2253.71 |
+| Parakeet TDT 0.6B v3 | `ed2b7e8` | 1.84% | 210.6 | 311.0 | 2392.32 |
+| Cohere Transcribe 2 | `e317dfd` | 1.51% | 249.7 | 432.9 | 4097.61 |
+
+TinyASR used 35,337,796 bytes across its recognizer and VAD. It was the smallest
+configuration on this corpus. Cohere Transcribe 2 had the fewest word edits
+(27 of 1,790 reference words), and Cohere Nano had the lowest observed median
+TTFT in the second pass.
+
 ## A/B benchmark: Whisper vs Parakeet
 
 Start live Whisper and Parakeet servers. [The benchmark script](../scripts/benchmark_asr_ab.py)

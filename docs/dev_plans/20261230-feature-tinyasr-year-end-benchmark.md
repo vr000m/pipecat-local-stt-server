@@ -1,6 +1,6 @@
 # Task: Serve TinyASR and benchmark local STT backends
 
-**Status**: In Progress
+**Status**: In Review
 **Component**: ASR Backends
 **Plan format**: 2
 **Assigned to**: Codex
@@ -113,7 +113,7 @@ Unit-check ABI failure, bad assets, word joining, language selection, cache pari
 ## Progress
 
 - [x] Phase 1: TinyASR
-- [ ] Phase 2: Measure year-end STT
+- [x] Phase 2: Measure year-end STT
 
 ## Findings
 
@@ -125,3 +125,8 @@ Unit-check ABI failure, bad assets, word joining, language selection, cache pari
 - The full suite exposed an installer contract shared by every registered backend. Added the TinyASR agent on port 10165 and verified that its plist captures the same pack and native library used by serving. The focused installer, renderer, and operator tests passed.
 
 ## Final Results
+
+- TinyASR serves the pinned INT4 pack on CPU. A fresh prefetch fetched two artifacts, and an offline cache check confirmed 35,337,796 bytes.
+- Two passes completed all 80 clips for all eight configurations. WER and stored model bytes matched across passes. On the repeat, TinyASR measured 4.13% WER, 107.6 ms p50 TTFT, and 375.6 ms p95 TTFT.
+- The [benchmark guide](../benchmarks.md#2026-year-end-asr-comparison) records the complete comparison, input provenance, and host-load variation.
+- The final locked local suite passed 4,377 tests with 23 skips. Ruff reported the same 210 diagnostics as the base.

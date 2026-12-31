@@ -22,7 +22,7 @@ update the row in the same change that updates the plan's `**Status**` line.
 | [Snapshot follow-ups, a shared language contract and real-speech checks (0.7.0)](20261213-refactor-snapshot-followups.md) | ASR Backends | 🔄 In progress for recorded-speech validation: the English `clean` check passed on 2026-12-14, non-English clips are still open. PR #29 merged on 2026-12-14 and shipped in `v0.7.0`. |
 | [Clarify the 0.7.0 validation guides](20261214-docs-070-validation-guides.md) | Documentation | Complete (2026-12-14) |
 | [Resolve the dependency backlog and check ASR performance](20261227-dependency-refresh-39.md) | Install & Packaging | In progress (#39) |
-| [Serve TinyASR and benchmark local STT backends](20261230-feature-tinyasr-year-end-benchmark.md) | ASR Backends | In Progress |
+| [Serve TinyASR and benchmark local STT backends](20261230-feature-tinyasr-year-end-benchmark.md) | ASR Backends | In Review |
 
 ## Conventions
 

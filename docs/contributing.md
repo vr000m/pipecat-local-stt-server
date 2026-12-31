@@ -74,11 +74,13 @@ for a registered backend with no entry.
 
 A backend that loads a Hugging Face snapshot resolves it with
 `_mlx_loader.resolve_checked(spec, backend=...)`, or `load_checked` for
-mlx-audio, passing its own `prefetch_specs(model)` entry. Add it to
-`_HUB_BACKENDS` in `tests/test_mlx_loader.py`, whose tables require serving to
-load exactly what `prefetch --check` reports.
+mlx-audio, passing its own `prefetch_specs(model)` entry. Verify that serving
+loads the same directory that `prefetch --check` reports. Use the
+`_HUB_BACKENDS` table in `tests/test_mlx_loader.py` for MLX loaders. TinyASR
+checks this contract in `tests/test_tinyasr_backend.py` with a native runtime
+stub.
 
-For MLX/Metal decode threads, reuse `DecodeGuardMixin` from
+For backend decode threads, reuse `DecodeGuardMixin` from
 `stt_server/backends/_thread_util.py`. Add synchronous, idempotent `abort()`
 when cleanup must survive a failed start or hard exit. It must remain safe
 while a decode thread runs; the next `start()` must recreate what it removed.
