@@ -50,7 +50,7 @@
 #   PIPECAT_STT_COHERE_TRANSCRIPT_MODE  cohere backend only: clean|verbatim, written into the
 #                       plist so the agent sees it (launchd passes no other environment).
 #                       Anything else fails the install; ignored for other backends.
-#   PIPECAT_STT_TINYASR_LIBRARY  absolute shared library path for tinyasr
+#   PIPECAT_STT_TINYASR_LIBRARY  optional absolute library override for tinyasr
 #   PIPECAT_STT_TINYASR_PACK     TinyASR pack filename stem (default: en-ru-uk)
 #
 # Two-agent install recipe (run Whisper and Parakeet ASR side by side). The

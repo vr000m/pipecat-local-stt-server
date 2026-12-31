@@ -10,9 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - TinyASR CPU backend (`--backend tinyasr`) for Telegram's quantized language
-  packs. Build the official native library and install the
-  [TinyASR extra](docs/backends.md#tinyasr). The LaunchAgent from
-  `just stt-install tinyasr` uses port 10165.
+  packs. The [TinyASR extra](docs/backends.md#tinyasr) uses the bundled ABI 10
+  runtime on macOS 15+ arm64. The `just stt-install tinyasr` LaunchAgent uses port
+  10165.
 
 ### Changed
 

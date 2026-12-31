@@ -233,3 +233,25 @@ def test_abi_mismatch_stops_before_binding_model_functions(monkeypatch):
     monkeypatch.setattr(T.ctypes, "CDLL", lambda _: WrongVersion())
     with pytest.raises(T.ConfigError, match="ABI 9"):
         T._load_library()
+
+
+@pytest.mark.parametrize("use_override", [False, True])
+def test_dlopen_prefers_override_over_the_installed_library(monkeypatch, tmp_path, use_override):
+    bundled = tmp_path / "bundled.dylib"
+    bundled.touch()
+    override = tmp_path / "custom.dylib"
+    monkeypatch.setattr(T, "_BUNDLED_LIBRARY", bundled)
+    monkeypatch.delenv(T.LIBRARY_ENV, raising=False)
+    if use_override:
+        monkeypatch.setenv(T.LIBRARY_ENV, str(override))
+
+    requested = []
+
+    def dlopen(path):
+        requested.append(path)
+        raise OSError("simulated loader error")
+
+    monkeypatch.setattr(T.ctypes, "CDLL", dlopen)
+    with pytest.raises(T.ConfigError, match="simulated loader error"):
+        T._load_library()
+    assert requested == [str(override if use_override else bundled)]

@@ -22,7 +22,7 @@ token is never read from the environment: ``PIPECAT_STT_AUTH_TOKEN`` /
 For the cohere backend only, ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE`` (``clean`` or
 ``verbatim``) is written into the plist's ``EnvironmentVariables``; any other value
 is refused.
-For TinyASR, the shared library and selected pack are recorded together.
+For TinyASR, the selected pack and any shared library override are recorded.
 """
 
 from __future__ import annotations
@@ -211,11 +211,17 @@ def main() -> None:
     if backend == "tinyasr":
         from stt_server.backends.tinyasr import LIBRARY_ENV, PACK_ENV, selected_pack
 
-        library = _require(LIBRARY_ENV, os.environ.get(LIBRARY_ENV), _ABSPATH_RE, "absolute path")
-        if not Path(library).is_file():
-            sys.exit(f"error: {LIBRARY_ENV} must name an existing shared library file")
+        # The agent works from the checkout. Resolve the package in its
+        # interpreter's environment so the source tree cannot hide the wheel.
+        tinyasr_env["PYTHONSAFEPATH"] = "1"
+        library = os.environ.get(LIBRARY_ENV)
+        if library:
+            _require(LIBRARY_ENV, library, _ABSPATH_RE, "absolute path")
+            if not Path(library).is_file():
+                sys.exit(f"error: {LIBRARY_ENV} must name an existing shared library file")
+            tinyasr_env[LIBRARY_ENV] = library
         try:
-            tinyasr_env = {LIBRARY_ENV: library, PACK_ENV: selected_pack()}
+            tinyasr_env[PACK_ENV] = selected_pack()
         except ConfigError as exc:
             sys.exit(f"error: {exc}")
     home = _require("HOME", os.environ.get("HOME"), _ABSPATH_RE, "absolute path")

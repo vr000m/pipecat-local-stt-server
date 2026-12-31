@@ -309,6 +309,16 @@ def test_tinyasr_agent_requires_usable_artifact_configuration(tmp_path: Path, ba
     assert not dst.exists()
 
 
+def test_tinyasr_agent_uses_installed_wheel_by_default(tmp_path: Path):
+    dst = tmp_path / "tinyasr.plist"
+    result = _run_render({"BACKEND": "tinyasr"}, dst)
+    assert result.returncode == 0, result.stderr
+    env = plistlib.loads(dst.read_bytes())["EnvironmentVariables"]
+    assert env["PYTHONSAFEPATH"] == "1"
+    assert env["PIPECAT_STT_TINYASR_PACK"] == "en-ru-uk"
+    assert "PIPECAT_STT_TINYASR_LIBRARY" not in env
+
+
 def test_backend_allowlist_rejects_bogus_backend(tmp_path: Path):
     """A backend outside ``_BACKEND_RE`` fails loudly with ``sys.exit(2)``."""
     dst = tmp_path / "bogus.plist"

@@ -215,12 +215,12 @@ against 0.07 s recorded; the clip text differs, so the two are not comparable):
 
 ## TinyASR live check
 
-[Build the native library and prefetch the English pack](backends.md#tinyasr),
+[Install the extra and prefetch the English pack](backends.md#tinyasr),
 then start the server offline on port 10165. Use an English WAV at 16 kHz in
 mono PCM16 format.
 
 ```bash
-uv run --no-sync python -m stt_server.examples.file_stream \
+.venv-tinyasr/bin/python -P -m stt_server.examples.file_stream \
   --host 127.0.0.1 --port 10165 path/to/english.wav
 ```
 
@@ -228,6 +228,21 @@ Expect a nonempty transcript. To check language rejection with the default
 `en-ru-uk` pack, call `client.update_session(language="de")` in a Python
 [client session](integration.md#client-usage) before committing the clip.
 Expect `transcription.failed` with `backend_error`.
+
+### Release wheel smoke
+
+The PR and release workflows run the same smoke on Apple Silicon. It installs
+the version-pinned extra with hashes in a fresh Python 3.12 environment,
+with both wheel variants available. It then runs JSON prefetch in an empty
+cache, starts `serve --supervised --backend tinyasr` with `HF_HUB_OFFLINE=1`,
+and checks for “smoke test” in the completed WebSocket transcript.
+
+To reproduce on Apple Silicon with Rust 1.101.0 and `uv` installed:
+
+```bash
+bash scripts/build_tinyasr_wheel.sh /tmp/tinyasr-wheel
+python3 -I scripts/smoke_tinyasr_wheel.py /tmp/tinyasr-wheel/*.whl
+```
 
 ## References
 

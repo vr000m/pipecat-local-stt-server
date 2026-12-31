@@ -27,6 +27,7 @@ LIBRARY_ENV = "PIPECAT_STT_TINYASR_LIBRARY"
 PACK_ENV = "PIPECAT_STT_TINYASR_PACK"
 ABI_VERSION = 10
 _ERROR_BYTES = 512
+_BUNDLED_LIBRARY = Path(__file__).resolve().parents[1] / "_native/tinyasr/libtinyasr.dylib"
 
 
 def selected_pack() -> str:
@@ -64,14 +65,16 @@ def _bind(lib: ctypes.CDLL, name: str, args: tuple, result):
 
 def _load_library() -> ctypes.CDLL:
     configured = os.environ.get(LIBRARY_ENV)
-    if not configured:
-        raise ConfigError(f"set {LIBRARY_ENV} to the path of the TinyASR shared library")
-    try:
-        lib = ctypes.CDLL(str(Path(configured).absolute()))
-    except OSError as exc:
+    library = Path(configured).absolute() if configured else _BUNDLED_LIBRARY
+    if not configured and not library.is_file():
         raise ConfigError(
-            f"cannot open the TinyASR shared library set by {LIBRARY_ENV}: {exc}"
-        ) from exc
+            f"TinyASR needs the macOS 15+ arm64 release wheel or {LIBRARY_ENV} "
+            "set to an ABI 10 shared library"
+        )
+    try:
+        lib = ctypes.CDLL(str(library))
+    except OSError as exc:
+        raise ConfigError(f"cannot open the TinyASR shared library {library}: {exc}") from exc
     version = _bind(lib, "version", (), ctypes.c_uint32)()
     if version != ABI_VERSION:
         raise ConfigError(f"TinyASR library ABI {version} is incompatible. Use ABI {ABI_VERSION}.")

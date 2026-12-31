@@ -36,11 +36,16 @@ or `tinyasr` to install another backend. The
 [port table](#per-backend-port-convention) lists their endpoints. Each install
 starts that agent.
 
-For TinyASR, [build the shared library and prefetch the pack](backends.md#tinyasr)
-first. Export `PIPECAT_STT_TINYASR_LIBRARY` with the absolute path to the library
-in a persistent directory and optionally set `PIPECAT_STT_TINYASR_PACK`. The
-installer saves both values in the LaunchAgent. Rerun `just stt-install tinyasr`
-to change the library or pack.
+For TinyASR, [install the extra in a dedicated environment and prefetch the
+pack](backends.md#tinyasr). Use that interpreter for the agent so it loads
+the release wheel.
+
+```bash
+PIPECAT_STT_PYTHON="$PWD/.venv-tinyasr/bin/python" just stt-install tinyasr
+```
+
+The installer records the pack and any explicit `PIPECAT_STT_TINYASR_LIBRARY`
+override. Rerun the install to change those settings.
 
 A cold start can spend minutes downloading weights. Prefetch first so a
 launch failure does not repeat that work under launchd's restart policy. See

@@ -130,3 +130,23 @@ Unit-check ABI failure, bad assets, word joining, language selection, cache pari
 - Two passes completed all 80 clips for all eight configurations. WER and stored model bytes matched across passes. On the repeat, TinyASR measured 4.13% WER, 107.6 ms p50 TTFT, and 375.6 ms p95 TTFT.
 - The [benchmark guide](../benchmarks.md#2026-year-end-asr-comparison) records the complete comparison, input provenance, and host-load variation.
 - The final locked local suite passed 4,377 tests with 23 skips. Ruff reported the same 210 diagnostics as the base.
+
+### Toolbar distribution follow-up
+
+PR #43 publishes an arm64 macOS 15 wheel under the same distribution and
+release version as the portable STT-server wheel. This fits the Toolbar's
+existing `pipecat-local-stt-server[tinyasr]==<version>` and wheel-hash pins.
+The wheel bundles the official ABI 10 runtime, its source revision, minimum
+OS, SHA-256, and license notices. Source checkouts and custom builds can
+select an explicit library with `PIPECAT_STT_TINYASR_LIBRARY`.
+
+The release and PR checks install the extra with hashes in a fresh Python
+3.12 environment. They fetch the pinned artifacts into an empty cache and
+decode an English clip over a supervised server with Hub offline mode set.
+PyPI publication uses the existing approved release workflow.
+
+Local verification built the macOS 15 arm64 wheel and the portable
+wheel/sdist. The native wheel took precedence in the hash-pinned install.
+The clean test environment fetched 35,337,796 bytes, started the supervised
+server with the bundled ABI 10 library, and decoded the expected English
+phrase offline.

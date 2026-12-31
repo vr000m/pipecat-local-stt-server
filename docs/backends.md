@@ -25,7 +25,7 @@ endpoints and point the client at the one you want.
 | `cohere` | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` | [2B and Nano models](#choosing-the-2b-or-nano-model), 14 languages, clean or verbatim output. |
 | `kyutai` | [Separate Python 3.12 environment](operations.md#kyutai-agent-and-its-own-venv) | `kyutai/stt-1b-en_fr-mlx` | Streaming English and French (CC-BY-4.0). |
 | `moonshine` | `uv sync --extra moonshine --inexact` | `medium-streaming@en` | [CPU decoding](#moonshine) via ONNX Runtime, with an explicit set of languages. |
-| `tinyasr` | [Native library and TinyASR extra](#tinyasr) | `TelegramMessenger/TinyASR` | CPU decoding with one quantized language pack and Silero VAD. |
+| `tinyasr` | [TinyASR extra for macOS 15+ arm64](#tinyasr) | `TelegramMessenger/TinyASR` | CPU decoding with one quantized language pack and Silero VAD. |
 
 Missing extras fail with an actionable `uv sync --extra <name> --inexact`
 message. `just stt-install kyutai` creates the separate Python 3.12 environment
@@ -311,27 +311,30 @@ TinyASR runs on CPU and decodes the buffered utterance on commit. It uses
 Telegram's INT4 recognizer pack and Silero voice activity detection through
 the official native runtime.
 
-Build the shared library with Rust and a platform C toolchain, then run the
-remaining commands from this repository's root. Keep the checkout or copy
-the resulting library to a stable path.
+The Apple Silicon release wheel includes the ABI 10 runtime on macOS 15
+or later. Install the published extra in a Python 3.12 environment, then
+prefetch the English pack before starting the server.
 
 ```bash
-git clone --filter=blob:none https://github.com/dkaraush/tinyasr.git /tmp/tinyasr-src \
-  --no-checkout
-git -C /tmp/tinyasr-src restore --source c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
-  -- Cargo.toml src
-cargo rustc --manifest-path /tmp/tinyasr-src/Cargo.toml --release --features c-api \
-  --lib --crate-type cdylib
-export PIPECAT_STT_TINYASR_LIBRARY=/tmp/tinyasr-src/target/release/libtinyasr.dylib
-
-uv sync --locked --extra tinyasr --inexact
-uv run --no-sync python -m stt_server prefetch --backend tinyasr
-HF_HUB_OFFLINE=1 uv run --no-sync python -m stt_server serve --backend tinyasr \
+uv venv --python 3.12 .venv-tinyasr
+uv pip install --python .venv-tinyasr/bin/python --no-build 'pipecat-local-stt-server[tinyasr]'
+.venv-tinyasr/bin/python -P -m stt_server prefetch --backend tinyasr --json
+HF_HUB_OFFLINE=1 .venv-tinyasr/bin/python -P -m stt_server serve --backend tinyasr \
   --host 127.0.0.1 --port 10165
 ```
 
-Use `libtinyasr.so` on Linux. The server checks for C ABI version 10 at
-startup. For a persistent service, see [LaunchAgent installation](operations.md#installing-agents).
+The Toolbar pins the STT-server version and the hash of its platform wheel.
+The wheel includes the dylib, the upstream Apache-2.0 license, and
+`stt_server/_native/tinyasr/runtime.json` with the source revision, minimum
+macOS version, ABI, and dylib SHA-256. The model files come from Hugging Face.
+
+For a development checkout, custom runtime, or another platform, set
+`PIPECAT_STT_TINYASR_LIBRARY` to an ABI 10 shared library built from the
+official source. Its value takes precedence over the bundled runtime.
+The tested source revision is `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`.
+Use `cargo rustc --release --features c-api --lib --crate-type cdylib` in its
+checkout, then point the override at the resulting `.dylib` or `.so`.
+For a persistent service, see [LaunchAgent installation](operations.md#installing-agents).
 
 Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
 such as `fr-de` before running both prefetch and serve. The default is
