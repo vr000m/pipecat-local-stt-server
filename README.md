@@ -82,8 +82,9 @@ uv run --no-sync python -m stt_server status \
 
 ## Backends
 
-To transcribe speech, install a backend extra and replace `--backend echo`
-with that backend in the quick-start command. Stop the echo server first.
+To transcribe speech, stop the echo server, install a backend extra, and
+replace `--backend echo` in the quick-start command. Kyutai and TinyASR use
+the separate environments described below.
 
 | Backend | Install | Default model |
 |---|---|---|
@@ -97,6 +98,8 @@ with that backend in the quick-start command. Stop the echo server first.
 
 For foreground Kyutai, use the [separate Python 3.12 environment](docs/operations.md#kyutai-agent-and-its-own-venv)
 and run `.venv-kyutai/bin/python` in place of `uv run --no-sync python`.
+For TinyASR, follow the [install, prefetch, and serve commands](docs/backends.md#tinyasr),
+which run `.venv-tinyasr/bin/python -P` to load the published wheel from the checkout.
 The Hugging Face defaults are pinned to
 immutable revisions; Moonshine is pinned by its package version. Custom
 repositories and local model paths are supported where

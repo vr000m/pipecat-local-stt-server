@@ -227,7 +227,8 @@ mono PCM16 format.
 Expect a nonempty transcript. To check language rejection with the default
 `en-ru-uk` pack, call `client.update_session(language="de")` in a Python
 [client session](integration.md#client-usage) before committing the clip.
-Expect `transcription.failed` with `backend_error`.
+Expect `conversation.item.input_audio_transcription.failed` with
+`error.code` set to `backend_error`.
 
 ### Release wheel smoke
 

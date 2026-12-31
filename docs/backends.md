@@ -428,10 +428,12 @@ snapshot directory, or its `models/` subdirectory for a TinyASR Hub snapshot:
   MLX Whisper opens `weights.safetensors` whenever it exists, and
   `weights.npz` only when it does not, so a broken `weights.safetensors`
   fails the check even beside a good `weights.npz`.
-- `config.json` parses to a JSON object. For Nemotron and Cohere its
+- MLX Whisper, Parakeet, Nemotron, and Cohere require `config.json` to parse
+  to a JSON object. For Nemotron and Cohere its
   `model_type` must be one the backend serves, and the snapshot must not
   carry what makes mlx-audio load it as Phonon instead (a Phonon
   `config_schema` or a `packed_manifest.json`).
+- TinyASR checks the selected recognizer pack and Silero VAD gzip files.
 
 The check leaves weight contents unverified. A snapshot can pass and still
 fail to load. Run a [supervised smoke test](testing.md#supervised-smoke-test)
