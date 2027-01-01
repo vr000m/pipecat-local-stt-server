@@ -124,6 +124,7 @@ Unit-check ABI failure, bad assets, word joining, language selection, cache pari
 
 - The full suite exposed an installer contract shared by every registered backend. Added the TinyASR agent on port 10165 and verified that its plist captures the same pack and native library used by serving. The focused installer, renderer, and operator tests passed.
 - 2026-12-31 review follow-up. Install and enable now check the native ABI using the agent's interpreter and library setting. A cancelled decode stops before the next native piece. After shutdown detaches a borrowed model, the worker frees the file and model before it releases the in-flight guard. The benchmark removes old output before measuring so comparison rejects failed and interrupted reruns. The benchmark guide shows how to extract the cached artifact path.
+- 2026-12-31 corpus privacy follow-up. Both runners resolve allowed symlinks, then open each directory relative to its checked parent without following replacement links. The reader checks protected roots by filesystem identity and repeats the guard when it reopens audio after preflight. The year-end runner also supersedes the earlier report removal step with an atomic output reservation. See [Benchmarks](../benchmarks.md#2026-year-end-asr-comparison).
 
 ## Final Results
 

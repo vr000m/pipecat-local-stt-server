@@ -19,6 +19,7 @@ tests cover only the pure, deterministic helpers:
 from __future__ import annotations
 
 import asyncio
+import errno
 import wave
 from pathlib import Path
 
@@ -209,6 +210,83 @@ def test_load_corpus_pii_root_allowed_with_override(tmp_path, monkeypatch):
 
     utts = load_corpus(sub, allow_pii=True)
     assert [u.stem for u in utts] == ["x"]
+
+    async def ready(*args):
+        return None
+
+    played = []
+
+    async def decode(endpoint, pcm):
+        played.append((endpoint.name, len(pcm)))
+        return _result()
+
+    monkeypatch.setattr(mod, "_probe", ready)
+    monkeypatch.setattr(mod, "decode_utterance", decode)
+    asyncio.run(run_benchmark(utts, Endpoint("whisper"), Endpoint("parakeet")))
+    assert played == [("whisper", 32000), ("parakeet", 32000)]
+
+
+def test_corpus_guard_checks_directory_identity(tmp_path, monkeypatch):
+    import scripts.benchmark_asr_ab as mod
+
+    blocked = tmp_path / "protected"
+    blocked.mkdir()
+    _write_wav(blocked / "clip.wav")
+    alias = blocked.with_name("PROTECTED")
+    if not alias.is_dir() or alias.resolve() == blocked.resolve():
+        pytest.skip("filesystem does not expose a case-only path alias")
+    monkeypatch.setattr(mod, "_PII_CORPUS_ROOTS", (blocked.resolve(),))
+
+    with pytest.raises(SystemExit, match="refusing PII-bearing corpus"):
+        load_corpus(alias, allow_pii=False)
+    assert len(load_corpus(alias, allow_pii=True)) == 1
+
+
+@pytest.mark.parametrize("entry", ["reference", "audio", "audio_parent"])
+def test_corpus_read_rejects_replacement_at_open(tmp_path, monkeypatch, entry):
+    import scripts.benchmark_asr_ab as mod
+
+    blocked = tmp_path / "protected"
+    blocked.mkdir()
+    _write_wav(blocked / "clip.wav")
+    (blocked / "clip.txt").write_text("protected fixture")
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    audio = _write_wav(corpus / "clip.wav")
+    reference = corpus / "clip.txt"
+    reference.write_text("public fixture")
+    monkeypatch.setattr(mod, "_PII_CORPUS_ROOTS", (blocked.resolve(),))
+    if entry != "reference":
+        (clip,) = load_corpus(corpus, allow_pii=False)
+        audio = clip.audio_path
+
+    replaced = False
+    open_file = mod.os.open
+
+    def replace_at_open(path, flags, *args, **kwargs):
+        nonlocal replaced
+        name = Path(path)
+        leaf = reference if entry == "reference" else audio
+        if not replaced and (
+            name.name == leaf.name or entry == "audio_parent" and name == Path("corpus")
+        ):
+            replaced = True
+            if entry == "audio_parent":
+                corpus.rename(tmp_path / "original")
+                corpus.symlink_to(blocked, target_is_directory=True)
+            else:
+                leaf.unlink()
+                leaf.symlink_to(blocked / leaf.name)
+        return open_file(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(mod.os, "open", replace_at_open)
+    with pytest.raises(OSError) as error:
+        if entry == "reference":
+            load_corpus(corpus, allow_pii=False)
+        else:
+            _read_wav_pcm16(audio)
+    assert replaced
+    assert error.value.errno in (errno.ELOOP, errno.ENOTDIR)
 
 
 # ---------------------------------------------------------------------------

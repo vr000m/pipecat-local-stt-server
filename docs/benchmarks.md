@@ -215,8 +215,11 @@ The corpus is a directory of `.wav` files (16 kHz mono PCM16) with optional
 same-stem `.txt` reference transcripts. Use synthetic or consented recordings
 and keep the corpus outside the repo. The script refuses corpus directories,
 clips, and paired references that resolve under `docs/benchmarks` or
-`~/koda-data` unless `--allow-pii-corpus` is passed. The JSON report includes
-per-utterance text, so keep it with the corpus.
+`~/koda-data` unless `--allow-pii-corpus` is passed. Both benchmark runners
+check protected directory identities when opening each input. Symlinks to
+allowed inputs work when their resolved paths stay stable during the open.
+The year-end runner always applies the protected-directory check. The A/B
+JSON report includes per-utterance text, so keep it with the corpus.
 
 ## Moonshine latency
 

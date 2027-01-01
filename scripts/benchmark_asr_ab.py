@@ -152,6 +152,11 @@ class Utterance:
     stem: str
     audio_path: Path
     reference: str | None  # None when no .txt sidecar exists
+    allow_pii: bool = False
+
+
+class CorpusPrivacyError(ValueError):
+    """The selected corpus path leads into a protected root."""
 
 
 def _open_regular_input(path: Path, *, dir_fd: int | None = None, nofollow: bool = False):
@@ -169,8 +174,8 @@ def _open_regular_input(path: Path, *, dir_fd: int | None = None, nofollow: bool
 
 
 @contextmanager
-def _open_wav_pcm16(path: Path, *, max_bytes: int | None = None):
-    with _open_regular_input(path) as stream, wave.open(stream, "rb") as wf:
+def _open_wav_pcm16(path: Path, *, max_bytes: int | None = None, allow_pii: bool = False):
+    with _open_corpus_input(path, allow_pii=allow_pii) as stream, wave.open(stream, "rb") as wf:
         if wf.getnchannels() != P.AUDIO_CHANNELS:
             raise ValueError(f"{path}: expected mono, got {wf.getnchannels()} ch")
         if wf.getsampwidth() != 2:
@@ -191,9 +196,9 @@ def _open_wav_pcm16(path: Path, *, max_bytes: int | None = None):
         yield wf, pcm_bytes
 
 
-def _read_wav_pcm16(path: Path, *, max_bytes: int | None = None) -> bytes:
+def _read_wav_pcm16(path: Path, *, max_bytes: int | None = None, allow_pii: bool = False) -> bytes:
     """Read 16 kHz mono PCM16LE, optionally enforcing a payload limit before reading."""
-    with _open_wav_pcm16(path, max_bytes=max_bytes) as (wf, pcm_bytes):
+    with _open_wav_pcm16(path, max_bytes=max_bytes, allow_pii=allow_pii) as (wf, pcm_bytes):
         pcm = wf.readframes(wf.getnframes())
         if len(pcm) != pcm_bytes:
             raise ValueError(f"{path}: truncated PCM data")
@@ -205,43 +210,102 @@ def _resolve_corpus_path(path: Path, *, allow_pii: bool) -> Path:
     if not allow_pii:
         for root in _PII_CORPUS_ROOTS:
             if target.is_relative_to(root):
-                raise SystemExit(
-                    f"refusing PII-bearing corpus path {target} "
-                    f"(under {root}); pass --allow-pii-corpus to override"
-                )
+                raise _protected_corpus_error(target, root)
     return target
 
 
-def load_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
-    """Discover ``<stem>.wav`` / ``<stem>.txt`` pairs under ``corpus_dir``."""
+def _protected_corpus_error(path: Path, root: Path) -> CorpusPrivacyError:
+    return CorpusPrivacyError(
+        f"refusing PII-bearing corpus path {path} (under {root}); "
+        "pass --allow-pii-corpus to override"
+    )
+
+
+@contextmanager
+def _open_corpus_directory(path: Path, *, allow_pii: bool):
+    protected = {}
+    if not allow_pii:
+        for root in _PII_CORPUS_ROOTS:
+            try:
+                info = root.stat()
+            except FileNotFoundError:
+                continue
+            protected[info.st_dev, info.st_ino] = root
+
+    def check_directory(fd: int) -> None:
+        if protected:
+            info = os.fstat(fd)
+            root = protected.get((info.st_dev, info.st_ino))
+            if root is not None:
+                raise _protected_corpus_error(path, root)
+
+    # Open each resolved component relative to its checked parent. Checking
+    # identities on these descriptors also catches case aliases on macOS.
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(path.anchor, flags)
+    try:
+        check_directory(directory)
+        for part in path.parts[1:]:
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+            check_directory(directory)
+        yield directory
+    finally:
+        os.close(directory)
+
+
+def _open_corpus_input(path: Path, *, allow_pii: bool):
+    target = _resolve_corpus_path(path, allow_pii=allow_pii)
+    with _open_corpus_directory(target.parent, allow_pii=allow_pii) as directory:
+        return _open_regular_input(Path(target.name), dir_fd=directory, nofollow=True)
+
+
+def _discover_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
     corpus_dir = _resolve_corpus_path(corpus_dir, allow_pii=allow_pii)
-    if not corpus_dir.is_dir():
-        raise SystemExit(f"corpus directory not found: {corpus_dir}")
+    try:
+        with _open_corpus_directory(corpus_dir, allow_pii=allow_pii) as directory:
+            names = os.listdir(directory)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise SystemExit(f"corpus directory not found: {corpus_dir}") from exc
+    wav_names = {name for name in names if name.endswith(".wav")}
+    wav_paths = [corpus_dir / name for name in sorted(wav_names)]
     pairs = [
         (
             wav,
             _resolve_corpus_path(wav, allow_pii=allow_pii),
             _resolve_corpus_path(wav.with_suffix(".txt"), allow_pii=allow_pii),
         )
-        for wav in sorted(corpus_dir.glob("*.wav"))
+        for wav in wav_paths
     ]
     utterances: list[Utterance] = []
     for wav, audio, reference_path in pairs:
         try:
-            with io.TextIOWrapper(_open_regular_input(reference_path), encoding="utf-8") as stream:
+            binary = _open_corpus_input(reference_path, allow_pii=allow_pii)
+            with io.TextIOWrapper(binary, encoding="utf-8") as stream:
                 reference = stream.read().strip()
         except FileNotFoundError:
             reference = None
         if reference is None:
             print(f"warning: {wav.name!r} has no .txt reference — latency-only", file=sys.stderr)
-        utterances.append(Utterance(stem=wav.stem, audio_path=audio, reference=reference))
+        utterances.append(
+            Utterance(stem=wav.stem, audio_path=audio, reference=reference, allow_pii=allow_pii)
+        )
     # Flag orphan references (a .txt with no audio).
-    for txt in sorted(corpus_dir.glob("*.txt")):
-        if not txt.with_suffix(".wav").is_file():
-            print(f"warning: {txt.name!r} has no .wav audio — skipped", file=sys.stderr)
+    for name in sorted(names):
+        if name.endswith(".txt") and Path(name).with_suffix(".wav").name not in wav_names:
+            print(f"warning: {name!r} has no .wav audio — skipped", file=sys.stderr)
     if not utterances:
         raise SystemExit(f"no .wav utterances found in {corpus_dir}")
     return utterances
+
+
+def load_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
+    """Discover ``<stem>.wav`` / ``<stem>.txt`` pairs under ``corpus_dir``."""
+    try:
+        return _discover_corpus(corpus_dir, allow_pii=allow_pii)
+    except CorpusPrivacyError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -425,7 +489,9 @@ async def run_benchmark(
 
     for utt in utterances:
         try:
-            pcm = _read_wav_pcm16(utt.audio_path)
+            pcm = _read_wav_pcm16(utt.audio_path, allow_pii=utt.allow_pii)
+        except (CorpusPrivacyError, OSError) as exc:
+            raise SystemExit(f"cannot open benchmark clip {utt.stem!r}: {exc}") from exc
         except ValueError as exc:
             print(f"warning: skipping {utt.stem}: {exc}", file=sys.stderr)
             continue

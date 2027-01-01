@@ -578,7 +578,7 @@ async def test_receive_obeys_measurement_timeout():
             await B._receive(stalled())
 
 
-@pytest.mark.parametrize("kind", ["directory", "audio", "reference", "clean"])
+@pytest.mark.parametrize("kind", ["directory", "audio", "reference", "clean", "clean_links"])
 @pytest.mark.parametrize("allow_pii", [False, True])
 def test_shared_corpus_checks_resolved_targets(tmp_path, monkeypatch, kind, allow_pii):
     from scripts import benchmark_asr_ab as ab
@@ -589,15 +589,21 @@ def test_shared_corpus_checks_resolved_targets(tmp_path, monkeypatch, kind, allo
     corpus = tmp_path / "corpus"
     if kind == "directory":
         corpus.symlink_to(blocked, target_is_directory=True)
+    elif kind == "clean_links":
+        corpus.mkdir()
+        clean = tmp_path / "clean"
+        _write_corpus(clean)
+        for name in ("clip.wav", "clip.txt"):
+            (corpus / name).symlink_to(clean / name)
     else:
         _write_corpus(corpus)
         if kind in ("audio", "reference"):
             name = "clip.wav" if kind == "audio" else "clip.txt"
             (corpus / name).unlink()
             (corpus / name).symlink_to(blocked / name)
-    if allow_pii or kind == "clean":
+    if allow_pii or kind in ("clean", "clean_links"):
         (clip,) = ab.load_corpus(corpus, allow_pii=allow_pii)
-        assert ab._read_wav_pcm16(clip.audio_path) == b"\0" * 200
+        assert ab._read_wav_pcm16(clip.audio_path, allow_pii=clip.allow_pii) == b"\0" * 200
         assert clip.reference == "echo 200"
     else:
 
@@ -1020,3 +1026,38 @@ async def test_measure_reads_one_pcm_at_a_time_and_reuses_first_clip_for_warmup(
     assert reads == [audio, second]
     assert utterances == [audio, audio, second]
     assert [row["id"] for row in report["samples"]] == [audio.stem, second.stem]
+
+
+@pytest.mark.asyncio
+async def test_measure_rechecks_corpus_privacy_after_audio_preflight(tmp_path, monkeypatch):
+    from scripts import benchmark_asr_ab as ab
+
+    audio = _write_corpus(tmp_path / "corpus")
+    protected = tmp_path / "protected"
+    blocked_audio = _write_corpus(protected)
+    monkeypatch.setattr(ab, "_PII_CORPUS_ROOTS", (protected.resolve(),))
+
+    async def connect(self):
+        audio.unlink()
+        audio.symlink_to(blocked_audio)
+        return event(P.EVT_SERVER_HELLO, backend={"name": "echo", "model": None})
+
+    async def update(self, **kwargs):
+        pass
+
+    async def updates(self):
+        yield event(
+            P.EVT_SESSION_UPDATED, session={"input_audio_transcription": {"language": "en"}}
+        )
+
+    async def unexpected_utterance(*args):
+        pytest.fail("audio opened after preflight must pass the corpus privacy check")
+
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "update_session", update)
+    monkeypatch.setattr(B._LocalClient, "events", updates)
+    monkeypatch.setattr(B, "_utterance", unexpected_utterance)
+    report = {"samples": []}
+    with pytest.raises(ValueError, match="refusing PII-bearing corpus"):
+        await B._measure(_measure_args("ws://127.0.0.1:1", audio.parent), report)
+    assert report["samples"] == []
