@@ -66,7 +66,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import io
 import json
 import os
 import re
@@ -191,7 +190,11 @@ def _open_wav_pcm16(path: Path, *, max_bytes: int | None = None, allow_pii: bool
         pcm_bytes = wf.getnframes() * frame_bytes
         if max_bytes is not None and not 0 < pcm_bytes <= max_bytes:
             raise ValueError(f"{path}: expected nonempty audio of supported audio size")
-        if pcm_bytes > os.fstat(stream.fileno()).st_size - stream.tell():
+        riff = wf._data_chunk.file
+        available_bytes = min(
+            riff.chunksize - riff.tell(), os.fstat(stream.fileno()).st_size - stream.tell()
+        )
+        if pcm_bytes > available_bytes:
             raise ValueError(f"{path}: truncated PCM data")
         yield wf, pcm_bytes
 
@@ -261,7 +264,9 @@ def _open_corpus_input(path: Path, *, allow_pii: bool):
         return _open_regular_input(Path(target.name), dir_fd=directory, nofollow=True)
 
 
-def _discover_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
+def _discover_corpus(
+    corpus_dir: Path, *, allow_pii: bool, max_reference_bytes: int | None
+) -> list[Utterance]:
     corpus_dir = _resolve_corpus_path(corpus_dir, allow_pii=allow_pii)
     try:
         with _open_corpus_directory(corpus_dir, allow_pii=allow_pii) as directory:
@@ -281,9 +286,11 @@ def _discover_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
     utterances: list[Utterance] = []
     for wav, audio, reference_path in pairs:
         try:
-            binary = _open_corpus_input(reference_path, allow_pii=allow_pii)
-            with io.TextIOWrapper(binary, encoding="utf-8") as stream:
-                reference = stream.read().strip()
+            with _open_corpus_input(reference_path, allow_pii=allow_pii) as stream:
+                data = stream.read(-1 if max_reference_bytes is None else max_reference_bytes + 1)
+            if max_reference_bytes is not None and len(data) > max_reference_bytes:
+                raise ValueError(f"{wav.stem}: reference exceeds {max_reference_bytes} bytes")
+            reference = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").strip()
         except FileNotFoundError:
             reference = None
         if reference is None:
@@ -300,10 +307,14 @@ def _discover_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
     return utterances
 
 
-def load_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
+def load_corpus(
+    corpus_dir: Path, *, allow_pii: bool, max_reference_bytes: int | None = None
+) -> list[Utterance]:
     """Discover ``<stem>.wav`` / ``<stem>.txt`` pairs under ``corpus_dir``."""
     try:
-        return _discover_corpus(corpus_dir, allow_pii=allow_pii)
+        return _discover_corpus(
+            corpus_dir, allow_pii=allow_pii, max_reference_bytes=max_reference_bytes
+        )
     except CorpusPrivacyError as exc:
         raise SystemExit(str(exc)) from exc
 

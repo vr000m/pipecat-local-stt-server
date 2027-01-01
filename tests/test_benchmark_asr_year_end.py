@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import copy
+import errno
 import http
 import json
 import os
@@ -36,6 +37,24 @@ class StubClient:
 async def events(*items):
     for item in items:
         yield item
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reply", "error"),
+    [
+        (event(P.EVT_TRANSCRIPT_DELTA, item_id="item", delta="é" * 8193), "16384 bytes"),
+        (
+            event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript="a" * 16385),
+            "16384 bytes",
+        ),
+        (event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript="a " * 2049), "2048 words"),
+    ],
+)
+async def test_utterance_rejects_oversized_transcript(reply, error):
+    replies = events(event(P.EVT_AUDIO_COMMITTED, item_id="item"), reply)
+    with pytest.raises(B.BenchmarkError, match=error):
+        await B._utterance(StubClient(), replies, b"\0\0")
 
 
 @pytest.mark.asyncio
@@ -275,6 +294,84 @@ def test_measure_validates_wav_before_connecting(tmp_path, monkeypatch, remainin
     assert bool(connected) is (remaining == 200)
     if remaining != 200:
         assert "truncated PCM data" in report["error"]
+
+
+def test_measure_rejects_pcm_past_riff_boundary_before_connecting(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus"
+    audio = _write_corpus(corpus)
+    data = audio.read_bytes()
+    audio.write_bytes(data[:4] + (len(data) - 10).to_bytes(4, "little") + data[8:])
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    monkeypatch.setattr(B, "_LocalClient", lambda **kw: pytest.fail("unexpected WebSocket client"))
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    assert "truncated PCM data" in json.loads(out.read_text())["error"]
+
+
+@pytest.mark.parametrize("timeout", ["nan", "inf", "-inf"])
+def test_invalid_timeout_produces_strict_json(tmp_path, timeout):
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(_report()))
+    argv = _measure_argv(tmp_path / "corpus", tmp_path / "weights", out)
+    assert B.main([*argv, f"--timeout={timeout}"]) == 1
+    report = json.loads(out.read_text(), parse_constant=B._invalid_json_constant)
+    assert report["status"] == "failed"
+    assert report["settings"]["timeout_s"] is None
+    assert B.main(["compare", str(out)]) == 1
+
+
+@pytest.mark.parametrize("kind", ["artifact", "corpus"])
+def test_inaccessible_input_invalidates_previous_success(tmp_path, monkeypatch, kind):
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(_report()))
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    inaccessible = {"artifact": artifact, "corpus": corpus}[kind]
+    stat_path = type(inaccessible).stat
+
+    def deny(path, *args, **kwargs):
+        if path == inaccessible:
+            raise PermissionError(errno.EACCES, "permission denied", str(path))
+        return stat_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(inaccessible), "stat", deny)
+    monkeypatch.setattr(B, "_LocalClient", lambda **kw: pytest.fail("unexpected WebSocket client"))
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    report = json.loads(out.read_text())
+    assert report["status"] == "failed"
+    assert "permission denied" in report["error"]
+    assert B.main(["compare", str(out)]) == 1
+
+
+def test_report_reservation_does_not_create_a_clip(tmp_path):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    alias = tmp_path / "corpus-alias"
+    alias.symlink_to(corpus, target_is_directory=True)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = alias / "report.wav"
+    assert B.main(_measure_argv(corpus, artifact, out, "invalid")) == 1
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("reference", "error"),
+    [("é" * 8193, "16384 bytes"), ("a " * 2049, "2048 words")],
+)
+def test_oversized_reference_is_rejected_before_connecting(tmp_path, monkeypatch, reference, error):
+    corpus = tmp_path / "corpus"
+    clip = _write_corpus(corpus)
+    clip.with_suffix(".txt").write_text(reference, encoding="utf-8")
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    monkeypatch.setattr(B, "_LocalClient", lambda **kw: pytest.fail("unexpected WebSocket client"))
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    assert error in json.loads(out.read_text())["error"]
 
 
 @pytest.mark.parametrize("input_kind", ["artifact", "audio", "reference"])
@@ -909,7 +1006,7 @@ def test_superseded_run_cannot_publish(tmp_path, monkeypatch, newer):
     collect = B._collect_report
     entered = False
 
-    def interleave(args):
+    def interleave(args, **kwargs):
         nonlocal entered
         if not entered:
             entered = True
@@ -918,7 +1015,7 @@ def test_superseded_run_cannot_publish(tmp_path, monkeypatch, newer):
                     B.main(newer_argv)
             else:
                 assert B.main(newer_argv) == (newer == "failure")
-        return collect(args)
+        return collect(args, **kwargs)
 
     monkeypatch.setattr(B, "_measure", measure)
     monkeypatch.setattr(B, "_collect_report", interleave)

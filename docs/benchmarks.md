@@ -91,9 +91,11 @@ REPORT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/stt-year-end.XXXXXX")
 Use a numeric loopback address such as `127.0.0.1` or `[::1]`. The runner
 connects directly, rejects redirects and URI userinfo, and reads an optional
 bearer token from `STT_WS_TOKEN`. It checks server identity, including the
-loaded TinyASR pack, before it requests English. For another TinyASR pack,
-set `--tinyasr-pack` to its filename stem and list its artifact in place of
-`en-ru-uk.tzf.gz`. The runner sends each file without real-time pacing.
+loaded TinyASR pack, before it requests English. To benchmark another pack,
+choose one that supports English. Set `PIPECAT_STT_TINYASR_PACK` to its
+filename stem when configuring the server and checking the cache. Pass the
+same stem to `--tinyasr-pack` and list its artifact in place of `en-ru-uk.tzf.gz`.
+The runner sends each file without real-time pacing.
 It repeats the first clip twice for warm-up, then measures each clip once.
 TTFT is elapsed wall-clock time from sending commit
 to receiving the first nonempty text event. These backends currently send
@@ -114,13 +116,15 @@ from the checkout that runs a source-built server. Use that same server release
 or source revision for every configuration you intend to compare.
 
 Reports contain timings, counts, and input hashes. Use a dedicated output
-path separate from all corpus and model inputs. The destination must be absent
-or contain a year-end benchmark report. A new measurement reserves the
-destination before reading the corpus. Only the latest reservation can publish
-there, and comparison rejects reports from running, interrupted, and failed
-measurements. WAVs must contain at most 300 seconds of PCM16 mono audio at 16
-kHz. A malformed server frame, invalid WAV, or failed connection produces a
-failed report.
+path separate from all corpus and model inputs. Keep `.wav` report names out
+of the corpus directory. The destination must be absent or contain a year-end
+benchmark report. A new measurement reserves the destination before reading
+corpus contents. Only the latest reservation can publish there, and comparison
+rejects reports from running, interrupted, and failed measurements. WAVs must
+contain at most 300 seconds of PCM16 mono audio at 16 kHz. Each reference and
+server text event is limited to 16 KiB of UTF-8 text. Each reference and final
+transcript is limited to 2,048 normalized words for scoring. Invalid inputs or
+transport failures produce a failed report once the destination is reserved.
 
 For equivalent hardware measurements, run each configuration on the same
 machine. `compare` checks that the supplied machine label and the recorded

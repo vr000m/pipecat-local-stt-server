@@ -31,6 +31,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts.benchmark_asr_ab import (
+    _normalize,
     _open_regular_input,
     _open_wav_pcm16,
     _read_wav_pcm16,
@@ -43,6 +44,8 @@ from stt_server.client import TranscriptionClient
 
 SCHEMA = 1
 FRAME_BYTES = P.AUDIO_SAMPLE_RATE_HZ * P.AUDIO_SAMPLE_WIDTH_BYTES
+MAX_TEXT_BYTES = 16 * 1024
+MAX_SCORING_WORDS = 2048
 TEXT_EVENTS = {P.EVT_TRANSCRIPT_DELTA, P.EVT_TRANSCRIPT_COMPLETED}
 SESSION_ALIASES = {P.EVT_TRANSCRIPTION_SESSION_CREATED, P.EVT_TRANSCRIPTION_SESSION_UPDATED}
 ERROR_CODES = {code.value for code in P.ErrorCode}
@@ -151,6 +154,13 @@ async def _receive(events: AsyncIterator[dict]) -> dict:
     raise BenchmarkError("server disconnected before replying")
 
 
+def _scoring_word_count(text: str, field: str) -> int:
+    count = len(_normalize(text))
+    if count > MAX_SCORING_WORDS:
+        raise BenchmarkError(f"{field} exceeds {MAX_SCORING_WORDS} words")
+    return count
+
+
 async def _utterance(
     client: TranscriptionClient, events: AsyncIterator[dict], pcm: bytes
 ) -> tuple[str, float | None]:
@@ -174,20 +184,23 @@ async def _utterance(
         text = event.get(field)
         if not isinstance(text, str):
             raise BenchmarkError(f"expected a string {field} in the transcription event")
-        if first is None and text.strip():
+        if len(text) > MAX_TEXT_BYTES or len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+            raise BenchmarkError(f"{field} exceeds {MAX_TEXT_BYTES} bytes")
+        nonempty = bool(text.strip())
+        if first is None and nonempty:
             first = elapsed
         if kind == P.EVT_TRANSCRIPT_COMPLETED:
-            return text, first if text.strip() else None
+            _scoring_word_count(text, field)
+            return text, first if nonempty else None
 
 
 async def _measure(args: argparse.Namespace, report: dict) -> None:
     try:
-        corpus = load_corpus(args.corpus, allow_pii=False)
+        corpus = load_corpus(args.corpus, allow_pii=False, max_reference_bytes=MAX_TEXT_BYTES)
     except SystemExit as exc:
         raise BenchmarkError(str(exc)) from exc
     for clip in corpus:
-        _, words = word_edit_counts(clip.reference or "", "")
-        if not words:
+        if not _scoring_word_count(clip.reference or "", f"{clip.stem}: reference"):
             raise BenchmarkError(f"{clip.stem}: expected a nonempty reference")
         try:
             with _open_wav_pcm16(clip.audio_path, max_bytes=P.MAX_UNCOMMITTED_BYTES):
@@ -368,25 +381,49 @@ def _compare(reports: list[dict]) -> list[tuple[str, dict]]:
     return rows
 
 
-def _check_output_overlap(args: argparse.Namespace, directory: int) -> None:
-    audio = list(args.corpus.glob("*.wav"))
-    references = list(args.corpus.glob("*.txt")) + [path.with_suffix(".txt") for path in audio]
-    inputs = {args.corpus, *audio, *references, *args.artifact}
+def _check_output_overlap(args: argparse.Namespace, directory: int) -> OSError | None:
+    """Reject known aliases and defer input errors until the output is reserved."""
+    overlap = "--out overlaps a corpus or model input"
+    missing = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}
+    input_error = None
+    try:
+        entries = list(args.corpus.iterdir())
+    except OSError as exc:
+        entries = []
+        if exc.errno not in missing:
+            input_error = exc
+    audio = [path for path in entries if path.name.endswith(".wav")]
+    references = [path for path in entries if path.name.endswith(".txt")]
+    inputs = [
+        args.corpus,
+        *args.artifact,
+        *audio,
+        *references,
+        *(p.with_suffix(".txt") for p in audio),
+    ]
     output = os.path.realpath(args.out)
+    wav_parent = os.fstat(directory) if args.out.name.endswith(".wav") else None
     try:
         output_stat = os.stat(args.out.name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         output_stat = None
     for path in inputs:
         if os.path.realpath(path) == output:
-            raise BenchmarkError("--out overlaps a corpus or model input")
-        if output_stat is not None:
-            try:
-                if os.path.samestat(path.stat(), output_stat):
-                    raise BenchmarkError("--out overlaps a corpus or model input")
-            except OSError as exc:
-                if exc.errno not in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
-                    raise
+            raise BenchmarkError(overlap)
+        corpus_wav_parent = wav_parent if path == args.corpus else None
+        if output_stat is None and corpus_wav_parent is None:
+            continue
+        try:
+            input_stat = path.stat()
+        except OSError as exc:
+            if exc.errno not in missing and input_error is None:
+                input_error = exc
+            continue
+        if corpus_wav_parent is not None and os.path.samestat(input_stat, corpus_wav_parent):
+            raise BenchmarkError("--out must not create a WAV in the corpus directory")
+        if output_stat is not None and os.path.samestat(input_stat, output_stat):
+            raise BenchmarkError(overlap)
+    return input_error
 
 
 @contextmanager
@@ -449,7 +486,7 @@ def _publish_report(directory: int, name: str, report: dict, *, replace: bool) -
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(report, stream, indent=2)
+            json.dump(report, stream, indent=2, allow_nan=False)
             stream.write("\n")
         if replace:
             os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
@@ -462,7 +499,7 @@ def _publish_report(directory: int, name: str, report: dict, *, replace: bool) -
             pass
 
 
-def _collect_report(args: argparse.Namespace) -> dict:
+def _collect_report(args: argparse.Namespace, *, input_error: OSError | None = None) -> dict:
     report = {
         "schema": SCHEMA,
         "status": "failed",
@@ -477,12 +514,14 @@ def _collect_report(args: argparse.Namespace) -> dict:
         "settings": {
             "language": "en",
             "warmups": args.warmups,
-            "timeout_s": args.timeout,
+            "timeout_s": args.timeout if isfinite(args.timeout) else None,
             "frame_bytes": FRAME_BYTES,
         },
         "samples": [],
     }
     try:
+        if input_error is not None:
+            raise input_error
         if args.warmups < 1 or not isfinite(args.timeout) or args.timeout <= 0:
             raise BenchmarkError("warm-ups and timeout must be positive and finite")
         report["artifacts"] = _artifact_inventory(args.artifact)
@@ -509,12 +548,12 @@ def _measure_command(args: argparse.Namespace) -> int:
         directory = os.open(args.out.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             with _locked_directory(directory):
-                _check_output_overlap(args, directory)
+                input_error = _check_output_overlap(args, directory)
                 previous = _read_output(directory, name)
                 # Installing the reservation invalidates the old result and fences older writers.
                 _publish_report(directory, name, reservation, replace=previous is not None)
             try:
-                report = _collect_report(args)
+                report = _collect_report(args, input_error=input_error)
                 with _locked_directory(directory):
                     if _read_output(directory, name) != reservation:
                         raise BenchmarkError("--out was superseded during measurement")
