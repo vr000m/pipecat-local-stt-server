@@ -811,7 +811,17 @@ def test_oversized_clip_is_rejected_before_requesting_pcm(tmp_path, monkeypatch)
         asyncio.run(B._measure(_measure_args("ws://127.0.0.1:1", tmp_path), {"samples": []}))
 
 
-@pytest.mark.parametrize("kind", ["unrelated", "arbitrary-json", "lookalike-json", "output-loop"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "unrelated",
+        "arbitrary-json",
+        "lookalike-json",
+        "invalid-success",
+        "invalid-failure",
+        "output-loop",
+    ],
+)
 def test_output_reservation_refuses_unowned_entries(tmp_path, kind):
     corpus = tmp_path / "corpus"
     _write_corpus(corpus)
@@ -825,6 +835,8 @@ def test_output_reservation_refuses_unowned_entries(tmp_path, kind):
             "unrelated": "keep me",
             "arbitrary-json": '{"status": "ok", "schema": 1}',
             "lookalike-json": '{"status": "failed", "schema": true}',
+            "invalid-success": json.dumps({**_report(), "samples": []}),
+            "invalid-failure": json.dumps({**_report(), "status": "failed"}),
         }[kind]
         out.write_text(content)
     assert B.main(_measure_argv(corpus, artifact, out, "invalid")) == 1
@@ -832,6 +844,21 @@ def test_output_reservation_refuses_unowned_entries(tmp_path, kind):
         assert os.readlink(out) == out.name
     else:
         assert out.read_text() == content
+
+
+def test_output_reservation_recognizes_a_generated_failure_report(tmp_path):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    argv = _measure_argv(corpus, artifact, out, "invalid")
+    assert B.main(argv) == 1
+    assert json.loads(out.read_text())["status"] == "failed"
+    argv[argv.index("--label") + 1] = "retry"
+    assert B.main(argv) == 1
+    report = json.loads(out.read_text())
+    assert (report["label"], report["status"]) == ("retry", "failed")
 
 
 @pytest.mark.parametrize("input_kind", ["audio", "reference", "artifact", "corpus"])

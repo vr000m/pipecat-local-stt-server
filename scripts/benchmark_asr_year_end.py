@@ -423,8 +423,16 @@ def _read_output(directory: int, name: str) -> dict | None:
                 and all(char in "0123456789abcdef" for char in token)
             ):
                 return report
+        elif report.get("status") == "ok":
+            try:
+                _signature(report)
+            except BenchmarkError:
+                pass
+            else:
+                return report
         elif (
-            report.get("status") in ("ok", "failed")
+            report.get("status") == "failed"
+            and isinstance(report.get("error"), str)
             and all(
                 isinstance(report.get(key), str)
                 for key in ("label", "build", "machine", "platform")
