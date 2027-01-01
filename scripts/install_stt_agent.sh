@@ -673,11 +673,8 @@ render_plist() {
         fi
     fi
     if [[ "$BACKEND" == "tinyasr" && -z "${PIPECAT_STT_SKIP_DEP_SYNC:-}" ]]; then
-        local library="${PIPECAT_STT_TINYASR_LIBRARY:-}"
-        if [[ -n "$library" ]]; then
-            "$PYTHON" -I "$RENDER_PY" --check-abspath PIPECAT_STT_TINYASR_LIBRARY "$library"
-        fi
-        bash "$REPO_ROOT/scripts/check_tinyasr_runtime.sh" "$PYTHON" "$library"
+        bash "$REPO_ROOT/scripts/check_tinyasr_runtime.sh" \
+            "$PYTHON" "${PIPECAT_STT_TINYASR_LIBRARY:-}" "$MODEL" "$REPO_ROOT"
     fi
     local plist_dir=""
     path_dirname plist_dir "$PLIST_DST"
@@ -721,12 +718,16 @@ render_plist() {
     if [[ "$BACKEND" == "cohere" ]]; then
         cohere_mode="${PIPECAT_STT_COHERE_TRANSCRIPT_MODE:-}"
     fi
+    local -a python_flags=()
+    if [[ "$BACKEND" == "tinyasr" ]]; then
+        python_flags=(-E -P)
+    fi
     env "${transport_env[@]}" \
         PIPECAT_STT_COHERE_TRANSCRIPT_MODE="$cohere_mode" \
         PYTHON="$PYTHON" REPO_ROOT="$REPO_ROOT" \
         BACKEND="$BACKEND" MODEL="$MODEL" HOME="$HOME" LOG_DIR="$LOG_DIR" \
         PLIST_DST="$PLIST_DST" PIPECAT_STT_LABEL="$LABEL" \
-        "$PYTHON" "$RENDER_PY"
+        "$PYTHON" "${python_flags[@]+"${python_flags[@]}"}" "$RENDER_PY"
 }
 
 case "$cmd" in

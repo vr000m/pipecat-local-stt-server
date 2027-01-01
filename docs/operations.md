@@ -31,8 +31,8 @@ see [Kyutai](#kyutai-agent-and-its-own-venv). Set
 A bare `uv sync` or `uv run` can remove extras, so use `uv run --no-sync`
 for commands in an existing environment.
 
-Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, `moonshine`,
-or `tinyasr` to install another backend. The
+Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, or
+`moonshine` to install another backend. The
 [port table](#per-backend-port-convention) lists their endpoints. Each install
 starts that agent.
 
@@ -45,14 +45,19 @@ PIPECAT_STT_PYTHON="$PWD/.venv-tinyasr/bin/python" just stt-install tinyasr
 ```
 
 `just stt-install tinyasr`, the direct installer, and `just stt-enable tinyasr`
-check that the agent's Python can load the TinyASR ABI before changing its
-plist or starting the agent. Set `PIPECAT_STT_SKIP_DEP_SYNC=1` to bypass this
-check when you manage the runtime yourself. If the check fails, install the
-release wheel in that interpreter or set
-`PIPECAT_STT_TINYASR_LIBRARY` to the absolute path of an ABI 10 shared
-library when installing. The installer records the pack and any library
-override in the plist. Enable checks the library using the saved override
-when present. Rerun the install to change either setting.
+check the configured model's Python dependencies and native ABI before
+changing the plist or starting the agent. A local pack requires NumPy.
+A Hub pack also requires Hugging Face Hub. Both the probe and the agent
+start Python with `-E -P` so the checkout and `PYTHONPATH` do not override
+the installed package. When using a source build, install the checkout
+into the selected interpreter and set `PIPECAT_STT_TINYASR_LIBRARY` to the
+absolute path of its ABI 10 library.
+
+Enable reads the interpreter, model, pack, working directory, and library
+override from the existing plist. Reinstall to change those settings or
+refresh a TinyASR plist created without the Python flags above. Set
+`PIPECAT_STT_SKIP_DEP_SYNC=1` if you manage the dependencies and ABI checks
+yourself.
 
 A cold start can spend minutes downloading weights. Prefetch first so a
 launch failure does not repeat that work under launchd's restart policy. See

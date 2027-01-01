@@ -145,6 +145,16 @@ def check_backend_options(value: object, schema: Mapping[str, type], backend: st
 
 
 @runtime_checkable
+class IdentityMetadataBackend(Protocol):
+    """Supplies extra string fields for both server identity events.
+
+    Values describe the currently loaded backend. The server owns name and model.
+    """
+
+    def backend_identity_metadata(self) -> Mapping[str, str]: ...
+
+
+@runtime_checkable
 class AbortableBackend(Protocol):
     """A backend implementing the optional ``abort()`` hook (contract above)."""
 

@@ -33,37 +33,11 @@ import re
 import sys
 from pathlib import Path
 
-# This script is always invoked by the project venv's interpreter (see
-# ``scripts/install_stt_agent.sh``), which has ``stt_server`` installed, so the
-# canonical resolver imports cleanly regardless of CWD — no need to duplicate
-# ``env_first`` here. Guard the import so a hand-run with the wrong interpreter
-# fails with the same actionable hint the shell guard gives, not an opaque
-# traceback.
-try:
-    from stt_server.auth import LOOPBACK_HOSTS
-    from stt_server.backends import (
-        BACKENDS,
-        COHERE_TRANSCRIPT_MODES,
-        normalize_cohere_transcript_mode,
-    )
-    from stt_server.env import env_first
-    from stt_server.errors import ConfigError
-except ImportError:
-    print(
-        "error: cannot import stt_server — run this with the project venv "
-        "interpreter (.venv/bin/python after 'uv sync')",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-
 DEFAULT_LABEL = "pipecat.stt-server"
 
 _ABSPATH_RE = re.compile(r"^/[A-Za-z0-9._/+\- @]+$")
 # `@` and `,` carry the moonshine spec grammar `[<arch>][@<lang>[,<lang>...]]`.
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._/@,\-]+$")
-# Every name the backend registry knows, and nothing else.
-_BACKEND_NAMES = "|".join(BACKENDS)
-_BACKEND_RE = re.compile(rf"^({'|'.join(map(re.escape, BACKENDS))})$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
 _PORT_RE = re.compile(r"^[0-9]{1,5}$")
 COHERE_MODE_ENV = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
@@ -118,6 +92,49 @@ def check_abspath(argv: list[str]) -> None:
         argv[2], argv[3], _ABSPATH_RE, "absolute path; letters, digits, space and . _ / + - @ only"
     )
     sys.exit(0)
+
+
+def _tinyasr_library(library: str) -> str:
+    if library:
+        _require("PIPECAT_STT_TINYASR_LIBRARY", library, _ABSPATH_RE, "absolute path")
+        if not Path(library).is_file():
+            sys.exit("error: PIPECAT_STT_TINYASR_LIBRARY must name an existing shared library file")
+    return library
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--check-tinyasr-settings"]:
+    _, _, library, model = sys.argv
+    _tinyasr_library(library)
+    if model:
+        _require("MODEL", model, _MODEL_RE, "alphanumerics / . _ / @ , -")
+    sys.exit(0)
+
+
+# This script is always invoked by the project venv's interpreter (see
+# ``scripts/install_stt_agent.sh``), which has ``stt_server`` installed, so the
+# canonical resolver imports cleanly regardless of CWD — no need to duplicate
+# ``env_first`` here. Guard the import so a hand-run with the wrong interpreter
+# fails with the same actionable hint the shell guard gives, not an opaque
+# traceback.
+try:
+    from stt_server.auth import LOOPBACK_HOSTS
+    from stt_server.backends import (
+        BACKENDS,
+        COHERE_TRANSCRIPT_MODES,
+        normalize_cohere_transcript_mode,
+    )
+    from stt_server.env import env_first
+    from stt_server.errors import ConfigError
+except ImportError:
+    print(
+        "error: cannot import stt_server — run this with the project venv "
+        "interpreter (.venv/bin/python after 'uv sync')",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+_BACKEND_NAMES = "|".join(BACKENDS)
+_BACKEND_RE = re.compile(rf"^({'|'.join(map(re.escape, BACKENDS))})$")
 
 
 def main() -> None:
@@ -207,18 +224,14 @@ def main() -> None:
                     file=sys.stderr,
                 )
                 sys.exit(2)
+    python_flags: list[str] = []
     tinyasr_env: dict[str, str] = {}
     if backend == "tinyasr":
         from stt_server.backends.tinyasr import LIBRARY_ENV, PACK_ENV, selected_pack
 
-        # The agent works from the checkout. Resolve the package in its
-        # interpreter's environment so the source tree cannot hide the wheel.
-        tinyasr_env["PYTHONSAFEPATH"] = "1"
-        library = os.environ.get(LIBRARY_ENV)
-        if library:
-            _require(LIBRARY_ENV, library, _ABSPATH_RE, "absolute path")
-            if not Path(library).is_file():
-                sys.exit(f"error: {LIBRARY_ENV} must name an existing shared library file")
+        # Use the same import mode as the runtime preflight.
+        python_flags = ["-E", "-P"]
+        if library := _tinyasr_library(os.environ.get(LIBRARY_ENV, "")):
             tinyasr_env[LIBRARY_ENV] = library
         try:
             tinyasr_env[PACK_ENV] = selected_pack()
@@ -232,6 +245,7 @@ def main() -> None:
         "Label": label,
         "ProgramArguments": [
             python,
+            *python_flags,
             "-m",
             "stt_server",
             *transport_args,

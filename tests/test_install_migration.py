@@ -2807,7 +2807,9 @@ def test_tinyasr_agent_retains_selected_artifacts(tmp_path: Path):
     assert plist["EnvironmentVariables"]["PIPECAT_STT_TINYASR_PACK"] == "fr-de"
 
 
-@pytest.mark.parametrize("runtime", ["bundled", "override", "missing", "wrong-abi"])
+@pytest.mark.parametrize(
+    "runtime", ["bundled", "override", "missing", "wrong-abi", "missing-dependencies"]
+)
 @pytest.mark.parametrize("skip", ["", "1"])
 def test_tinyasr_runtime_preflight_preserves_installed_agent(tmp_path, runtime, skip):
     stub_dir, argv_log = _make_stub_dir(tmp_path)
@@ -2821,12 +2823,16 @@ def test_tinyasr_runtime_preflight_preserves_installed_agent(tmp_path, runtime, 
     library = tmp_path / "lib with spaces.dylib"
     library.touch()
     configured = str(library) if runtime in {"override", "wrong-abi"} else ""
-    rc = int(runtime in {"missing", "wrong-abi"})
+    rc = int(runtime in {"missing", "wrong-abi", "missing-dependencies"})
+    missing_dependencies = int(runtime == "missing-dependencies")
     _write_executable(
         python,
         f"""#!/usr/bin/env bash
 if [[ "$1 $2 $3" == "-E -P -c" && "$4" == *"_load_library()"* ]]; then
     printf '%s' "$PIPECAT_STT_TINYASR_LIBRARY" > '{probe_log}'
+    if [[ {missing_dependencies} == 1 && "$4" != *"_check_dependencies("* ]]; then
+        exit 0
+    fi
     exit {rc}
 fi
 exec '{sys.executable}' "$@"

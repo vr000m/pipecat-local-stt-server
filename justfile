@@ -72,8 +72,8 @@ _resolve backend:
     printf '%s\n' "$label" "127.0.0.1" "$port" "$bk"
 
 # Print one field of an installed agent's plist: host, port, socket-path,
-# auth-token-file (its serve flags), interpreter (ProgramArguments[0]), or
-# tinyasr-library (its native library override), exactly,
+# auth-token-file (its serve flags), interpreter (ProgramArguments[0]), and
+# the settings needed to verify the installed TinyASR runtime, exactly,
 # empty when the plist does not carry it. One keyed field per call, so no recipe
 # depends on the order of anything the reader prints. The plist is the source of
 # truth, so stt-list never re-encodes the _resolve map and stays correct for
@@ -438,7 +438,7 @@ _ensure-extra backend python='' plist='':
       # moonshine also needs the exact pin (backend.start() refuses any other
       # version: an older wheel imports but lacks the API and the model URLs).
       moonshine) extra="moonshine"; probe="import moonshine_voice as m; raise SystemExit(getattr(m, '__version__', None) != '0.1.6')" ;;
-      tinyasr)   extra="tinyasr";   probe="import huggingface_hub, numpy" ;;
+      tinyasr)   extra="tinyasr";   desc="TinyASR runtime for the selected model" ;;
       *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine, tinyasr)" >&2; exit 1 ;;
     esac
     desc=${desc:-$probe}
@@ -485,10 +485,31 @@ _ensure-extra backend python='' plist='':
       fi
       remedy="PIPECAT_STT_PYTHON=$py cannot run '$desc'; install the '$extra' extra into that interpreter, or unset PIPECAT_STT_PYTHON to use $default_py"
     fi
-    probe_python=("$py")
+    tinyasr_environment=(env)
     if [[ "$backend" == "tinyasr" ]]; then
-      # Match the TinyASR plist's PYTHONSAFEPATH and ignore caller Python settings.
-      probe_python+=(-E -P)
+      model=${PIPECAT_STT_MODEL:-${KODA_STT_MODEL:-}}
+      library=${PIPECAT_STT_TINYASR_LIBRARY:-}
+      cwd={{quote(justfile_directory())}}
+      if [[ -n "$plist" ]]; then
+        if [[ $(just _plist_field "$plist" tinyasr-mode 1) != ready ]]; then
+          echo "_ensure-extra: reinstall the TinyASR agent to record its Python import mode ('just stt-install tinyasr')" >&2
+          exit 1
+        fi
+        # The sentinel preserves the recorded values exactly.
+        installed_setting() {
+          local value
+          value=$(just _plist_field "$plist" "$1" 1 && printf x) || return 1
+          printf -v "$2" '%s' "${value%x}"
+        }
+        installed_setting model model &&
+          installed_setting tinyasr-library library &&
+          installed_setting working-directory cwd &&
+          installed_setting tinyasr-pack pack || exit 1
+        tinyasr_environment=(env -u PIPECAT_STT_TINYASR_PACK)
+        if [[ -n "$pack" ]]; then
+          tinyasr_environment=(env "PIPECAT_STT_TINYASR_PACK=$pack")
+        fi
+      fi
     fi
     # Runs the probe under $py; probe_rc 127 when $py is not executable.
     run_probe() {
@@ -498,7 +519,11 @@ _ensure-extra backend python='' plist='':
         probe_rc=127
         return
       fi
-      probe_err=$(PIPECAT_STT_MLX_AUDIO_FACTS="$facts" PIPECAT_STT_MLX_AUDIO_FLOOR="$floor_fn" "${probe_python[@]}" -c "$probe" 2>&1 >/dev/null) || probe_rc=$?
+      if [[ "$backend" == "tinyasr" ]]; then
+        probe_err=$("${tinyasr_environment[@]}" bash {{quote(justfile_directory() / "scripts/check_tinyasr_runtime.sh")}} "$py" "$library" "$model" "$cwd" 2>&1) || probe_rc=$?
+      else
+        probe_err=$(PIPECAT_STT_MLX_AUDIO_FACTS="$facts" PIPECAT_STT_MLX_AUDIO_FLOOR="$floor_fn" "$py" -c "$probe" 2>&1 >/dev/null) || probe_rc=$?
+      fi
     }
     refuse_broken_checkout() {
       if [[ -n "$floor_fn" && "$probe_rc" -eq 3 ]]; then
@@ -506,22 +531,16 @@ _ensure-extra backend python='' plist='':
         exit 1
       fi
     }
-    check_tinyasr_runtime() {
-      [[ "$backend" == "tinyasr" ]] || return 0
-      library=${PIPECAT_STT_TINYASR_LIBRARY:-}
-      if [[ -n "$plist" ]]; then
-        if ! library=$(just _plist_field "$plist" tinyasr-library 1 && printf x); then
-          echo "_ensure-extra: cannot read the TinyASR library override from $plist; fix or reinstall it ('just stt-install tinyasr')" >&2
-          return 1
-        fi
-        library=${library%x}
+    refuse_invalid_tinyasr_runtime() {
+      if [[ "$backend" == "tinyasr" && "$probe_rc" != 0 && "$probe_rc" != 3 && "$probe_rc" != 127 ]]; then
+        printf '%s\n' "$probe_err" >&2
+        exit 1
       fi
-      bash {{quote(justfile_directory() / "scripts/check_tinyasr_runtime.sh")}} "$py" "$library"
     }
     run_probe
     refuse_broken_checkout
+    refuse_invalid_tinyasr_runtime
     if [[ "$probe_rc" -eq 0 ]]; then
-      check_tinyasr_runtime || exit 1
       echo "_ensure-extra: '$extra' extra already present ($desc, $py)"
       exit 0
     fi
@@ -539,11 +558,11 @@ _ensure-extra backend python='' plist='':
     # probe decides "ready", or the agent would be installed to crash-loop.
     run_probe
     refuse_broken_checkout
+    refuse_invalid_tinyasr_runtime
     if [[ "$probe_rc" -ne 0 ]]; then
       echo "_ensure-extra: '${sync[*]}' succeeded but '$desc' still fails under $py; install the '$extra' extra manually" >&2
       exit 1
     fi
-    check_tinyasr_runtime || exit 1
     echo "_ensure-extra: '$extra' extra ready."
 
 # Install an agent — delegates to install_stt_agent.sh (no plist reimplementation).

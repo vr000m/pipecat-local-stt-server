@@ -1961,41 +1961,71 @@ def _logging_python(path: Path, log: Path, rc: int) -> Path:
 
 
 @pytest.mark.parametrize("recipe", ["stt-install", "stt-enable"])
-@pytest.mark.parametrize("library", ["", "/native/bad.dylib", "/native/valid library.dylib"])
-def test_tinyasr_agent_requires_the_configured_native_runtime(tmp_path, recipe, library):
+@pytest.mark.parametrize("runtime", ["bundled", "bad-abi", "custom"])
+@pytest.mark.parametrize("local_model", [False, True])
+def test_tinyasr_agent_requires_the_configured_native_runtime(
+    tmp_path, recipe, runtime, local_model
+):
     stub_dir, argv_log = _make_stub_dir(tmp_path)
     home = _home_with_agents(tmp_path, [])
     fake_script, env_log = _delegation_stub(tmp_path)
     probe_log = tmp_path / "runtime.log"
     py = tmp_path / "agent-python"
+    library = "" if runtime == "bundled" else str(tmp_path / (runtime + " library.dylib"))
+    if library:
+        Path(library).touch()
+    model = "./local-pack" if local_model else "org/model"
+    ready = runtime != "bad-abi"
     _write_executable(
         py,
         f"""#!/usr/bin/env bash
-if [[ "$*" == *"import huggingface_hub, numpy"* ]]; then exit 0; fi
-[[ "$1 $2 $3" == "-E -P -c" && "$4" == *"_load_library()"* ]] || exit 2
-printf '%s' "$PIPECAT_STT_TINYASR_LIBRARY" > '{probe_log}'
-[[ "$PIPECAT_STT_TINYASR_LIBRARY" == '/native/valid library.dylib' ]]
+if [[ "$1 $2 $3" == "-E -P -c" && "$4" == *"_check_dependencies("* ]]; then
+    printf '%s\n' "$PIPECAT_STT_TINYASR_LIBRARY" "$5" "$PIPECAT_STT_TINYASR_PACK" "$PWD" > '{probe_log}'
+    exit {int(not ready)}
+fi
+exec '{sys.executable}' "$@"
 """,
     )
     env = {
         "PIPECAT_STT_SKIP_DEP_SYNC": "",
         "PIPECAT_STT_PYTHON": str(py),
         "PIPECAT_STT_TINYASR_LIBRARY": library,
+        "PIPECAT_STT_MODEL": model,
+        "PIPECAT_STT_TINYASR_PACK": "fr-de",
     }
     if recipe == "stt-enable":
         plist = _write_agent_plist(home, EXPECTED["tinyasr"][0], py)
         data = plistlib.loads(plist.read_bytes())
-        if library:
-            data["EnvironmentVariables"] = {"PIPECAT_STT_TINYASR_LIBRARY": library}
+        data["ProgramArguments"] = [
+            str(py),
+            "-E",
+            "-P",
+            "-m",
+            "stt_server",
+            "--backend",
+            "tinyasr",
+            "--model",
+            model,
+        ]
+        data["WorkingDirectory"] = str(tmp_path)
+        data["EnvironmentVariables"] = {
+            "PIPECAT_STT_TINYASR_LIBRARY": library,
+            "PIPECAT_STT_TINYASR_PACK": "fr-de",
+        }
         plist.write_bytes(plistlib.dumps(data))
-        env["PIPECAT_STT_PYTHON"] = str(tmp_path / "wrong-python")
-        env["PIPECAT_STT_TINYASR_LIBRARY"] = "/wrong/caller.dylib"
+        env.update(
+            PIPECAT_STT_PYTHON=str(tmp_path / "wrong-python"),
+            PIPECAT_STT_TINYASR_LIBRARY="/wrong/caller.dylib",
+            PIPECAT_STT_MODEL="wrong/model",
+            PIPECAT_STT_TINYASR_PACK="en-ru-uk",
+        )
 
     result = _run_just(
         [f"script={fake_script}", recipe, "tinyasr"], home=home, stub_dir=stub_dir, extra_env=env
     )
-    assert probe_log.read_text() == library
-    ready = library == "/native/valid library.dylib"
+    actual_library, actual_model, actual_pack, cwd = probe_log.read_text().splitlines()
+    assert (actual_library, actual_model, actual_pack) == (library, model, "fr-de")
+    assert Path(cwd).resolve() == (tmp_path if recipe == "stt-enable" else REPO_ROOT).resolve()
     assert (result.returncode == 0) == ready, result.stderr
     assert not _uv_calls(argv_log)
     if recipe == "stt-install":
@@ -2006,6 +2036,46 @@ printf '%s' "$PIPECAT_STT_TINYASR_LIBRARY" > '{probe_log}'
         )
     if not ready:
         assert "docs/operations.md#installing-agents" in result.stderr
+
+
+@pytest.mark.parametrize("recipe", ["stt-install", "stt-enable"])
+def test_relative_tinyasr_override_is_refused_before_native_probe(tmp_path, recipe):
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    home = _home_with_agents(tmp_path, [])
+    fake_script, _ = _delegation_stub(tmp_path)
+    probe_log = tmp_path / "runtime.log"
+    py = tmp_path / "agent-python"
+    _write_executable(
+        py,
+        f"""#!/usr/bin/env bash
+if [[ "$1 $2 $3" == "-E -P -c" ]]; then
+    touch '{probe_log}'
+    exit 0
+fi
+exec '{sys.executable}' "$@"
+""",
+    )
+    if recipe == "stt-enable":
+        plist = _write_agent_plist(home, EXPECTED["tinyasr"][0], py)
+        data = plistlib.loads(plist.read_bytes())
+        data["ProgramArguments"] = [str(py), "-E", "-P", "-m", "stt_server", "--backend", "tinyasr"]
+        data["WorkingDirectory"] = str(tmp_path)
+        data["EnvironmentVariables"] = {"PIPECAT_STT_TINYASR_LIBRARY": "./relative.dylib"}
+        plist.write_bytes(plistlib.dumps(data))
+
+    result = _run_just(
+        [f"script={fake_script}", recipe, "tinyasr"],
+        home=home,
+        stub_dir=stub_dir,
+        extra_env={
+            "PIPECAT_STT_SKIP_DEP_SYNC": "",
+            "PIPECAT_STT_PYTHON": str(py),
+            "PIPECAT_STT_TINYASR_LIBRARY": "./relative.dylib",
+        },
+    )
+    assert result.returncode != 0, result.stderr
+    assert not probe_log.exists()
+    assert not any(line.startswith("launchctl bootstrap") for line in _argv_lines(argv_log))
 
 
 # stt-enable re-loads an EXISTING plist, so the interpreter launchd will run is

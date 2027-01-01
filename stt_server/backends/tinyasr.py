@@ -30,6 +30,10 @@ LIBRARY_ENV = "PIPECAT_STT_TINYASR_LIBRARY"
 PACK_ENV = "PIPECAT_STT_TINYASR_PACK"
 ABI_VERSION = 10
 _ERROR_BYTES = 512
+# The pinned INT4 recognizer and Silero VAD inflate to about 37 MiB and
+# 2.1 MiB. Leave headroom for larger compatible packs and VAD exports.
+_MAX_RECOGNIZER_BYTES = 256 * 1024**2
+_MAX_VAD_BYTES = 16 * 1024**2
 _BUNDLED_LIBRARY = Path(__file__).resolve().parents[1] / "_native/tinyasr/libtinyasr.dylib"
 
 
@@ -64,6 +68,26 @@ def _bind(lib: ctypes.CDLL, name: str, args: tuple, result):
     func.argtypes = args
     func.restype = result
     return func
+
+
+def _check_dependencies(model: str) -> None:
+    try:
+        import numpy  # noqa: F401
+
+        if not model_is_local(model, "tinyasr"):
+            import huggingface_hub  # noqa: F401
+    except ImportError as exc:
+        raise ModuleNotFoundError(
+            "the 'tinyasr' extra is required: uv sync --extra tinyasr --inexact"
+        ) from exc
+
+
+def _read_asset(path: Path, *, max_bytes: int) -> bytes:
+    with gzip.open(path, "rb") as asset:
+        data = asset.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"TinyASR asset {path.name} exceeds {max_bytes} decompressed bytes")
+    return data
 
 
 def _load_library() -> ctypes.CDLL:
@@ -177,6 +201,10 @@ class TinyASRBackend(DecodeGuardMixin):
         with self._model_lock:
             return self._native.pack if self._native is not None else None
 
+    def backend_identity_metadata(self) -> dict[str, str]:
+        pack = self.loaded_pack
+        return {"pack": pack} if pack is not None else {}
+
     def _borrow_model(self) -> _NativeModel:
         # The decode slot allows only one borrower. If abort detaches the model,
         # the borrower frees it after file cleanup and before leaving the slot.
@@ -195,27 +223,18 @@ class TinyASRBackend(DecodeGuardMixin):
             model.close()
 
     def _load_model(self) -> _NativeModel:
-        try:
-            import numpy  # noqa: F401
-
-            if not model_is_local(self.model, self.backend_name):
-                import huggingface_hub  # noqa: F401
-        except ImportError as exc:
-            raise ModuleNotFoundError(
-                "the 'tinyasr' extra is required: uv sync --extra tinyasr --inexact"
-            ) from exc
+        _check_dependencies(self.model)
         lib = _load_library()
         (spec,) = prefetch_specs(self.model)
         path = resolve_checked(spec, backend=self.backend_name)
         recognizer, vad = spec.required
         try:
-            with (
-                gzip.open(path / recognizer, "rb") as weights,
-                gzip.open(path / vad, "rb") as vad_data,
-            ):
-                return _NativeModel(
-                    lib, weights.read(), vad_data.read(), pack=recognizer.removesuffix(".tzf.gz")
-                )
+            return _NativeModel(
+                lib,
+                _read_asset(path / recognizer, max_bytes=_MAX_RECOGNIZER_BYTES),
+                _read_asset(path / vad, max_bytes=_MAX_VAD_BYTES),
+                pack=recognizer.removesuffix(".tzf.gz"),
+            )
         except (EOFError, OSError, ValueError, zlib.error) as exc:
             mark_model_invalid(exc)
             raise

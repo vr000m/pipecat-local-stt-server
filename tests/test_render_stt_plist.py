@@ -314,7 +314,6 @@ def test_tinyasr_agent_uses_installed_wheel_by_default(tmp_path: Path):
     result = _run_render({"BACKEND": "tinyasr"}, dst)
     assert result.returncode == 0, result.stderr
     env = plistlib.loads(dst.read_bytes())["EnvironmentVariables"]
-    assert env["PYTHONSAFEPATH"] == "1"
     assert env["PIPECAT_STT_TINYASR_PACK"] == "en-ru-uk"
     assert "PIPECAT_STT_TINYASR_LIBRARY" not in env
 
@@ -795,3 +794,15 @@ def test_renderer_and_backend_share_one_transcript_mode_rule(tmp_path: Path, raw
         assert plistlib.loads(dst.read_bytes())["EnvironmentVariables"][_MODE_VAR] == expected
     source = (Path(__file__).resolve().parent.parent / "scripts/render_stt_plist.py").read_text()
     assert "clean|verbatim" not in source.replace("'|'.join", ""), "renderer re-declares the modes"
+
+
+def test_tinyasr_agent_runs_with_same_python_flags_as_preflight(tmp_path: Path):
+    dst = tmp_path / "tinyasr.plist"
+    result = _run_render({"BACKEND": "tinyasr"}, dst)
+    assert result.returncode == 0, result.stderr
+    assert plistlib.loads(dst.read_bytes())["ProgramArguments"][1:5] == [
+        "-E",
+        "-P",
+        "-m",
+        "stt_server",
+    ]

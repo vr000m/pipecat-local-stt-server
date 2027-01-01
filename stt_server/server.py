@@ -55,6 +55,7 @@ from .auth import LOOPBACK_HOSTS
 from .backend import (
     BackendStream,
     EchoBackend,
+    IdentityMetadataBackend,
     IdleAwareBackend,
     OptionsBackend,
     TranscriptionBackend,
@@ -1380,12 +1381,13 @@ class TranscriptionServer:
         return None
 
     def _backend_identity(self) -> dict[str, str | None]:
-        identity = {"name": self._backend.backend_name, "model": self._backend.model}
-        if self._backend.backend_name == "tinyasr":
-            pack = getattr(self._backend, "loaded_pack", None)
-            if pack is not None:
-                identity["pack"] = pack
-        return identity
+        backend = self._backend
+        metadata = (
+            backend.backend_identity_metadata()
+            if isinstance(backend, IdentityMetadataBackend)
+            else {}
+        )
+        return {**metadata, "name": backend.backend_name, "model": backend.model}
 
     async def _handle_connection(self, ws: ServerConnection) -> None:
         task = asyncio.current_task()

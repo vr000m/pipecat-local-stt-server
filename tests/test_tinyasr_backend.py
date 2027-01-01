@@ -387,3 +387,78 @@ async def test_wire_identity_uses_loaded_pack_for_hello_and_status(
     finally:
         await client.close()
         await server.shutdown()
+
+
+@pytest.mark.parametrize("asset", [0, 1])
+@pytest.mark.parametrize("form", ["exact", "oversize", "concatenated", "truncated", "bad-gzip"])
+def test_native_start_caps_and_validates_both_decompressed_assets(
+    tmp_path, monkeypatch, library, asset, form
+):
+    (spec,) = T.prefetch_specs(str(tmp_path))
+    write_assets(tmp_path, spec)
+    original = (b"recognizer", b"vad")[asset]
+    content = {
+        "exact": gzip.compress(original),
+        "oversize": gzip.compress(original + b"x"),
+        "concatenated": gzip.compress(original) + gzip.compress(b"x"),
+        "truncated": gzip.compress(original)[:-4],
+        "bad-gzip": b"not gzip",
+    }[form]
+    (tmp_path / spec.required[asset]).write_bytes(content)
+    monkeypatch.setattr(T, "_MAX_RECOGNIZER_BYTES", len(b"recognizer"), raising=False)
+    monkeypatch.setattr(T, "_MAX_VAD_BYTES", len(b"vad"), raising=False)
+    backend = T.TinyASRBackend(model=str(tmp_path))
+    if form == "exact":
+        backend._load_model().close()
+        assert library.calls == ["load", "model free"]
+    else:
+        with pytest.raises((ValueError, OSError, EOFError)) as error:
+            backend._load_model()
+        assert classify_startup_error(error.value)[0] == "ModelInvalidError"
+        assert not library.calls
+
+
+@pytest.mark.parametrize("model", ["/local/pack", "org/pack", T.DEFAULT_TINYASR_MODEL])
+@pytest.mark.parametrize("missing", [None, "numpy", "huggingface_hub"])
+def test_tinyasr_dependencies_follow_the_shared_model_resolution(monkeypatch, model, missing):
+    import builtins
+
+    imports = []
+    existing_import = builtins.__import__
+
+    def controlled_import(name, *args, **kwargs):
+        if name in {"numpy", "huggingface_hub"}:
+            imports.append(name)
+            if name == missing:
+                raise ModuleNotFoundError(name)
+        return existing_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", controlled_import)
+    for name in ("numpy", "huggingface_hub"):
+        monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    local = model.startswith("/")
+    if missing == "numpy" or (missing == "huggingface_hub" and not local):
+        with pytest.raises(ModuleNotFoundError, match="tinyasr.*extra"):
+            T._check_dependencies(model)
+    else:
+        T._check_dependencies(model)
+    assert imports == (["numpy"] if local or missing == "numpy" else ["numpy", "huggingface_hub"])
+
+
+@pytest.mark.parametrize(
+    "metadata", [None, {}, {"variant": "test", "name": "wrong", "model": "wrong"}]
+)
+def test_server_identity_has_an_optional_backend_metadata_contract(metadata):
+    from stt_server.backend import EchoBackend
+    from stt_server.server import ServerConfig, TranscriptionServer
+
+    class BackendWithMetadata(EchoBackend):
+        def backend_identity_metadata(self):
+            return metadata
+
+    backend = EchoBackend() if metadata is None else BackendWithMetadata()
+    server = TranscriptionServer(backend, ServerConfig(host="127.0.0.1", port=0))
+    identity = {"name": "echo", "model": None}
+    if metadata and "variant" in metadata:
+        identity["variant"] = metadata["variant"]
+    assert server._backend_identity() == identity

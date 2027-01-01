@@ -318,8 +318,8 @@ prefetch the English pack before starting the server.
 ```bash
 uv venv --python 3.12 .venv-tinyasr
 uv pip install --python .venv-tinyasr/bin/python --no-build 'pipecat-local-stt-server[tinyasr]'
-.venv-tinyasr/bin/python -P -m stt_server prefetch --backend tinyasr --json
-HF_HUB_OFFLINE=1 .venv-tinyasr/bin/python -P -m stt_server serve --backend tinyasr \
+.venv-tinyasr/bin/python -E -P -m stt_server prefetch --backend tinyasr --json
+HF_HUB_OFFLINE=1 .venv-tinyasr/bin/python -E -P -m stt_server serve --backend tinyasr \
   --host 127.0.0.1 --port 10165
 ```
 
@@ -331,9 +331,20 @@ macOS version, ABI, and dylib SHA-256. The model files come from Hugging Face.
 For a development checkout, custom runtime, or another platform, set
 `PIPECAT_STT_TINYASR_LIBRARY` to an ABI 10 shared library built from the
 official source. Its value takes precedence over the bundled runtime.
-The tested source revision is `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`.
-Use `cargo rustc --release --features c-api --lib --crate-type cdylib` in its
-checkout, then point the override at the resulting `.dylib` or `.so`.
+From the STT server checkout, with `uv` and Rust 1.101.0 installed:
+
+```bash
+git clone https://github.com/dkaraush/tinyasr.git ../tinyasr
+git -C ../tinyasr checkout c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+(cd ../tinyasr && cargo +1.101.0 rustc --release --features c-api --lib --crate-type cdylib)
+uv sync --extra tinyasr --inexact
+export PIPECAT_STT_TINYASR_LIBRARY="$(cd ../tinyasr && pwd)/target/release/libtinyasr.dylib"
+.venv/bin/python -E -P -m stt_server prefetch --backend tinyasr --json
+HF_HUB_OFFLINE=1 .venv/bin/python -E -P -m stt_server serve --backend tinyasr \
+  --host 127.0.0.1 --port 10165
+```
+
+On Linux use `libtinyasr.so` in the override.
 For a persistent service, see [LaunchAgent installation](operations.md#installing-agents).
 
 Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
@@ -341,8 +352,9 @@ such as `fr-de` before running both prefetch and serve. The default is
 `en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
 (`<pack>.tzf.gz`) and `silero_vad.onnx.gz`. To use local files, pass
 `--model /path/to/artifacts` with these files directly in that directory.
-`prefetch --check` checks that both files are readable regular files. Startup also
-decompresses and validates them.
+`prefetch --check` checks that both files are readable regular files. Startup
+decompresses and validates them, with limits of 256 MiB for the decompressed
+recognizer and 16 MiB for the decompressed VAD.
 
 Send a session language supported by the selected pack. The default pack
 accepts `en`, `ru`, and `uk`. An omitted language or `auto` selects English
