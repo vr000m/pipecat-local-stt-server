@@ -196,10 +196,14 @@ def _repo_cache_dir(repo_id: str) -> Path:
     return Path(constants.HF_HUB_CACHE) / ("models--" + repo_id.replace("/", "--"))
 
 
-def _snapshot_size(path: str | Path) -> int:
-    """Bytes in a snapshot folder (follows its symlinks into ``blobs/``)."""
+def _snapshot_size(path: str | Path, spec: SnapshotSpec) -> int:
+    """Logical file bytes (including the targets of symlinks into ``blobs/``)."""
+    root = Path(path)
+    if spec.hub_subdirectory is not None:
+        # A shared asset directory can contain several separately selected packs.
+        return sum((root / name).stat().st_size for name in spec.required)
     total = 0
-    for p in Path(path).rglob("*"):
+    for p in root.rglob("*"):
         try:
             if p.is_file():
                 total += p.stat().st_size
@@ -268,7 +272,7 @@ def check_spec(spec: SnapshotSpec, backend: str) -> dict[str, Any]:
         return row
     if not snapshot_complete(path, spec.required):
         return row
-    row.update(cached=True, path=path, size_bytes=_snapshot_size(path))
+    row.update(cached=True, path=path, size_bytes=_snapshot_size(path, spec))
     return row
 
 
@@ -294,7 +298,7 @@ def fetch_spec(
             "event": "done",
             "repo": spec.repo_id,
             "path": path,
-            "size_bytes": _snapshot_size(path),
+            "size_bytes": _snapshot_size(path, spec),
         }
         if emit is not None:
             emit(result)
@@ -321,7 +325,7 @@ def fetch_spec(
             "event": "done",
             "repo": spec.repo_id,
             "path": path,
-            "size_bytes": _snapshot_size(path),
+            "size_bytes": _snapshot_size(path, spec),
         }
         if emit is not None:
             emit(result)
@@ -387,14 +391,14 @@ def fetch_spec(
         done.set()
         if reporter is not None:
             reporter.join(timeout=1)
-    _validated(spec, path, what=f"{spec.repo_id}: snapshot")
+    spec = _validated(spec, path, what=f"{spec.repo_id}: snapshot")
     if emit is not None:
         emit(progress(total, files_total))  # the download finished: report 100%
     result = {
         "event": "done",
         "repo": spec.repo_id,
         "path": path,
-        "size_bytes": _snapshot_size(path),
+        "size_bytes": _snapshot_size(path, spec),
     }
     if emit is not None:
         emit(result)

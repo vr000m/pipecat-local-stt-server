@@ -417,9 +417,9 @@ class SnapshotSpec:
         ]
         | None
     ) = None
-    #: One directory inside an ordinary Hub snapshot with fixed file names.
-    #: Patterns are relative to the Hub repository. A local model directory
-    #: already points at its files, so the Hub prefix does not apply to it.
+    #: One directory inside an ordinary Hub snapshot. ``required`` names the
+    #: exact files loaded and counted by prefetch. Patterns are relative to the
+    #: Hub repository. A local model directory already points at its files.
     hub_subdirectory: str | None = None
 
     def __post_init__(self) -> None:
@@ -428,7 +428,12 @@ class SnapshotSpec:
         if (self.check is None) != (self.fetch is None):
             raise ValueError(f"SnapshotSpec {self.repo_id!r}: set both check and fetch, or neither")
         if self.hub_subdirectory is not None:
-            if self.resolve is not None or self.check is not None:
+            if (
+                self.resolve is not None
+                or self.check is not None
+                or not self.required
+                or not all(isinstance(name, str) for name in self.required)
+            ):
                 raise ValueError("hub_subdirectory requires a Hub snapshot with fixed file names")
             check_plain_filenames((self.hub_subdirectory,), source="hub_subdirectory")
         _check_required(self.required, source=f"SnapshotSpec {self.repo_id!r}")

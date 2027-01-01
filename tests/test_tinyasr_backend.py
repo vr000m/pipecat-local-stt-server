@@ -106,15 +106,27 @@ async def test_hub_and_local_artifact_roots(monkeypatch, tmp_path, library):
     assert classify_startup_error(error.value)[0] == "ModelInvalidError"
 
     write_assets(model_dir, spec)
-    assert prefetch.fetch_spec(spec, None, "tinyasr")["path"] == str(model_dir)
-    assert prefetch.check_spec(spec, "tinyasr")["path"] == str(model_dir)
+    selected_pack = model_dir / spec.required[0]
+    blob = snapshot / "pack-blob"
+    selected_pack.rename(blob)
+    selected_pack.symlink_to(blob)
+    (model_dir / "en-ru-uk.tzf.gz").write_bytes(b"another cached pack")
+    size = sum((model_dir / name).stat().st_size for name in spec.required)
+    for row in (prefetch.fetch_spec(spec, None, "tinyasr"), prefetch.check_spec(spec, "tinyasr")):
+        assert row["path"] == str(model_dir)
+        assert row["size_bytes"] == size
     await backend.start()
     await backend.close()
     assert calls == [True, False, False, True, False]
 
     local = T.TinyASRBackend(model=str(model_dir))
     (local_spec,) = prefetch.local_specs_for("tinyasr", str(model_dir))
-    assert prefetch.check_spec(local_spec, "tinyasr")["path"] == str(model_dir)
+    for row in (
+        prefetch.fetch_spec(local_spec, None, "tinyasr"),
+        prefetch.check_spec(local_spec, "tinyasr"),
+    ):
+        assert row["path"] == str(model_dir)
+        assert row["size_bytes"] == size
     await local.start()
     await local.close()
     assert calls == [True, False, False, True, False]
