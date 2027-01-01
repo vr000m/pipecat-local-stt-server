@@ -60,9 +60,9 @@ the loaded TinyASR pack. Set `MODEL_DIR` from the `path`
 in the JSON `check` event with `cached: true`.
 
 ```bash
-MODEL_DIR=$(.venv-tinyasr/bin/python -P -m stt_server prefetch --backend tinyasr --check --json |
+MODEL_DIR=$(.venv-tinyasr/bin/python -E -P -m stt_server prefetch --backend tinyasr --check --json |
   jq -er 'select(.event == "check" and .cached == true) | .path')
-SERVER_BUILD=$(.venv-tinyasr/bin/python -P -c \
+SERVER_BUILD=$(.venv-tinyasr/bin/python -E -P -c \
   'from importlib.metadata import version; print("pipecat-local-stt-server==" + version("pipecat-local-stt-server"))')
 ```
 
@@ -70,7 +70,7 @@ If this produces no path, prefetch the TinyASR pack and repeat the check.
 Prefetch's `--check` can exit successfully even when the pack is missing.
 Before comparing, set `PARAKEET_REPORT` to an existing Parakeet report
 produced with this script on the same machine, server build, corpus, and
-measurement settings.
+measurement settings. Set `BENCH_MACHINE` to a label for the hardware you used.
 
 ```bash
 BENCH=scripts/benchmark_asr_year_end.py
@@ -79,7 +79,7 @@ REPORT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/stt-year-end.XXXXXX")
   --backend tinyasr --model TelegramMessenger/TinyASR --label "TinyASR INT4" \
   --tinyasr-pack en-ru-uk \
   --uri ws://127.0.0.1:10165 --corpus /path/to/corpus --out "$REPORT_DIR/tinyasr.json" \
-  --build "$SERVER_BUILD" --machine "Apple M4 Max" \
+  --build "$SERVER_BUILD" --machine "${BENCH_MACHINE:?Set BENCH_MACHINE to your hardware label}" \
   --model-revision 444b8ff30da9237f4b0e9532bf483d158dde40cb \
   --runtime tinyasr=c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
   --artifact "$MODEL_DIR/en-ru-uk.tzf.gz" \
@@ -113,12 +113,19 @@ from the server's installed release version, as above, or use the commit ID
 from the checkout that runs a source-built server. Use that same server release
 or source revision for every configuration you intend to compare.
 
-Reports contain timings, counts, and input hashes. Use a separate output path
-from all corpus and model inputs. After checking those paths, a new measurement
-removes the previous report before it runs and publishes its complete report
-in one operation. A truncated WAV or failed connection produces a failed
-report. `compare` requires successful runs on the same build and hardware with
-matching measurement settings and ordered PCM and reference hashes.
+Reports contain timings, counts, and input hashes. Use a dedicated output
+path separate from all corpus and model inputs. The destination must be absent
+or contain a year-end benchmark report. A new measurement reserves the
+destination before reading the corpus. Only the latest reservation can publish
+there, and comparison rejects reports from running, interrupted, and failed
+measurements. WAVs must contain at most 300 seconds of PCM16 mono audio at 16
+kHz. A malformed server frame, invalid WAV, or failed connection produces a
+failed report.
+
+For equivalent hardware measurements, run each configuration on the same
+machine. `compare` checks that the supplied machine label and the recorded
+`platform.platform()` string match. It also requires matching build labels,
+measurement settings, and ordered PCM and reference hashes.
 
 ### Recorded year-end results
 

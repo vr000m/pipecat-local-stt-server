@@ -66,12 +66,15 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import os
 import re
+import stat
 import sys
 import time
 import wave
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import mean, median
@@ -151,14 +154,23 @@ class Utterance:
     reference: str | None  # None when no .txt sidecar exists
 
 
-def _read_wav_pcm16(path: Path) -> bytes:
-    """Read a 16 kHz mono 16-bit PCM WAV and return its raw PCM bytes.
+def _open_regular_input(path: Path, *, dir_fd: int | None = None, nofollow: bool = False):
+    flags = os.O_RDONLY | os.O_NONBLOCK
+    if nofollow:
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, dir_fd=dir_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{path}: expected a regular file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
-    Raises ``ValueError`` on any format mismatch — the wire protocol is
-    pinned to 16 kHz PCM16LE mono and silent resampling would corrupt the
-    benchmark.
-    """
-    with wave.open(str(path), "rb") as wf:
+
+@contextmanager
+def _open_wav_pcm16(path: Path, *, max_bytes: int | None = None):
+    with _open_regular_input(path) as stream, wave.open(stream, "rb") as wf:
         if wf.getnchannels() != P.AUDIO_CHANNELS:
             raise ValueError(f"{path}: expected mono, got {wf.getnchannels()} ch")
         if wf.getsampwidth() != 2:
@@ -171,9 +183,19 @@ def _read_wav_pcm16(path: Path) -> bytes:
         # wave exposes only the rounded-down frame count through its public API.
         if wf._data_chunk.chunksize % frame_bytes:
             raise ValueError(f"{path}: PCM data size is not frame-aligned")
-        frames = wf.getnframes()
-        pcm = wf.readframes(frames)
-        if len(pcm) != frames * frame_bytes:
+        pcm_bytes = wf.getnframes() * frame_bytes
+        if max_bytes is not None and not 0 < pcm_bytes <= max_bytes:
+            raise ValueError(f"{path}: expected nonempty audio of supported audio size")
+        if pcm_bytes > os.fstat(stream.fileno()).st_size - stream.tell():
+            raise ValueError(f"{path}: truncated PCM data")
+        yield wf, pcm_bytes
+
+
+def _read_wav_pcm16(path: Path, *, max_bytes: int | None = None) -> bytes:
+    """Read 16 kHz mono PCM16LE, optionally enforcing a payload limit before reading."""
+    with _open_wav_pcm16(path, max_bytes=max_bytes) as (wf, pcm_bytes):
+        pcm = wf.readframes(wf.getnframes())
+        if len(pcm) != pcm_bytes:
             raise ValueError(f"{path}: truncated PCM data")
         return pcm
 
@@ -205,16 +227,18 @@ def load_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
     ]
     utterances: list[Utterance] = []
     for wav, audio, reference_path in pairs:
-        reference = (
-            reference_path.read_text(encoding="utf-8").strip() if reference_path.is_file() else None
-        )
+        try:
+            with io.TextIOWrapper(_open_regular_input(reference_path), encoding="utf-8") as stream:
+                reference = stream.read().strip()
+        except FileNotFoundError:
+            reference = None
         if reference is None:
-            print(f"warning: {wav.name} has no .txt reference — latency-only", file=sys.stderr)
+            print(f"warning: {wav.name!r} has no .txt reference — latency-only", file=sys.stderr)
         utterances.append(Utterance(stem=wav.stem, audio_path=audio, reference=reference))
     # Flag orphan references (a .txt with no audio).
     for txt in sorted(corpus_dir.glob("*.txt")):
         if not txt.with_suffix(".wav").is_file():
-            print(f"warning: {txt.name} has no .wav audio — skipped", file=sys.stderr)
+            print(f"warning: {txt.name!r} has no .wav audio — skipped", file=sys.stderr)
     if not utterances:
         raise SystemExit(f"no .wav utterances found in {corpus_dir}")
     return utterances

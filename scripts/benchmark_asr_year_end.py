@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
+import fcntl
 import hashlib
 import ipaddress
 import json
@@ -14,6 +16,7 @@ import time
 import unicodedata
 import wave
 from collections.abc import AsyncIterator
+from contextlib import contextmanager
 from math import ceil, isfinite
 from pathlib import Path
 from statistics import median
@@ -27,7 +30,13 @@ from websockets.uri import parse_uri
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO_ROOT))
 
-from scripts.benchmark_asr_ab import _read_wav_pcm16, load_corpus, word_edit_counts
+from scripts.benchmark_asr_ab import (
+    _open_regular_input,
+    _open_wav_pcm16,
+    _read_wav_pcm16,
+    load_corpus,
+    word_edit_counts,
+)
 from stt_server import protocol as P
 from stt_server.backends.tinyasr import DEFAULT_PACK
 from stt_server.client import TranscriptionClient
@@ -68,6 +77,31 @@ class _LocalClient(TranscriptionClient):
         if not isinstance(created, dict) or created.get("type") != P.EVT_SESSION_CREATED:
             raise BenchmarkError("expected session.created")
         return hello
+
+    async def _recv_json(self) -> dict:
+        assert self._ws is not None
+        return _decode_frame(await self._ws.recv())
+
+    async def events(self) -> AsyncIterator[dict]:
+        assert self._ws is not None
+        async for raw in self._ws:
+            yield _decode_frame(raw)
+
+
+def _invalid_json_constant(token: str) -> None:
+    raise ValueError("non-finite JSON literal")
+
+
+def _decode_frame(raw: str | bytes) -> dict:
+    if not isinstance(raw, str):
+        raise BenchmarkError("expected a WebSocket text frame")
+    try:
+        event = json.loads(raw, parse_constant=_invalid_json_constant)
+    except (ValueError, RecursionError):
+        raise BenchmarkError("invalid JSON WebSocket text frame") from None
+    if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+        raise BenchmarkError("expected a server event object with a string type")
+    return event
 
 
 def _check_local_uri(uri: str) -> None:
@@ -151,23 +185,19 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
         corpus = load_corpus(args.corpus, allow_pii=False)
     except SystemExit as exc:
         raise BenchmarkError(str(exc)) from exc
-    clips = []
     for clip in corpus:
-        ref = clip.reference or ""
+        _, words = word_edit_counts(clip.reference or "", "")
+        if not words:
+            raise BenchmarkError(f"{clip.stem}: expected a nonempty reference")
         try:
-            pcm = _read_wav_pcm16(clip.audio_path)
+            with _open_wav_pcm16(clip.audio_path, max_bytes=P.MAX_UNCOMMITTED_BYTES):
+                pass
         except (EOFError, wave.Error) as exc:
             raise BenchmarkError(
                 f"{clip.audio_path}: invalid WAV ({exc or 'unexpected EOF'})"
             ) from exc
-        _, words = word_edit_counts(ref, "")
-        if not words or not pcm or len(pcm) > P.MAX_UNCOMMITTED_BYTES:
-            raise BenchmarkError(
-                f"{clip.stem}: expected nonempty reference and supported audio size"
-            )
-        clips.append((clip.stem, ref, pcm))
-    if not clips:
-        raise BenchmarkError("no utterances found")
+        except ValueError as exc:
+            raise BenchmarkError(str(exc)) from exc
 
     client = _LocalClient(uri=args.uri, auth_token=os.environ.get("STT_WS_TOKEN"))
     try:
@@ -206,16 +236,19 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
             ):
                 raise BenchmarkError("server did not acknowledge the English session")
 
-        for _ in range(args.warmups):
-            async with asyncio.timeout(args.timeout):
-                await _utterance(client, events, clips[0][2])
-        for name, ref, pcm in clips:
+        for index, clip in enumerate(corpus):
+            ref = clip.reference or ""
+            pcm = _read_wav_pcm16(clip.audio_path, max_bytes=P.MAX_UNCOMMITTED_BYTES)
+            if index == 0:
+                for _ in range(args.warmups):
+                    async with asyncio.timeout(args.timeout):
+                        await _utterance(client, events, pcm)
             async with asyncio.timeout(args.timeout):
                 hypothesis, first_ms = await _utterance(client, events, pcm)
             edits, words = word_edit_counts(ref, hypothesis)
             report["samples"].append(
                 {
-                    "id": name,
+                    "id": clip.stem,
                     "pcm_sha256": _digest(pcm),
                     "reference_sha256": _digest(ref.encode()),
                     "reference_words": words,
@@ -223,9 +256,10 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
                     "ttft_ms": first_ms,
                 }
             )
+            del pcm
     except TimeoutError:
         raise
-    except (OSError, WebSocketException):
+    except WebSocketException:
         raise BenchmarkError("WebSocket connection failed during measurement") from None
     finally:
         await client.close()
@@ -334,43 +368,90 @@ def _compare(reports: list[dict]) -> list[tuple[str, dict]]:
     return rows
 
 
-def _invalidate_report(args: argparse.Namespace, directory: int) -> None:
+def _check_output_overlap(args: argparse.Namespace, directory: int) -> None:
     audio = list(args.corpus.glob("*.wav"))
     references = list(args.corpus.glob("*.txt")) + [path.with_suffix(".txt") for path in audio]
     inputs = {args.corpus, *audio, *references, *args.artifact}
-    output = args.out.resolve()
+    output = os.path.realpath(args.out)
     try:
-        output_stat = os.stat(args.out.name, dir_fd=directory)
+        output_stat = os.stat(args.out.name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         output_stat = None
     for path in inputs:
-        if path.resolve() == output:
+        if os.path.realpath(path) == output:
             raise BenchmarkError("--out overlaps a corpus or model input")
         if output_stat is not None:
             try:
                 if os.path.samestat(path.stat(), output_stat):
                     raise BenchmarkError("--out overlaps a corpus or model input")
-            except FileNotFoundError:
-                pass
-    # An interrupted run must leave no previous successful report to compare.
+            except OSError as exc:
+                if exc.errno not in {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}:
+                    raise
+
+
+@contextmanager
+def _locked_directory(directory: int):
+    fcntl.flock(directory, fcntl.LOCK_EX)
     try:
-        os.unlink(args.out.name, dir_fd=directory)
+        yield
+    finally:
+        fcntl.flock(directory, fcntl.LOCK_UN)
+
+
+def _read_output(directory: int, name: str) -> dict | None:
+    try:
+        with _open_regular_input(Path(name), dir_fd=directory, nofollow=True) as stream:
+            if os.fstat(stream.fileno()).st_nlink != 1:
+                raise ValueError("hard-linked destination")
+            report = json.load(stream)
     except FileNotFoundError:
-        pass
+        return None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise BenchmarkError("--out must be absent or contain a year-end benchmark report") from exc
+
+    if (
+        isinstance(report, dict)
+        and type(report.get("schema")) is int
+        and report["schema"] == SCHEMA
+    ):
+        if report.get("status") == "running":
+            token = report.get("run")
+            if (
+                report.keys() == {"schema", "status", "run"}
+                and isinstance(token, str)
+                and len(token) == 32
+                and all(char in "0123456789abcdef" for char in token)
+            ):
+                return report
+        elif (
+            report.get("status") in ("ok", "failed")
+            and all(
+                isinstance(report.get(key), str)
+                for key in ("label", "build", "machine", "platform")
+            )
+            and isinstance(report.get("settings"), dict)
+            and isinstance(report.get("samples"), list)
+        ):
+            return report
+    raise BenchmarkError("--out must be absent or contain a year-end benchmark report")
 
 
-def _publish_report(directory: int, name: str, report: dict) -> None:
+def _publish_report(directory: int, name: str, report: dict, *, replace: bool) -> None:
     temporary = f".stt-report-{uuid4().hex}"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(report, stream, indent=2)
             stream.write("\n")
-        # The rename never opens the destination and readers see complete JSON.
-        os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
-    except BaseException:
-        os.unlink(temporary, dir_fd=directory)
-        raise
+        if replace:
+            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+        else:
+            os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+    finally:
+        try:
+            os.unlink(temporary, dir_fd=directory)
+        except FileNotFoundError:
+            pass
 
 
 def _collect_report(args: argparse.Namespace) -> dict:
@@ -400,23 +481,49 @@ def _collect_report(args: argparse.Namespace) -> dict:
         asyncio.run(_measure(args, report))
         report["summary"] = _summarize(report)
         report["status"] = "ok"
-    except (OSError, RuntimeError, ValueError) as exc:
+    except (EOFError, OSError, RuntimeError, ValueError, wave.Error) as exc:
         report["error"] = "server timed out" if isinstance(exc, TimeoutError) else str(exc)
-        print(report["error"], file=sys.stderr)
+        _print_error(report["error"])
     return report
 
 
+def _print_error(error: object) -> None:
+    print(
+        "".join(char if char.isprintable() else ascii(char)[1:-1] for char in str(error)),
+        file=sys.stderr,
+    )
+
+
 def _measure_command(args: argparse.Namespace) -> int:
+    name = args.out.name
+    reservation = {"schema": SCHEMA, "status": "running", "run": uuid4().hex}
     try:
         directory = os.open(args.out.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            _invalidate_report(args, directory)
-            report = _collect_report(args)
-            _publish_report(directory, args.out.name, report)
+            with _locked_directory(directory):
+                _check_output_overlap(args, directory)
+                previous = _read_output(directory, name)
+                # Installing the reservation invalidates the old result and fences older writers.
+                _publish_report(directory, name, reservation, replace=previous is not None)
+            try:
+                report = _collect_report(args)
+                with _locked_directory(directory):
+                    if _read_output(directory, name) != reservation:
+                        raise BenchmarkError("--out was superseded during measurement")
+                    _publish_report(directory, name, report, replace=True)
+            except BaseException:
+                with _locked_directory(directory):
+                    try:
+                        current = _read_output(directory, name)
+                    except BenchmarkError:
+                        current = None
+                    if current == reservation:
+                        os.unlink(name, dir_fd=directory)
+                raise
         finally:
             os.close(directory)
     except (OSError, BenchmarkError) as exc:
-        print(exc, file=sys.stderr)
+        _print_error(exc)
         return 1
     return 0 if report["status"] == "ok" else 1
 
@@ -459,9 +566,13 @@ def main(argv: list[str] | None = None) -> int:
         return _measure_command(args)
 
     try:
-        rows = _compare([json.loads(path.read_text(encoding="utf-8")) for path in args.reports])
-    except (BenchmarkError, KeyError, TypeError, ValueError, OSError) as exc:
-        print(exc, file=sys.stderr)
+        reports = []
+        for path in args.reports:
+            with _open_regular_input(path) as stream:
+                reports.append(json.load(stream))
+        rows = _compare(reports)
+    except (BenchmarkError, KeyError, TypeError, ValueError, OSError, RecursionError) as exc:
+        _print_error(exc)
         return 1
     print("| Model | WER | TTFT p50 (ms) | TTFT p95 (ms) | TTFT samples | Model (MiB) |")
     print("| --- | ---: | ---: | ---: | ---: | ---: |")

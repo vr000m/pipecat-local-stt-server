@@ -6,6 +6,9 @@ import copy
 import http
 import json
 import os
+import stat
+import subprocess
+import sys
 import wave
 
 import pytest
@@ -229,7 +232,7 @@ def test_failed_rerun_invalidates_previous_success(tmp_path, monkeypatch, failur
     if isinstance(failure, BaseException):
 
         async def fail(*args):
-            assert not out.exists()
+            assert json.loads(out.read_text())["status"] == "running"
             raise failure
 
         if isinstance(failure, KeyboardInterrupt):
@@ -313,9 +316,10 @@ def test_report_publication_does_not_follow_replaced_path(tmp_path, monkeypatch,
     protected.write_text("keep this")
 
     async def measure(args, report):
-        assert not out.exists()
+        assert json.loads(out.read_text())["status"] == "running"
         if outcome == "interrupt":
             raise KeyboardInterrupt()
+        out.unlink()
         out.symlink_to(protected)
         if outcome == "failure":
             raise B.BenchmarkError("measurement failed")
@@ -327,11 +331,9 @@ def test_report_publication_does_not_follow_replaced_path(tmp_path, monkeypatch,
             B.main(_measure_argv(corpus, artifact, out))
         assert not out.exists()
     else:
-        assert B.main(_measure_argv(corpus, artifact, out)) == (outcome != "success")
-        assert not out.is_symlink()
-        assert (
-            json.loads(out.read_text())["status"] == {"failure": "failed", "success": "ok"}[outcome]
-        )
+        assert B.main(_measure_argv(corpus, artifact, out)) == 1
+        assert out.is_symlink()
+        assert out.read_text() == "keep this"
     assert protected.read_text() == "keep this"
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
         ["corpus", "protected", "weights"] + ([] if outcome == "interrupt" else ["report.json"])
@@ -346,7 +348,11 @@ def test_interrupted_json_write_cleans_up_without_publishing(tmp_path, monkeypat
     out = tmp_path / "report.json"
     out.write_text(json.dumps(_report()))
 
+    dump = json.dump
+
     def interrupt(report, stream, **kwargs):
+        if report["status"] == "running":
+            return dump(report, stream, **kwargs)
         stream.write('{"status": "ok"')
         raise KeyboardInterrupt()
 
@@ -776,3 +782,214 @@ async def test_pack_identity_checked_before_session_or_measurement(
     assert bool(updated) == (loaded == requested)
     assert report.get("tinyasr_pack") == (loaded if loaded == requested else None)
     assert report["samples"] == []
+
+
+@pytest.mark.parametrize("raw", [b"binary", "{not JSON", '{"type": NaN}'])
+@pytest.mark.asyncio
+async def test_malformed_wire_frames_fail_even_when_followed_by_completion(monkeypatch, raw):
+    class Socket:
+        async def __aiter__(self):
+            yield json.dumps(event(P.EVT_AUDIO_COMMITTED, item_id="item"))
+            yield raw
+            yield json.dumps(event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript="words"))
+
+    client = B._LocalClient(uri="ws://127.0.0.1:1", auth_token=None)
+    client._ws = Socket()
+    with pytest.raises(B.BenchmarkError):
+        await B._utterance(StubClient(), client.events(), b"\0\0")
+
+
+def test_oversized_clip_is_rejected_before_requesting_pcm(tmp_path, monkeypatch):
+    _write_corpus(tmp_path)
+    monkeypatch.setattr(P, "MAX_UNCOMMITTED_BYTES", 198)
+
+    def readframes(*args):
+        pytest.fail("attempted oversized PCM read")
+
+    monkeypatch.setattr(wave.Wave_read, "readframes", readframes)
+    with pytest.raises(B.BenchmarkError, match="supported audio size"):
+        asyncio.run(B._measure(_measure_args("ws://127.0.0.1:1", tmp_path), {"samples": []}))
+
+
+@pytest.mark.parametrize("kind", ["unrelated", "arbitrary-json", "lookalike-json", "output-loop"])
+def test_output_reservation_refuses_unowned_entries(tmp_path, kind):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    if kind == "output-loop":
+        out.symlink_to(out.name)
+    else:
+        content = {
+            "unrelated": "keep me",
+            "arbitrary-json": '{"status": "ok", "schema": 1}',
+            "lookalike-json": '{"status": "failed", "schema": true}',
+        }[kind]
+        out.write_text(content)
+    assert B.main(_measure_argv(corpus, artifact, out, "invalid")) == 1
+    if kind == "output-loop":
+        assert os.readlink(out) == out.name
+    else:
+        assert out.read_text() == content
+
+
+@pytest.mark.parametrize("input_kind", ["audio", "reference", "artifact", "corpus"])
+def test_input_symlink_loop_invalidates_previous_success(tmp_path, input_kind):
+    corpus = tmp_path / "corpus"
+    audio = _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    inputs = {"audio": audio, "reference": audio.with_suffix(".txt"), "artifact": artifact}
+    if input_kind == "corpus":
+        corpus = tmp_path / "loop-corpus"
+        target = corpus
+    else:
+        target = inputs[input_kind]
+        target.unlink()
+    target.symlink_to(target.name)
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(_report()))
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    assert B.main(["compare", str(out)]) == 1
+
+
+@pytest.mark.parametrize("newer", ["interrupt", "failure", "success"])
+def test_superseded_run_cannot_publish(tmp_path, monkeypatch, newer):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    older_argv = _measure_argv(corpus, artifact, out)
+    newer_argv = older_argv.copy()
+    newer_argv[newer_argv.index("--label") + 1] = "newer"
+
+    async def measure(args, report):
+        if args.label == "newer":
+            if newer == "interrupt":
+                raise KeyboardInterrupt
+            if newer == "failure":
+                raise B.BenchmarkError("newer failed")
+        report["samples"] = _report()["samples"]
+
+    collect = B._collect_report
+    entered = False
+
+    def interleave(args):
+        nonlocal entered
+        if not entered:
+            entered = True
+            if newer == "interrupt":
+                with pytest.raises(KeyboardInterrupt):
+                    B.main(newer_argv)
+            else:
+                assert B.main(newer_argv) == (newer == "failure")
+        return collect(args)
+
+    monkeypatch.setattr(B, "_measure", measure)
+    monkeypatch.setattr(B, "_collect_report", interleave)
+    assert B.main(older_argv) == 1
+    if newer == "interrupt":
+        assert not out.exists()
+    else:
+        report = json.loads(out.read_text())
+        assert report["label"] == "newer"
+        assert report["status"] == ("failed" if newer == "failure" else "ok")
+
+
+def test_benchmark_diagnostics_escape_terminal_controls(tmp_path, capsys):
+    corpus = tmp_path / "corpus"
+    audio = _write_corpus(corpus)
+    hostile = audio.with_stem("control\x1b[2J\u202e")
+    audio.rename(hostile)
+    audio.with_suffix(".txt").rename(hostile.with_suffix(".txt"))
+    hostile.write_bytes(b"invalid WAV")
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    assert B.main(_measure_argv(corpus, artifact, tmp_path / "report.json")) == 1
+    stderr = capsys.readouterr().err
+    assert "control" in stderr
+    assert "\x1b" not in stderr
+    assert "\u202e" not in stderr
+
+
+@pytest.mark.parametrize("kind", ["audio", "reference", "report", "comparison"])
+def test_nonregular_inputs_fail_without_opening_a_fifo_for_blocking_io(tmp_path, kind):
+    corpus = tmp_path / "corpus"
+    audio = _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    fifo = {
+        "audio": audio,
+        "reference": audio.with_suffix(".txt"),
+        "report": out,
+        "comparison": out,
+    }[kind]
+    fifo.unlink(missing_ok=True)
+    os.mkfifo(fifo)
+    argv = ["compare", str(out)] if kind == "comparison" else _measure_argv(corpus, artifact, out)
+    result = subprocess.run(
+        [sys.executable, str(B.__file__), *argv], capture_output=True, timeout=5, check=False
+    )
+    assert result.returncode == 1
+    if kind in {"audio", "reference"}:
+        assert json.loads(out.read_text())["status"] == "failed"
+    assert stat.S_ISFIFO(fifo.stat().st_mode)
+
+
+@pytest.mark.asyncio
+async def test_measure_reads_one_pcm_at_a_time_and_reuses_first_clip_for_warmup(
+    tmp_path, monkeypatch
+):
+    audio = _write_corpus(tmp_path)
+    second = audio.with_stem("later")
+    second.write_bytes(audio.read_bytes())
+    second.with_suffix(".txt").write_text("echo 200")
+    monkeypatch.setattr(P, "MAX_UNCOMMITTED_BYTES", 200)
+    read = B._read_wav_pcm16
+    active = 0
+    reads = []
+    utterances = []
+
+    class PCM(bytes):
+        def __del__(self):
+            nonlocal active
+            active -= 1
+
+    def read_checked(path, *, max_bytes):
+        nonlocal active
+        assert active == 0
+        data = read(path, max_bytes=max_bytes)
+        active += 1
+        reads.append(path)
+        return PCM(data)
+
+    async def connect(self):
+        return event(P.EVT_SERVER_HELLO, backend={"name": "echo", "model": None})
+
+    async def noop(*args, **kwargs):
+        pass
+
+    async def updates(self):
+        yield event(
+            P.EVT_SESSION_UPDATED, session={"input_audio_transcription": {"language": "en"}}
+        )
+
+    async def utterance(client, events, pcm):
+        assert active == 1
+        utterances.append(reads[-1])
+        return "echo 200", 1.0
+
+    monkeypatch.setattr(B, "_read_wav_pcm16", read_checked)
+    monkeypatch.setattr(B, "_utterance", utterance)
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "update_session", noop)
+    monkeypatch.setattr(B._LocalClient, "events", updates)
+    report = {"samples": []}
+    await B._measure(_measure_args("ws://127.0.0.1:1", tmp_path), report)
+    assert active == 0
+    assert reads == [audio, second]
+    assert utterances == [audio, audio, second]
+    assert [row["id"] for row in report["samples"]] == [audio.stem, second.stem]
