@@ -238,10 +238,11 @@ with both wheel variants available. It then runs JSON prefetch in an empty
 cache, starts `serve --supervised --backend tinyasr` with `HF_HUB_OFFLINE=1`,
 and checks for “smoke test” in the completed WebSocket transcript.
 
-To reproduce on Apple Silicon with Rust 1.101.0 and `uv` installed:
+To reproduce on Apple Silicon with the Rust 1.101.0 toolchain installed
+through rustup and `uv` installed:
 
 ```bash
-bash scripts/build_tinyasr_wheel.sh /tmp/tinyasr-wheel
+RUSTUP_TOOLCHAIN=1.101.0 bash scripts/build_tinyasr_wheel.sh /tmp/tinyasr-wheel
 python3 -I scripts/smoke_tinyasr_wheel.py /tmp/tinyasr-wheel/*.whl
 ```
 

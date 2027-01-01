@@ -413,9 +413,11 @@ repository, pass an explicit path such as `./<dir>`.
 
 `--check` reports `cached: true` when a local or cached Hub snapshot passes the
 backend's file and configuration checks. Fetch and serve both apply the checks
-for MLX Whisper, Parakeet, Nemotron, Cohere, and TinyASR. A failed check during
-fetch or serve raises `ModelInvalidError`. Checks look at the top level of the
-snapshot directory, or its `models/` subdirectory for a TinyASR Hub snapshot:
+for MLX Whisper, Parakeet, Nemotron, Cohere, and TinyASR. A failed snapshot
+check during fetch or serve raises a `FileNotFoundError` tagged as an invalid
+model. Supervised startup reports it as `ModelInvalidError`. Checks look at
+the top level of the snapshot directory, or its `models/` subdirectory for a
+TinyASR Hub snapshot:
 
 - Every file the loader opens is a usable file: a regular file, or a link to
   one, that this user can read. A directory, a FIFO, a broken link or an
