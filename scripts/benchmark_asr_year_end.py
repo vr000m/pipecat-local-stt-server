@@ -39,6 +39,7 @@ from scripts.benchmark_asr_ab import (
     word_edit_counts,
 )
 from stt_server import protocol as P
+from stt_server.auth import check_token_chars
 from stt_server.backends.tinyasr import DEFAULT_PACK
 from stt_server.client import TranscriptionClient
 
@@ -212,7 +213,11 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
         except ValueError as exc:
             raise BenchmarkError(str(exc)) from exc
 
-    client = _LocalClient(uri=args.uri, auth_token=os.environ.get("STT_WS_TOKEN"))
+    token = (os.environ.get("STT_WS_TOKEN") or "").strip() or None
+    if token is not None:
+        # websockets logs a header value it refuses, which would print the token.
+        check_token_chars(token, "STT_WS_TOKEN")
+    client = _LocalClient(uri=args.uri, auth_token=token)
     try:
         async with asyncio.timeout(args.timeout):
             try:

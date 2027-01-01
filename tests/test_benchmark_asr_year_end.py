@@ -7,6 +7,7 @@ import errno
 import http
 import json
 import os
+import socket
 import stat
 import subprocess
 import sys
@@ -554,6 +555,51 @@ def test_connection_exceptions_are_redacted(tmp_path, monkeypatch, capsys):
     assert "connection" in written
     assert "private-token" not in written
     assert "private detail" not in written
+
+
+def test_unusable_token_is_refused_without_disclosing_it(tmp_path):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    # A subprocess: websockets logs through logging's stderr fallback, which
+    # pytest's own log handler would replace.
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        uri = f"ws://127.0.0.1:{listener.getsockname()[1]}"
+        result = subprocess.run(
+            [sys.executable, str(B.__file__), *_measure_argv(corpus, artifact, out, uri)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            env={**os.environ, "STT_WS_TOKEN": "private\ntoken"},
+        )
+    assert result.returncode == 1
+    assert "STT_WS_TOKEN" in json.loads(out.read_text())["error"]
+    written = out.read_text() + result.stdout + result.stderr
+    assert "private" not in written
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "sent"), [(" token\n", "token"), ("token", "token"), (" \n", None), ("", None)]
+)
+async def test_token_whitespace_is_stripped_like_the_other_clients(
+    tmp_path, monkeypatch, raw, sent
+):
+    _write_corpus(tmp_path)
+    monkeypatch.setenv("STT_WS_TOKEN", raw)
+    tokens = []
+
+    async def connect(self):
+        tokens.append(self._auth_token)
+        raise OSError
+
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
+    with pytest.raises(B.BenchmarkError, match="connection"):
+        await B._measure(_measure_args("ws://127.0.0.1:1", tmp_path), {"samples": []})
+    assert tokens == [sent]
 
 
 @pytest.mark.asyncio
