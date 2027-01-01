@@ -219,16 +219,46 @@ against 0.07 s recorded; the clip text differs, so the two are not comparable):
 then start the server offline on port 10165. Use an English WAV at 16 kHz in
 mono PCM16 format.
 
+Run this command from the checkout. Replace `path/to/english.wav` with your
+clip.
+
 ```bash
-.venv-tinyasr/bin/python -P -m stt_server.examples.file_stream \
-  --host 127.0.0.1 --port 10165 path/to/english.wav
+LANGUAGE=en .venv-tinyasr/bin/python -E -P - path/to/english.wav <<'PYTHON'
+import asyncio
+import os
+import sys
+import wave
+
+from stt_server import protocol as P
+from stt_server.client import TranscriptionClient
+
+async def check():
+    async with TranscriptionClient(host="127.0.0.1", port=10165) as client:
+        await client.update_session(language=os.environ["LANGUAGE"])
+        with wave.open(sys.argv[1], "rb") as wav:
+            while pcm := wav.readframes(16000):
+                await client.send_audio(pcm)
+        await client.commit()
+        async for event in client.events():
+            if event["type"] == P.EVT_TRANSCRIPT_COMPLETED and event["transcript"].strip():
+                print("Completed with a nonempty transcript")
+                return
+            if event["type"] in (P.EVT_TRANSCRIPT_FAILED, P.EVT_ERROR):
+                raise SystemExit(f'{event["type"]}: {event["error"]["code"]}')
+        raise SystemExit("Server disconnected before a nonempty transcript")
+
+try:
+    asyncio.run(asyncio.wait_for(check(), timeout=30))
+except TimeoutError:
+    raise SystemExit("TinyASR live check timed out after 30 seconds") from None
+PYTHON
 ```
 
-Expect a nonempty transcript. To check language rejection with the default
-`en-ru-uk` pack, call `client.update_session(language="de")` in a Python
-[client session](integration.md#client-usage) before committing the clip.
-Expect `conversation.item.input_audio_transcription.failed` with
-`error.code` set to `backend_error`.
+English should print `Completed with a nonempty transcript` and exit zero.
+With the default `en-ru-uk` pack, repeat the command with `LANGUAGE=de`.
+Expect `conversation.item.input_audio_transcription.failed: backend_error`
+and a nonzero exit. A stalled server produces the timeout message and a
+nonzero exit.
 
 ### Release wheel smoke
 
