@@ -94,6 +94,10 @@ field shape of `server.hello`/`server.status` is defined by the server source
 (`stt_server/server.py`) and the table under
 [Checking server health](operations.md#checking-server-health).
 
+The `backend` object in both events carries the backend name and model.
+For TinyASR it also carries an optional `pack` string, the filename stem
+of the loaded recognizer. Other backends omit that field.
+
 Connection-level rejections happen **before** the WebSocket handshake and are
 returned as plain HTTP responses, not protocol JSON envelopes (there is no
 `error` event for these):
