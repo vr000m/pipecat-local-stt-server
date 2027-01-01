@@ -9,7 +9,7 @@ Usage:
 NAME is one of ``host``, ``port``, ``socket-path``, ``auth-token-file`` (the serve
 flags of the same name in ``ProgramArguments``), ``interpreter``
 (``ProgramArguments[0]``, the program launchd runs), ``model``, ``working-directory``,
-``tinyasr-mode`` (the expected Python module invocation), ``tinyasr-pack``,
+``tinyasr-mode`` (the Python invocation and explicit library selection), ``tinyasr-pack``,
 or ``tinyasr-library``. The value is written to
 stdout exactly, with no trailing newline, and is empty when the plist is absent
 or does not carry it. One field per call, by name: no caller depends on the
@@ -216,9 +216,12 @@ def read_field(plist: dict, name: str) -> str:
     if name == "tinyasr-mode":
         args = plist.get("ProgramArguments", [])
         backend = read_argv_flags(args, flags=("--backend",)).get("--backend")
+        env = plist.get("EnvironmentVariables", {})
         return (
             "ready"
-            if args[1:5] == ["-E", "-P", "-m", "stt_server"] and backend == "tinyasr"
+            if args[1:5] == ["-E", "-P", "-m", "stt_server"]
+            and backend == "tinyasr"
+            and _TINYASR_ENV_FIELDS[TINYASR_LIBRARY] in env
             else ""
         )
     return read_flags(plist).get(f"--{name}", "")

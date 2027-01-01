@@ -54,8 +54,11 @@ into the selected interpreter and set `PIPECAT_STT_TINYASR_LIBRARY` to the
 absolute path of its ABI 10 library.
 
 Enable reads the interpreter, model, pack, working directory, and library
-override from the existing plist. Reinstall to change those settings or
-refresh a TinyASR plist created without the Python flags above. Set
+selection from the existing plist. The installer records an empty library
+override for the bundled runtime so the agent uses it even when the launchd
+session has an override. Reinstall to change these settings or refresh a
+TinyASR plist created without explicit library selection or the Python flags
+above. Set
 `PIPECAT_STT_SKIP_DEP_SYNC=1` if you manage the dependencies and ABI checks
 yourself.
 

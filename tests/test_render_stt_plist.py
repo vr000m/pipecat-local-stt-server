@@ -315,7 +315,7 @@ def test_tinyasr_agent_uses_installed_wheel_by_default(tmp_path: Path):
     assert result.returncode == 0, result.stderr
     env = plistlib.loads(dst.read_bytes())["EnvironmentVariables"]
     assert env["PIPECAT_STT_TINYASR_PACK"] == "en-ru-uk"
-    assert "PIPECAT_STT_TINYASR_LIBRARY" not in env
+    assert env["PIPECAT_STT_TINYASR_LIBRARY"] == ""
 
 
 def test_backend_allowlist_rejects_bogus_backend(tmp_path: Path):

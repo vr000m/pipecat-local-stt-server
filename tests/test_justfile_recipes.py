@@ -2039,6 +2039,30 @@ exec '{sys.executable}' "$@"
         assert "docs/operations.md#installing-agents" in result.stderr
 
 
+def test_enable_refuses_tinyasr_plist_without_a_library_selection(tmp_path):
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    home = _home_with_agents(tmp_path, [])
+    probe_log = tmp_path / "probe.log"
+    py = _logging_python(tmp_path / "agent-python", probe_log, rc=0)
+    plist = _write_agent_plist(home, EXPECTED["tinyasr"][0], py)
+    data = plistlib.loads(plist.read_bytes())
+    data["ProgramArguments"] = [str(py), "-E", "-P", "-m", "stt_server", "--backend", "tinyasr"]
+    data["WorkingDirectory"] = str(tmp_path)
+    data["EnvironmentVariables"] = {"PIPECAT_STT_TINYASR_PACK": "en-ru-uk"}
+    plist.write_bytes(plistlib.dumps(data))
+
+    result = _run_just(
+        ["stt-enable", "tinyasr"],
+        home=home,
+        stub_dir=stub_dir,
+        extra_env={"PIPECAT_STT_SKIP_DEP_SYNC": ""},
+    )
+    assert result.returncode != 0
+    assert "just stt-install tinyasr" in result.stderr
+    assert not probe_log.exists()
+    assert not any(line.startswith("launchctl bootstrap") for line in _argv_lines(argv_log))
+
+
 @pytest.mark.parametrize("recipe", ["stt-install", "stt-enable"])
 def test_relative_tinyasr_override_is_refused_before_native_probe(tmp_path, recipe):
     stub_dir, argv_log = _make_stub_dir(tmp_path)

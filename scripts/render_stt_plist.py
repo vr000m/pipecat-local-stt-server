@@ -231,8 +231,8 @@ def main() -> None:
 
         # Use the same import mode as the runtime preflight.
         python_flags = ["-E", "-P"]
-        if library := _tinyasr_library(os.environ.get(LIBRARY_ENV, "")):
-            tinyasr_env[LIBRARY_ENV] = library
+        # An empty value selects the bundled runtime even if launchd has an override.
+        tinyasr_env[LIBRARY_ENV] = _tinyasr_library(os.environ.get(LIBRARY_ENV, ""))
         try:
             tinyasr_env[PACK_ENV] = selected_pack()
         except ConfigError as exc:

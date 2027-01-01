@@ -492,7 +492,7 @@ _ensure-extra backend python='' plist='':
       cwd={{quote(justfile_directory())}}
       if [[ -n "$plist" ]]; then
         if [[ $(just _plist_field "$plist" tinyasr-mode 1) != ready ]]; then
-          echo "_ensure-extra: reinstall the TinyASR agent to record its Python import mode ('just stt-install tinyasr')" >&2
+          echo "_ensure-extra: reinstall the TinyASR agent to record its Python import mode and runtime library ('just stt-install tinyasr')" >&2
           exit 1
         fi
         # The sentinel preserves the recorded values exactly.
