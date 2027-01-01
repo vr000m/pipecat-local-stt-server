@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import sys
 import wave
 from pathlib import Path
 
@@ -244,7 +245,23 @@ def test_corpus_guard_checks_directory_identity(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("search_directory", ["ancestor", "sidecar_parent"])
-def test_corpus_can_traverse_a_search_only_directory(tmp_path, search_directory):
+@pytest.mark.parametrize(
+    "darwin_fallback",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS open flags"),
+            id="without-python-search-flags",
+        ),
+    ],
+)
+def test_corpus_can_traverse_a_search_only_directory(
+    tmp_path, monkeypatch, search_directory, darwin_fallback
+):
+    if darwin_fallback:
+        monkeypatch.delattr(os, "O_SEARCH", raising=False)
+        monkeypatch.delattr(os, "O_EXEC", raising=False)
     parent = tmp_path / "parent"
     parent.mkdir()
     corpus = parent / "corpus" if search_directory == "ancestor" else tmp_path / "corpus"

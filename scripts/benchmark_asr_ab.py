@@ -244,7 +244,14 @@ def _open_corpus_directory(path: Path, *, allow_pii: bool):
 
     # Traverse without requiring read permission on an ancestor. Each open
     # stays relative to its checked parent and refuses replacement symlinks.
-    search = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+    search = getattr(os, "O_SEARCH", None)
+    if search is None:
+        if sys.platform == "darwin":
+            # Some Python.org builds omit both constants. Darwin's fcntl.h
+            # defines O_SEARCH as O_EXEC (0x40000000) combined with O_DIRECTORY.
+            search = getattr(os, "O_EXEC", 0x40000000)
+        else:
+            search = getattr(os, "O_PATH", os.O_RDONLY)
     flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(path.anchor, flags)
     try:
