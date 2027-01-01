@@ -128,13 +128,14 @@ Unit-check ABI failure, bad assets, word joining, language selection, cache pari
 - 2026-12-31 benchmark and cache follow-up. Inaccessible inputs invalidate owned output, and the reservation cannot create a corpus clip. Failed reports remain valid JSON, WAV preflight checks the declared RIFF size, and size and word limits bound scoring work. TinyASR prefetch totals use only the selected pack and VAD. See [Benchmarks](../benchmarks.md#2026-year-end-asr-comparison) and [Prefetching and cache checks](../backends.md#prefetching-and-cache-checks).
 - 2026-12-31 review follow-up. Corpus traversal uses search-only descriptors, and the runner rejects aliases of missing inputs before reserving a report. TinyASR plists record the bundled library selection explicitly, and enable requires that record. See [Benchmarks](../benchmarks.md#2026-year-end-asr-comparison) and [Installing agents](../operations.md#installing-agents).
 - 2027-01-01 CI follow-up. Python.org 3.12.10 on macOS omits `os.O_SEARCH` and `os.O_EXEC`. Corpus traversal uses Darwin's search-only open flags in that build. The 220 benchmark tests passed on the Python.org interpreter after reproducing the permission failure against the previous revision.
+- 2027-01-01 code review follow-up. The A/B reader uses the remaining file size when a piped WAV has no data length. The year-end runner validates `STT_WS_TOKEN` before connecting. `TranscriptionClient` had the same token disclosure in websockets' error log, so it now refuses unusable tokens in its constructor. That client change is outside the original plan scope, and the pinned-surface guard approves only that version of `client.py`. See [Client token validation](../migration.md#client-token-validation).
 
 ## Final Results
 
 - TinyASR serves the pinned INT4 pack on CPU. A fresh prefetch fetched two artifacts, and an offline cache check confirmed 35,337,796 bytes.
 - Two passes completed all 80 clips for all eight configurations. WER and stored model bytes matched across passes. On the repeat, TinyASR measured 4.13% WER, 107.6 ms p50 TTFT, and 375.6 ms p95 TTFT.
 - The [benchmark guide](../benchmarks.md#2026-year-end-asr-comparison) records the complete comparison, input provenance, and host-load variation.
-- The final locked local suite passed 4,377 tests with 23 skips. Ruff reported the same 210 diagnostics as the base.
+- The final locked local suite passed 4,621 tests with 23 skips. Ruff reported the same 210 diagnostics as the base.
 
 ### Toolbar distribution follow-up
 

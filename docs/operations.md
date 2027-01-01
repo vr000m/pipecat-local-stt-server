@@ -81,11 +81,13 @@ Legacy `KODA_STT_*` aliases remain supported where they exist; `HOST`, `PORT`,
 and `AUTH_TOKEN_FILE` have no `KODA_` alias. For the `cohere` backend the
 installer also forwards `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` (`clean` or
 `verbatim`) into the plist's environment; it is ignored for other backends. An
-invalid transcript mode fails the install. For `cohere` and `nemotron`,
+invalid transcript mode fails the install. For `tinyasr` it records
+`PIPECAT_STT_TINYASR_PACK` and `PIPECAT_STT_TINYASR_LIBRARY`. For `cohere`
+and `nemotron`,
 `just stt-install` and `just stt-enable` also check that the installed
-mlx-audio meets the minimum version (0.6.12) before they skip the dependency
-sync. Versions compare under PEP 440: 0.6.12.dev1 and 0.6.12rc1 are older,
-0.6.12.post1 is accepted, and an epoch counts first. An interpreter other than
+mlx-audio meets the minimum version (0.6.13) before they skip the dependency
+sync. Versions compare under PEP 440: 0.6.13.dev1 and 0.6.13rc1 are older,
+0.6.13.post1 is accepted, and an epoch counts first. An interpreter other than
 the default venv python cannot be synced, so an older mlx-audio there fails the
 recipe. Uninstall reads the socket path from the installed plist, not the
 environment, and waits for the old job to unload before cleanup. See

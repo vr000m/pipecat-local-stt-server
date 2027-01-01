@@ -312,8 +312,9 @@ Telegram's INT4 recognizer pack and Silero voice activity detection through
 the official native runtime.
 
 The Apple Silicon release wheel includes the ABI 10 runtime on macOS 15
-or later. Install the published extra in a Python 3.12 environment, then
-prefetch the English pack before starting the server.
+or later. The `tinyasr` extra requires a release after 0.7.2. Install the
+published extra in a Python 3.12 environment, then prefetch the English pack
+before starting the server.
 
 ```bash
 uv venv --python 3.12 .venv-tinyasr

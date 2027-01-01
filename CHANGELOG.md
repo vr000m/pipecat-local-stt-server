@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   packs. The [TinyASR extra](docs/backends.md#tinyasr) uses the bundled ABI 10
   runtime on macOS 15+ arm64. The [TinyASR LaunchAgent](docs/operations.md#installing-agents)
   uses that Python environment and listens on port 10165.
+- `server.hello` and `server.status` include `backend.pack` when the TinyASR
+  backend is active.
 
 ### Changed
 
@@ -25,12 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TranscriptionClient` no longer exposes `auth_token` in websockets' error log
   when the token contains a newline or control character. It now strips
   surrounding whitespace and raises `ValueError`, without the token, for internal
-  whitespace, control characters, or non-ASCII characters.
+  whitespace, control characters, or non-ASCII characters. See the
+  [migration guide](docs/migration.md#client-token-validation).
 
 ### Internal
 
 - Refresh the dependency lock and add a repeatable ASR latency and memory
   comparison for dependency updates. See [Benchmarks](docs/benchmarks.md#dependency-update-regression-check).
+- Add `scripts/benchmark_asr_year_end.py`, which measures WER, time to first text,
+  and model size for one backend per run. See
+  [Benchmarks](docs/benchmarks.md#2026-year-end-asr-comparison).
+- The A/B benchmark checks protected corpus directories by filesystem identity,
+  rejects truncated WAVs, and reads WAVs that ffmpeg wrote to a pipe.
 
 ## [0.7.2] - 2026-12-15
 

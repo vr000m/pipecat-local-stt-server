@@ -152,8 +152,9 @@ The ordered corpus digest was `1312afaba0969293bf52c4a3725a79b06e7d7c239a30e826c
 It hashes a compact UTF-8 JSON array of `[clip ID, PCM SHA-256, reference SHA-256]`
 rows. Reference hashes use the stripped transcript text.
 
-The benchmark runner was `3470b0f`. The follow-up commits changed LaunchAgent
-setup and snapshot validation. Whisper used mlx-whisper 0.4.3, Parakeet used
+These results came from the benchmark runner at `3470b0f`. Later commits changed
+its input, report, and token checks, along with LaunchAgent setup and snapshot
+validation. Whisper used mlx-whisper 0.4.3, Parakeet used
 parakeet-mlx 0.8.2, and Nemotron and Cohere used mlx-audio 0.6.13. These ran on
 MLX 0.33.0. Kyutai used moshi-mlx 0.3.0 and MLX 0.26.5. Moonshine used
 moonshine-voice 0.1.6. TinyASR used native revision
