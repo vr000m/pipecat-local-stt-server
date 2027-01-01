@@ -117,11 +117,12 @@ or source revision for every configuration you intend to compare.
 
 Reports contain timings, counts, and input hashes. Use a dedicated output
 path separate from all corpus and model inputs. Keep `.wav` report names out
-of the corpus directory. The destination must be absent or contain a year-end
-benchmark report. A new measurement reserves the destination before reading
-corpus contents. Only the latest reservation can publish there, and comparison
-rejects reports from running, interrupted, and failed measurements. WAVs must
-contain at most 300 seconds of PCM16 mono audio at 16 kHz. Each reference and
+of the corpus directory. The guard rejects case and Unicode variants of missing
+input names in the same directory. The destination must be absent or contain a
+year-end benchmark report. A new measurement reserves the destination before
+reading corpus contents. Only the latest reservation can publish there, and
+comparison rejects reports from running, interrupted, and failed measurements.
+WAVs must contain at most 300 seconds of PCM16 mono audio at 16 kHz. Each reference and
 server text event is limited to 16 KiB of UTF-8 text. Each reference and final
 transcript is limited to 2,048 normalized words for scoring. Invalid inputs or
 transport failures produce a failed report once the destination is reserved.

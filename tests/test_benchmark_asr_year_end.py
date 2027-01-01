@@ -358,6 +358,44 @@ def test_report_reservation_does_not_create_a_clip(tmp_path):
     assert not out.exists()
 
 
+@pytest.mark.parametrize("alias", ["case", "unicode", "dangling_reference"])
+def test_report_reservation_does_not_create_a_missing_reference(tmp_path, capsys, alias):
+    corpus = tmp_path / "corpus"
+    clip = _write_corpus(corpus)
+    clip.with_suffix(".txt").unlink()
+    parent = tmp_path / "corpus-alias"
+    parent.symlink_to(corpus, target_is_directory=True)
+    out = parent / "CLIP.TXT"
+    if alias == "unicode":
+        clip.rename(corpus / "café.wav")
+        out = parent / "cafe\u0301.txt"
+    elif alias == "dangling_reference":
+        out = tmp_path / "REPORT.JSON"
+        clip.with_suffix(".txt").symlink_to(tmp_path / "report.json")
+    artifact = tmp_path / "weights"
+    artifact.touch()
+
+    assert B.main(_measure_argv(corpus, artifact, out, "invalid")) == 1
+    assert "--out overlaps a corpus or model input" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_report_name_in_a_separate_directory_can_match_a_missing_reference(tmp_path):
+    corpus = tmp_path / "corpus"
+    clip = _write_corpus(corpus)
+    reference = clip.with_suffix(".txt")
+    reference.unlink()
+    out = tmp_path / "CLIP.TXT"
+    artifact = tmp_path / "weights"
+    artifact.touch()
+
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    report = json.loads(out.read_text())
+    assert report["status"] == "failed"
+    assert "expected a nonempty reference" in report["error"]
+    assert not reference.exists()
+
+
 @pytest.mark.parametrize(
     ("reference", "error"),
     [("é" * 8193, "16384 bytes"), ("a " * 2049, "2048 words")],

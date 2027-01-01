@@ -381,6 +381,10 @@ def _compare(reports: list[dict]) -> list[tuple[str, dict]]:
     return rows
 
 
+def _filename_key(name: str) -> str:
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
 def _check_output_overlap(args: argparse.Namespace, directory: int) -> OSError | None:
     """Reject known aliases and defer input errors until the output is reserved."""
     overlap = "--out overlaps a corpus or model input"
@@ -401,28 +405,36 @@ def _check_output_overlap(args: argparse.Namespace, directory: int) -> OSError |
         *references,
         *(p.with_suffix(".txt") for p in audio),
     ]
-    output = os.path.realpath(args.out)
-    wav_parent = os.fstat(directory) if args.out.name.endswith(".wav") else None
+    output = Path(os.path.realpath(args.out))
+    output_parent = os.fstat(directory)
+    output_name = _filename_key(args.out.name)
     try:
         output_stat = os.stat(args.out.name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         output_stat = None
     for path in inputs:
-        if os.path.realpath(path) == output:
+        target = Path(os.path.realpath(path))
+        if target == output:
             raise BenchmarkError(overlap)
-        corpus_wav_parent = wav_parent if path == args.corpus else None
-        if output_stat is None and corpus_wav_parent is None:
-            continue
+        corpus_wav = path == args.corpus and args.out.name.endswith(".wav")
         try:
-            input_stat = path.stat()
+            # A missing input has no inode to compare. Its resolved name
+            # may alias the reservation on a case-insensitive volume.
+            if (
+                output_stat is None
+                and _filename_key(target.name) == output_name
+                and os.path.samestat(target.parent.stat(), output_parent)
+            ):
+                raise BenchmarkError(overlap)
+            if output_stat is not None or corpus_wav:
+                input_stat = path.stat()
+                if corpus_wav and os.path.samestat(input_stat, output_parent):
+                    raise BenchmarkError("--out must not create a WAV in the corpus directory")
+                if output_stat is not None and os.path.samestat(input_stat, output_stat):
+                    raise BenchmarkError(overlap)
         except OSError as exc:
             if exc.errno not in missing and input_error is None:
                 input_error = exc
-            continue
-        if corpus_wav_parent is not None and os.path.samestat(input_stat, corpus_wav_parent):
-            raise BenchmarkError("--out must not create a WAV in the corpus directory")
-        if output_stat is not None and os.path.samestat(input_stat, output_stat):
-            raise BenchmarkError(overlap)
     return input_error
 
 
