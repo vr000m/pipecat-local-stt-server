@@ -242,9 +242,10 @@ def _open_corpus_directory(path: Path, *, allow_pii: bool):
             if root is not None:
                 raise _protected_corpus_error(path, root)
 
-    # Open each resolved component relative to its checked parent. Checking
-    # identities on these descriptors also catches case aliases on macOS.
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # Traverse without requiring read permission on an ancestor. Each open
+    # stays relative to its checked parent and refuses replacement symlinks.
+    search = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+    flags = search | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(path.anchor, flags)
     try:
         check_directory(directory)
@@ -270,7 +271,13 @@ def _discover_corpus(
     corpus_dir = _resolve_corpus_path(corpus_dir, allow_pii=allow_pii)
     try:
         with _open_corpus_directory(corpus_dir, allow_pii=allow_pii) as directory:
-            names = os.listdir(directory)
+            # Only enumeration needs a readable handle. Open it through the
+            # checked descriptor so the listing still uses the same directory.
+            readable = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+            try:
+                names = os.listdir(readable)
+            finally:
+                os.close(readable)
     except (FileNotFoundError, NotADirectoryError) as exc:
         raise SystemExit(f"corpus directory not found: {corpus_dir}") from exc
     wav_names = {name for name in names if name.endswith(".wav")}
