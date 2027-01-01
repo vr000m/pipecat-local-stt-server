@@ -44,9 +44,11 @@ the release wheel.
 PIPECAT_STT_PYTHON="$PWD/.venv-tinyasr/bin/python" just stt-install tinyasr
 ```
 
-`just stt-install tinyasr` and `just stt-enable tinyasr` check that the
-agent's Python can load the TinyASR ABI before starting the agent. If the
-check fails, install the release wheel in that interpreter or set
+`just stt-install tinyasr`, the direct installer, and `just stt-enable tinyasr`
+check that the agent's Python can load the TinyASR ABI before changing its
+plist or starting the agent. Set `PIPECAT_STT_SKIP_DEP_SYNC=1` to bypass this
+check when you manage the runtime yourself. If the check fails, install the
+release wheel in that interpreter or set
 `PIPECAT_STT_TINYASR_LIBRARY` to the absolute path of an ABI 10 shared
 library when installing. The installer records the pack and any library
 override in the plist. Enable checks the library using the saved override

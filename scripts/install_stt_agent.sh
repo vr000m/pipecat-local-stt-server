@@ -672,6 +672,13 @@ render_plist() {
             AUTH_TOKEN_FILE="$RESOLVED_TOKEN_FILE"
         fi
     fi
+    if [[ "$BACKEND" == "tinyasr" && -z "${PIPECAT_STT_SKIP_DEP_SYNC:-}" ]]; then
+        local library="${PIPECAT_STT_TINYASR_LIBRARY:-}"
+        if [[ -n "$library" ]]; then
+            "$PYTHON" -I "$RENDER_PY" --check-abspath PIPECAT_STT_TINYASR_LIBRARY "$library"
+        fi
+        bash "$REPO_ROOT/scripts/check_tinyasr_runtime.sh" "$PYTHON" "$library"
+    fi
     local plist_dir=""
     path_dirname plist_dir "$PLIST_DST"
     mkdir -p "$LOG_DIR" "$plist_dir"

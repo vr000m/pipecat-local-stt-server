@@ -483,6 +483,7 @@ def _installer_default_port(tmp_path: Path, installer_backend: str) -> tuple[str
         library = inst / "libtinyasr.dylib"
         library.touch()
         env["PIPECAT_STT_TINYASR_LIBRARY"] = str(library)
+        env["PIPECAT_STT_SKIP_DEP_SYNC"] = "1"
     res = subprocess.run(
         ["bash", str(INSTALLER), "install"],
         capture_output=True,

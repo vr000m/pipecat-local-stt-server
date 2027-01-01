@@ -516,12 +516,7 @@ _ensure-extra backend python='' plist='':
         fi
         library=${library%x}
       fi
-      if ! error=$(PIPECAT_STT_TINYASR_LIBRARY="$library" "${probe_python[@]}" -c \
-        'from stt_server.backends.tinyasr import _load_library; _load_library()' 2>&1); then
-        printf '%s\n' "$error" >&2
-        echo "_ensure-extra: TinyASR runtime check failed under $py. Install the macOS arm64 release wheel in that interpreter or configure PIPECAT_STT_TINYASR_LIBRARY. See docs/operations.md#installing-agents." >&2
-        return 1
-      fi
+      bash {{quote(justfile_directory() / "scripts/check_tinyasr_runtime.sh")}} "$py" "$library"
     }
     run_probe
     refuse_broken_checkout
