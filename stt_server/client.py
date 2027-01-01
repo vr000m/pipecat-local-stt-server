@@ -23,6 +23,7 @@ from websockets.asyncio.client import (
 )
 
 from . import protocol as P
+from .auth import check_token_chars
 
 logger = logging.getLogger("stt_server.client")
 
@@ -116,7 +117,10 @@ class TranscriptionClient:
         self._host = host
         self._port = port
         self._uri = uri
-        self._auth_token = auth_token
+        # websockets logs a header value it refuses, which would print the token,
+        # so refuse it here. Subclasses that override connect() are covered too.
+        token = (auth_token or "").strip()
+        self._auth_token = check_token_chars(token, "auth_token") if token else None
         self._ws: ClientConnection | None = None
         self._closed = False
 

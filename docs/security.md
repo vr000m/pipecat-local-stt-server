@@ -60,7 +60,9 @@ removes them.
 The file must exist and contain one UTF-8 token made of visible ASCII
 characters. Surrounding whitespace, including a final newline, is stripped.
 An empty token, internal whitespace, or non-ASCII characters fail validation.
-The client-side `status` probe is more lenient about its token file.
+The client-side `status` probe skips the file policy above and treats an empty
+token file as no token. `TranscriptionClient`, which the probe uses, applies the
+same character rules, so an unusable token fails before the client connects.
 
 ### Startup validation and repairs
 

@@ -5,8 +5,8 @@
   optional guard there. The server's ``ServerConfig`` and the plist renderer
   (``scripts/render_stt_plist.py``) both use this one set.
 - ``read_token_file`` / ``check_token_chars``: the bearer-token content rules.
-  The serve path, the probe client and the installer's preflight
-  (``scripts/install_stt_agent.sh``) all call these, so a token one accepts can
+  The serve path, ``TranscriptionClient`` and the installer's preflight
+  (``scripts/install_stt_agent.sh``) all apply these, so a token one accepts can
   never be one another refuses.
 - ``load_token_file`` / ``check_token_file_policy``: the token FILE policy (where
   it lives, who owns it, who can read or replace it). ``serve --auth-token-file``

@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `nemotron` and `cohere` extras require mlx-audio 0.6.13 or later. Upgrade the
   backend environment and restart the agent. See the [migration guide](docs/migration.md#upgrading-to-the-mlx-audio-0613-floor).
 
+### Fixed
+
+- `TranscriptionClient` no longer exposes `auth_token` in websockets' error log
+  when the token contains a newline or control character. It now strips
+  surrounding whitespace and raises `ValueError`, without the token, for internal
+  whitespace, control characters, or non-ASCII characters.
+
 ### Internal
 
 - Refresh the dependency lock and add a repeatable ASR latency and memory

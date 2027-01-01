@@ -39,7 +39,9 @@ async def transcribe(pcm_bytes: bytes) -> str:
 ```
 
 For loopback TCP, replace `socket_path=...` with `host="127.0.0.1", port=9565`.
-Pass `auth_token=...` when the server requires a bearer token.
+Pass `auth_token=...` when the server requires a bearer token. The client strips
+surrounding whitespace and raises `ValueError` if the token contains anything
+other than visible ASCII characters.
 
 For an end-to-end WAV example against a running TCP server without token auth:
 

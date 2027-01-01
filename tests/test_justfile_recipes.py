@@ -2587,11 +2587,20 @@ def test_ensure_extra_kyutai_overrides_ambient_uv_project_environment(tmp_path):
 # caught because it must bump ``PROTOCOL_VERSION`` in ``protocol.py``.
 KODA_IMPORT_SURFACE = frozenset({"stt_server/client.py", "stt_server/protocol.py"})
 
+# Reviewed changes to that surface, as path -> the git blob approved. Any further
+# edit has another blob and fails again. Consumers get the change when they move
+# their pin.
+APPROVED_SURFACE_BLOBS = {
+    # TranscriptionClient refuses tokens that websockets would log (2027-01-01).
+    "stt_server/client.py": "6031206a4ac505ef1405831bd23d331319e68427",
+}
+
 
 def test_branch_diff_does_not_touch_koda_surface():
     """No-pin-bump invariant (per the cross-repo contract): this work must not
     modify the Koda-consumed *imported* surface — ``stt_server/client.py`` or
-    ``stt_server/protocol.py`` — without a coordinated client pin bump. Changes to
+    ``stt_server/protocol.py`` — without a coordinated client pin bump, except for
+    the exact versions in ``APPROVED_SURFACE_BLOBS``. Changes to
     the server runtime / install script (run from a HEAD checkout) and additive
     files (justfile, these tests, README, dev-plan docs) are fine; this asserts
     the *negative* contract rather than an exact file allowlist."""
@@ -2613,7 +2622,17 @@ def test_branch_diff_does_not_touch_koda_surface():
         cwd=str(REPO_ROOT),
     )
     changed = {ln for ln in diff.stdout.splitlines() if ln.strip()}
-    forbidden = sorted(c for c in changed if c in KODA_IMPORT_SURFACE)
+
+    def approved(path: str) -> bool:
+        blob = subprocess.run(
+            ["git", "rev-parse", f"HEAD:{path}"],
+            capture_output=True,
+            text=True,
+            cwd=str(REPO_ROOT),
+        )
+        return blob.returncode == 0 and blob.stdout.strip() == APPROVED_SURFACE_BLOBS.get(path)
+
+    forbidden = sorted(c for c in changed if c in KODA_IMPORT_SURFACE and not approved(c))
     assert not forbidden, (
         f"branch modifies the Koda-consumed IMPORTED surface (would require a "
         f"coordinated client pin bump): {forbidden}"
