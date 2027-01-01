@@ -767,6 +767,27 @@ def test_pcm_data_chunk_alignment_and_length(tmp_path, declared, actual):
         assert ab._read_wav_pcm16(wav) == b"\0" * declared
 
 
+@pytest.mark.parametrize("actual", [0, 199, 200, 202])
+def test_wav_written_to_a_pipe_is_read_to_end_of_file(tmp_path, actual):
+    from scripts import benchmark_asr_ab as ab
+
+    wav = _write_corpus(tmp_path)
+    header = bytearray(wav.read_bytes()[:44])
+    header[4:8] = header[40:44] = b"\xff" * 4
+    wav.write_bytes(header + b"\1" * actual)
+    if actual % 2:
+        with pytest.raises(ValueError, match="not frame-aligned"):
+            ab._read_wav_pcm16(wav)
+        return
+    assert ab._read_wav_pcm16(wav) == b"\1" * actual
+    # The payload limit applies to the real size, not to the unset one.
+    if actual == 200:
+        assert ab._read_wav_pcm16(wav, max_bytes=200) == b"\1" * 200
+    else:
+        with pytest.raises(ValueError, match="supported audio size"):
+            ab._read_wav_pcm16(wav, max_bytes=200)
+
+
 @pytest.mark.parametrize(
     ("hello", "reply"),
     [

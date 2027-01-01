@@ -101,6 +101,10 @@ _FRAME_BYTES = (
     P.AUDIO_SAMPLE_RATE_HZ * P.AUDIO_CHANNELS * 2  # 16-bit => 2 bytes/sample
 )
 
+# The data size a WAV header keeps when its writer could not seek back to fill
+# it in, such as ffmpeg writing to a pipe. The audio then runs to end of file.
+_UNKNOWN_WAV_DATA_BYTES = 0xFFFFFFFF
+
 
 # ---------------------------------------------------------------------------
 # WER
@@ -184,16 +188,18 @@ def _open_wav_pcm16(path: Path, *, max_bytes: int | None = None, allow_pii: bool
                 f"{path}: expected {P.AUDIO_SAMPLE_RATE_HZ} Hz, got {wf.getframerate()} Hz"
             )
         frame_bytes = P.AUDIO_CHANNELS * P.AUDIO_SAMPLE_WIDTH_BYTES
-        # wave exposes only the rounded-down frame count through its public API.
-        if wf._data_chunk.chunksize % frame_bytes:
-            raise ValueError(f"{path}: PCM data size is not frame-aligned")
-        pcm_bytes = wf.getnframes() * frame_bytes
-        if max_bytes is not None and not 0 < pcm_bytes <= max_bytes:
-            raise ValueError(f"{path}: expected nonempty audio of supported audio size")
         riff = wf._data_chunk.file
         available_bytes = min(
             riff.chunksize - riff.tell(), os.fstat(stream.fileno()).st_size - stream.tell()
         )
+        # wave exposes only the rounded-down frame count through its public API.
+        pcm_bytes = wf._data_chunk.chunksize
+        if pcm_bytes == _UNKNOWN_WAV_DATA_BYTES:
+            pcm_bytes = available_bytes
+        if pcm_bytes % frame_bytes:
+            raise ValueError(f"{path}: PCM data size is not frame-aligned")
+        if max_bytes is not None and not 0 < pcm_bytes <= max_bytes:
+            raise ValueError(f"{path}: expected nonempty audio of supported audio size")
         if pcm_bytes > available_bytes:
             raise ValueError(f"{path}: truncated PCM data")
         yield wf, pcm_bytes
@@ -202,7 +208,7 @@ def _open_wav_pcm16(path: Path, *, max_bytes: int | None = None, allow_pii: bool
 def _read_wav_pcm16(path: Path, *, max_bytes: int | None = None, allow_pii: bool = False) -> bytes:
     """Read 16 kHz mono PCM16LE, optionally enforcing a payload limit before reading."""
     with _open_wav_pcm16(path, max_bytes=max_bytes, allow_pii=allow_pii) as (wf, pcm_bytes):
-        pcm = wf.readframes(wf.getnframes())
+        pcm = wf.readframes(pcm_bytes // (wf.getnchannels() * wf.getsampwidth()))
         if len(pcm) != pcm_bytes:
             raise ValueError(f"{path}: truncated PCM data")
         return pcm
