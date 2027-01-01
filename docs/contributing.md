@@ -63,8 +63,10 @@ a missing extra as `ModuleNotFoundError` with the remedy
 
 The stream must subclass `BufferedDecodeStream` from
 `stt_server/backends/_thread_util.py`, set a `thread_name` ending in `-decode`,
-and override only `_load` and `_decode`. Load the model in `_load`, which runs
-before the audio is copied, so a cancel during the load drops the audio.
+and implement its backend hooks. Load the model in `_load`, which runs before
+the audio is copied, so a cancel during the load drops the audio. Decode in
+`_decode` and override `_release` when `_load` acquires resources that must
+be returned before the decode slot and in-flight mark are released.
 `tests/test_decode_guard.py` checks this for every registered backend.
 
 An MLX backend must evaluate its loaded weights on the loading thread with
@@ -257,8 +259,9 @@ allow-listed package would get in a scratch copy of the lock, and the
 lock or `pyproject.toml`. Dependabot only reads its config from `main`, so
 nothing else exercises it.
 
-Before merging a bump, check that `test.yml` is green. It does not decode with a
-real model, so run the smoke tests in [Testing](testing.md) for an MLX bump.
+Before merging a bump, check that `test.yml` is green. Its TinyASR wheel job
+fetches the pinned assets and transcribes an English clip offline. For an MLX
+bump, run the corresponding real-model smoke tests in [Testing](testing.md).
 For changes to the inference or model-loading stack, compare baseline and
 candidate with the [dependency benchmark](benchmarks.md#dependency-update-regression-check).
 
