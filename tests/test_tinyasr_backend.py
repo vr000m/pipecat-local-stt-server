@@ -132,7 +132,7 @@ async def test_hub_and_local_artifact_roots(monkeypatch, tmp_path, library):
 )
 def test_native_words_and_language(library, codes, requested, expected):
     library.codes = codes
-    model = T._NativeModel(library, b"recognizer", b"vad")
+    model = T._NativeModel(library, b"recognizer", b"vad", pack=T.DEFAULT_PACK)
     assert model.decode(b"\x00\x80\x00\x40", requested, lambda: False) == "Hello, world!"
     assert library.lang == expected
     assert library.samples == [-1.0, 0.5]
@@ -210,7 +210,7 @@ async def test_start_handoff_owns_model_through_cleanup(monkeypatch, library, st
     free_threads = []
 
     def blocked_load():
-        model = T._NativeModel(library, b"recognizer", b"vad")
+        model = T._NativeModel(library, b"recognizer", b"vad", pack=T.DEFAULT_PACK)
         entered.set()
         assert release.wait(5)
         return model
@@ -285,7 +285,7 @@ def test_start_cancelled_before_loop_close_releases_model_on_worker(monkeypatch,
 
     def load():
         threads.append(threading.current_thread())
-        model = T._NativeModel(library, b"recognizer", b"vad")
+        model = T._NativeModel(library, b"recognizer", b"vad", pack=T.DEFAULT_PACK)
         entered.set()
         assert release.wait(5)
         return model
@@ -315,7 +315,7 @@ def test_start_cancelled_before_loop_close_releases_model_on_worker(monkeypatch,
 
 def test_bad_native_output_still_releases_file(library):
     library.word_json = b"bad JSON"
-    model = T._NativeModel(library, b"recognizer", b"vad")
+    model = T._NativeModel(library, b"recognizer", b"vad", pack=T.DEFAULT_PACK)
     with pytest.raises(ValueError):
         model.decode(b"\0\0", None, lambda: False)
     assert library.calls == ["load", "finish", "file free"]
@@ -353,3 +353,37 @@ def test_dlopen_prefers_override_over_the_installed_library(monkeypatch, tmp_pat
     with pytest.raises(T.ConfigError, match="simulated loader error"):
         T._load_library()
     assert requested == [str(override if use_override else bundled)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loaded", ["en-ru-uk", "en-es"])
+async def test_wire_identity_uses_loaded_pack_for_hello_and_status(
+    monkeypatch, tmp_path, library, loaded
+):
+    from stt_server import protocol as P
+    from stt_server.client import TranscriptionClient
+    from stt_server.server import ServerConfig, TranscriptionServer
+
+    monkeypatch.setenv(T.PACK_ENV, loaded)
+    model = str(tmp_path / "model")
+    (spec,) = T.prefetch_specs(model)
+    write_assets(tmp_path / "model", spec)
+    server = TranscriptionServer(
+        T.TinyASRBackend(model=model), ServerConfig(host="127.0.0.1", port=0)
+    )
+    await server.start()
+    client = TranscriptionClient(host="127.0.0.1", port=server.listening_port())
+    try:
+        monkeypatch.setenv(T.PACK_ENV, "changed-after-start")
+        identity = {"name": "tinyasr", "model": model, "pack": loaded}
+        assert (await client.connect())["backend"] == identity
+        await client.status()
+        async for message in client.events():
+            if message["type"] == P.EVT_SERVER_STATUS:
+                assert message["backend"] == identity
+                break
+        else:
+            pytest.fail("server did not send status")
+    finally:
+        await client.close()
+        await server.shutdown()

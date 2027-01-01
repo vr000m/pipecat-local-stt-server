@@ -235,7 +235,9 @@ peak RSS), and, on connect, replies with a `server.hello` carrying
 protocol version, audio format, and capabilities. Both `server.hello` and
 `server.status` also carry a `backend` object — `{"name": ..., "model": ...}` —
 naming the ASR actually behind the endpoint, so a client can verify it rather
-than trust the socket path or port. The `status` subcommand wraps that round-trip:
+than trust the socket path or port. Both events include `backend.pack` for
+TinyASR, with the filename stem of the loaded recognizer. The `status`
+subcommand wraps that round-trip:
 
 ```bash
 # Text output (exit 0 on success, 1 on not-reachable/timeout/error)
@@ -283,7 +285,7 @@ The `server.status` reply fields, for scripting against `--json`:
 | `uptime_seconds` | float | seconds since this session was created |
 | `pid` | int | server process id |
 | `rss_bytes` | int | peak RSS in bytes, normalised across macOS/Linux |
-| `backend` | object | active backend `name` and `model` |
+| `backend` | object | active backend `name` and `model`, plus `pack` for TinyASR |
 
 Use this as a preflight before starting a client, in CI smoke tests, or
 from a LaunchAgent keepalive script. The existing `--socket-path`/`--host`/

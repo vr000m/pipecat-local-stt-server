@@ -11,11 +11,13 @@ import os
 import platform
 import sys
 import time
+import unicodedata
 import wave
 from collections.abc import AsyncIterator
 from math import ceil, isfinite
 from pathlib import Path
 from statistics import median
+from string import punctuation
 from uuid import uuid4
 
 from websockets.asyncio.client import connect
@@ -27,6 +29,7 @@ sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts.benchmark_asr_ab import _read_wav_pcm16, load_corpus, word_edit_counts
 from stt_server import protocol as P
+from stt_server.backends.tinyasr import DEFAULT_PACK
 from stt_server.client import TranscriptionClient
 
 SCHEMA = 1
@@ -99,21 +102,19 @@ def _artifact_inventory(paths: list[Path]) -> list[dict]:
 
 
 async def _receive(events: AsyncIterator[dict]) -> dict:
-    event = await anext(events, None)
-    if event is None:
-        raise BenchmarkError("server disconnected before replying")
-    if event.get("type") in (P.EVT_ERROR, P.EVT_TRANSCRIPT_FAILED):
-        error = event.get("error")
-        code = error.get("code") if isinstance(error, dict) else None
-        detail = code if isinstance(code, str) and code in ERROR_CODES else event["type"]
-        raise BenchmarkError(f"server error: {detail}")
-    return event
-
-
-async def _canonical_events(events: AsyncIterator[dict]) -> AsyncIterator[dict]:
     async for event in events:
-        if event.get("type") not in SESSION_ALIASES:
-            yield event
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            raise BenchmarkError("expected a server event object with a string type")
+        kind = event["type"]
+        if kind in SESSION_ALIASES:
+            continue
+        if kind in (P.EVT_ERROR, P.EVT_TRANSCRIPT_FAILED):
+            error = event.get("error")
+            code = error.get("code") if isinstance(error, dict) else None
+            detail = code if isinstance(code, str) and code in ERROR_CODES else kind
+            raise BenchmarkError(f"server error: {detail}")
+        return event
+    raise BenchmarkError("server disconnected before replying")
 
 
 async def _utterance(
@@ -125,7 +126,7 @@ async def _utterance(
     await client.commit()
     ack = await _receive(events)
     item = ack.get("item_id")
-    if ack.get("type") != P.EVT_AUDIO_COMMITTED or not item:
+    if ack.get("type") != P.EVT_AUDIO_COMMITTED or not isinstance(item, str) or not item:
         raise BenchmarkError("expected an audio commit acknowledgement with an item ID")
 
     first = None
@@ -135,7 +136,10 @@ async def _utterance(
         kind = event.get("type")
         if kind not in TEXT_EVENTS or event.get("item_id") != item:
             raise BenchmarkError("unexpected event for the committed item")
-        text = event["delta" if kind == P.EVT_TRANSCRIPT_DELTA else "transcript"]
+        field = "delta" if kind == P.EVT_TRANSCRIPT_DELTA else "transcript"
+        text = event.get(field)
+        if not isinstance(text, str):
+            raise BenchmarkError(f"expected a string {field} in the transcription event")
         if first is None and text.strip():
             first = elapsed
         if kind == P.EVT_TRANSCRIPT_COMPLETED:
@@ -174,17 +178,30 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
                 raise
             except (OSError, RuntimeError, ValueError, WebSocketException):
                 raise BenchmarkError("WebSocket connection or handshake failed") from None
-            identity = hello.get("backend", {})
-            if (identity.get("name"), identity.get("model")) != (args.backend, args.model):
+            identity = hello.get("backend")
+            if not isinstance(identity, dict) or (identity.get("name"), identity.get("model")) != (
+                args.backend,
+                args.model,
+            ):
                 raise BenchmarkError(
                     "server backend or model differs from the requested configuration"
                 )
+            if args.backend == "tinyasr":
+                if identity.get("pack") != args.tinyasr_pack:
+                    raise BenchmarkError(
+                        "server TinyASR pack is missing or differs from the requested pack"
+                    )
+                report["tinyasr_pack"] = identity["pack"]
             await client.update_session(language="en")
-            events = _canonical_events(client.events())
+            events = client.events()
             acknowledgement = await _receive(events)
-            updated = acknowledgement.get("session", {}).get("input_audio_transcription", {})
+            session = acknowledgement.get("session")
+            updated = (
+                session.get("input_audio_transcription") if isinstance(session, dict) else None
+            )
             if (
                 acknowledgement.get("type") != P.EVT_SESSION_UPDATED
+                or not isinstance(updated, dict)
                 or updated.get("language") != "en"
             ):
                 raise BenchmarkError("server did not acknowledge the English session")
@@ -231,22 +248,89 @@ def _summarize(report: dict) -> dict:
     }
 
 
-def _signature(report: dict) -> tuple:
-    if report.get("schema") != SCHEMA or report.get("status") != "ok" or not report.get("samples"):
+def _signature(report: object) -> tuple:
+    if (
+        not isinstance(report, dict)
+        or type(report.get("schema")) is not int
+        or report["schema"] != SCHEMA
+        or report.get("status") != "ok"
+    ):
         raise BenchmarkError("comparison requires successful reports with a supported schema")
-    clips = [(row["id"], row["pcm_sha256"], row["reference_sha256"]) for row in report["samples"]]
+    text_fields = ("label", "build", "machine", "platform")
+    if not all(isinstance(report.get(key), str) for key in text_fields) or not isinstance(
+        report.get("settings"), dict
+    ):
+        raise BenchmarkError("invalid report metadata")
+    settings = report["settings"]
+    warmups, timeout, frame_bytes = (
+        settings.get("warmups"),
+        settings.get("timeout_s"),
+        settings.get("frame_bytes"),
+    )
+    if (
+        settings.get("language") != "en"
+        or type(warmups) is not int
+        or warmups < 1
+        or type(timeout) not in (int, float)
+        or not 0 < timeout <= sys.float_info.max
+        or type(frame_bytes) is not int
+        or frame_bytes != FRAME_BYTES
+    ):
+        raise BenchmarkError("invalid report measurement settings")
+    samples = report.get("samples")
+    if not isinstance(samples, list) or not samples:
+        raise BenchmarkError("comparison requires a nonempty sample list")
+    clips = []
+    clip_fields = ("id", "pcm_sha256", "reference_sha256")
+    for row in samples:
+        if not isinstance(row, dict) or not all(
+            isinstance(row.get(field), str) and row[field] for field in clip_fields
+        ):
+            raise BenchmarkError("invalid report sample identity")
+        words, edits = row.get("reference_words"), row.get("word_edits")
+        if type(words) is not int or not 0 < words <= sys.maxsize:
+            raise BenchmarkError("invalid report reference word count")
+        if type(edits) is not int or not 0 <= edits <= sys.maxsize:
+            raise BenchmarkError("invalid report word edit count")
+        if "ttft_ms" not in row:
+            raise BenchmarkError("missing report TTFT")
+        ttft = row["ttft_ms"]
+        if ttft is not None and (
+            type(ttft) not in (int, float) or not 0 <= ttft <= sys.float_info.max
+        ):
+            raise BenchmarkError("invalid report TTFT")
+        clips.append((row["id"], row["pcm_sha256"], row["reference_sha256"], words))
+    artifacts = report.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        raise BenchmarkError("comparison requires a nonempty artifact list")
+    for artifact in artifacts:
+        if (
+            not isinstance(artifact, dict)
+            or not isinstance(artifact.get("name"), str)
+            or not artifact["name"]
+            or type(artifact.get("bytes")) is not int
+            or not 0 <= artifact["bytes"] <= sys.maxsize
+        ):
+            raise BenchmarkError("invalid report artifact")
     return report["build"], report["machine"], report["platform"], report["settings"], clips
 
 
 def _compare(reports: list[dict]) -> list[tuple[str, dict]]:
-    signature = _signature(reports[0])
+    signature = None
     rows = []
     for report in reports:
-        if _signature(report) != signature:
+        current = _signature(report)
+        if signature is None:
+            signature = current
+        elif current != signature:
             raise BenchmarkError(
                 "reports differ in build, host, settings, or ordered corpus hashes"
             )
-        rows.append((report["label"], _summarize(report)))
+        summary = _summarize(report)
+        p50 = summary["ttft_p50_ms"]
+        if p50 is not None and not isfinite(p50):
+            raise BenchmarkError("report TTFT median is outside the supported range")
+        rows.append((report["label"], summary))
     return rows
 
 
@@ -341,6 +425,20 @@ def _ms(value: float | None) -> str:
     return "—" if value is None else f"{value:.1f}"
 
 
+def _markdown_label(label: str) -> str:
+    safe = []
+    for char in label:
+        if char.isspace():
+            safe.append(" ")
+        elif unicodedata.category(char).startswith("C"):
+            continue
+        elif char in punctuation:
+            safe.append(f"&#{ord(char)};")
+        else:
+            safe.append(char)
+    return "".join(safe)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
@@ -353,6 +451,7 @@ def main(argv: list[str] | None = None) -> int:
     measure.add_argument("--runtime", action="append", required=True)
     measure.add_argument("--timeout", type=float, default=60)
     measure.add_argument("--warmups", type=int, default=2)
+    measure.add_argument("--tinyasr-pack", default=DEFAULT_PACK)
     compare = subcommands.add_parser("compare")
     compare.add_argument("reports", type=Path, nargs="+")
     args = parser.parse_args(argv)
@@ -368,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
     print("| --- | ---: | ---: | ---: | ---: | ---: |")
     for label, row in rows:
         print(
-            f"| {label} | {row['wer']:.2%} | {_ms(row['ttft_p50_ms'])} | "
+            f"| {_markdown_label(label)} | {row['wer']:.2%} | {_ms(row['ttft_p50_ms'])} | "
             f"{_ms(row['ttft_p95_ms'])} | {row['ttft_samples']}/{row['clips']} | "
             f"{row['model_bytes'] / 2**20:.2f} |"
         )

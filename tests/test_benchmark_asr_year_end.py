@@ -113,7 +113,7 @@ def _report():
         "build": "build",
         "machine": "machine",
         "platform": "platform",
-        "settings": {"warmups": 2},
+        "settings": {"language": "en", "warmups": 2, "timeout_s": 60, "frame_bytes": B.FRAME_BYTES},
         "label": "sample",
         "artifacts": [{"name": "weights", "bytes": 10}],
         "samples": [
@@ -570,3 +570,209 @@ async def test_receive_obeys_measurement_timeout():
     with pytest.raises(TimeoutError):
         async with asyncio.timeout(0.01):
             await B._receive(stalled())
+
+
+@pytest.mark.parametrize("kind", ["directory", "audio", "reference", "clean"])
+@pytest.mark.parametrize("allow_pii", [False, True])
+def test_shared_corpus_checks_resolved_targets(tmp_path, monkeypatch, kind, allow_pii):
+    from scripts import benchmark_asr_ab as ab
+
+    blocked = tmp_path / "blocked"
+    _write_corpus(blocked)
+    monkeypatch.setattr(ab, "_PII_CORPUS_ROOTS", (blocked,))
+    corpus = tmp_path / "corpus"
+    if kind == "directory":
+        corpus.symlink_to(blocked, target_is_directory=True)
+    else:
+        _write_corpus(corpus)
+        if kind in ("audio", "reference"):
+            name = "clip.wav" if kind == "audio" else "clip.txt"
+            (corpus / name).unlink()
+            (corpus / name).symlink_to(blocked / name)
+    if allow_pii or kind == "clean":
+        (clip,) = ab.load_corpus(corpus, allow_pii=allow_pii)
+        assert ab._read_wav_pcm16(clip.audio_path) == b"\0" * 200
+        assert clip.reference == "echo 200"
+    else:
+
+        def unexpected_read(*args, **kwargs):
+            pytest.fail("reference read before resolved corpus paths were checked")
+
+        monkeypatch.setattr(type(corpus), "read_text", unexpected_read)
+        with pytest.raises(SystemExit, match="refusing PII-bearing corpus"):
+            ab.load_corpus(corpus, allow_pii=allow_pii)
+
+
+@pytest.mark.parametrize("declared", [200, 201, 202])
+@pytest.mark.parametrize("actual", [199, 200, 201, 202])
+def test_pcm_data_chunk_alignment_and_length(tmp_path, declared, actual):
+    from scripts import benchmark_asr_ab as ab
+
+    wav = _write_corpus(tmp_path)
+    header = bytearray(wav.read_bytes()[:44])
+    header[4:8] = (36 + declared + declared % 2).to_bytes(4, "little")
+    header[40:44] = declared.to_bytes(4, "little")
+    wav.write_bytes(header + b"\0" * actual)
+    if declared % 2 or actual < declared:
+        with pytest.raises(ValueError, match="PCM data"):
+            ab._read_wav_pcm16(wav)
+    else:
+        assert ab._read_wav_pcm16(wav) == b"\0" * declared
+
+
+@pytest.mark.parametrize(
+    ("hello", "reply"),
+    [
+        (event(P.EVT_SERVER_HELLO, backend=[]), None),
+        (None, []),
+        (None, event([], item_id="item")),
+        (None, event(P.EVT_SESSION_UPDATED, session=[])),
+        (None, event(P.EVT_SESSION_UPDATED, session={"input_audio_transcription": []})),
+        (None, [event(P.EVT_AUDIO_COMMITTED, item_id=5)]),
+        (None, [event(P.EVT_AUDIO_COMMITTED, item_id="item"), []]),
+        (
+            None,
+            [
+                event(P.EVT_AUDIO_COMMITTED, item_id="item"),
+                event(P.EVT_TRANSCRIPT_DELTA, item_id="item", delta=[]),
+            ],
+        ),
+        (
+            None,
+            [
+                event(P.EVT_AUDIO_COMMITTED, item_id="item"),
+                event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item"),
+            ],
+        ),
+        (
+            None,
+            [
+                event(P.EVT_AUDIO_COMMITTED, item_id="item"),
+                event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript=None),
+            ],
+        ),
+    ],
+)
+def test_malformed_event_publishes_failed_report(tmp_path, monkeypatch, hello, reply):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(_report()))
+
+    async def connect(self):
+        return hello or event(P.EVT_SERVER_HELLO, backend={"name": "echo", "model": "test"})
+
+    async def receive(self):
+        if isinstance(reply, list) and reply:
+            yield event(
+                P.EVT_SESSION_UPDATED, session={"input_audio_transcription": {"language": "en"}}
+            )
+            for item in reply:
+                yield item
+        else:
+            yield reply
+
+    async def noop(self, *args, **kwargs):
+        pass
+
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "events", receive)
+    for name in ("update_session", "send_audio", "commit"):
+        monkeypatch.setattr(B._LocalClient, name, noop)
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    failed = json.loads(out.read_text())
+    assert failed["status"] == "failed"
+    assert failed["samples"] == []
+
+
+@pytest.mark.parametrize(
+    ("field", "bad"),
+    [
+        ("report", []),
+        ("schema", True),
+        ("settings", []),
+        ("samples", [None]),
+        ("samples", []),
+        ("artifact", []),
+        ("artifact_bytes", -1),
+        ("artifact_bytes", True),
+        ("word_edits", -1),
+        ("word_edits", True),
+        ("reference_words", 0),
+        ("reference_words", -1),
+        ("ttft_ms", -1),
+        ("ttft_ms", True),
+        ("ttft_ms", float("nan")),
+        ("ttft_ms", float("inf")),
+        ("ttft_ms", 10**500),
+        ("label", {"text": "bad"}),
+    ],
+)
+def test_compare_rejects_malformed_measurements(tmp_path, capsys, field, bad):
+    report = _report()
+    if field == "report":
+        report = bad
+    elif field == "artifact":
+        report["artifacts"] = bad
+    elif field == "artifact_bytes":
+        report["artifacts"][0]["bytes"] = bad
+    elif field in {"word_edits", "reference_words", "ttft_ms"}:
+        for sample in report["samples"]:
+            sample[field] = bad
+    else:
+        report[field] = bad
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    assert B.main(["compare", str(path)]) == 1
+    assert not capsys.readouterr().out
+
+
+def test_compare_prints_labels_as_single_safe_table_cells(tmp_path, capsys):
+    report = _report()
+    report["label"] = "TinyASR \\ | row\n\x1b[33m\x85\u202e\u2028 [model]<b>"
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    assert B.main(["compare", str(path)]) == 0
+    output = capsys.readouterr().out
+    header, divider, row = output.splitlines()
+    assert row.count("|") == header.count("|") == divider.count("|")
+    assert "[model]" not in row
+    assert "<b>" not in row
+    assert "\x1b" not in row
+    assert "\u202e" not in row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("requested", ["en-ru-uk", "en-es"])
+@pytest.mark.parametrize("loaded", [None, "en-ru-uk", "en-es"])
+async def test_pack_identity_checked_before_session_or_measurement(
+    tmp_path, monkeypatch, loaded, requested
+):
+    _write_corpus(tmp_path)
+    args = _measure_args("ws://127.0.0.1:1", tmp_path)
+    args.backend = "tinyasr"
+    args.model = "test"
+    args.tinyasr_pack = requested
+    metadata = {"name": args.backend, "model": args.model}
+    if loaded is not None:
+        metadata["pack"] = loaded
+    updated = []
+
+    async def connect(self):
+        return event(P.EVT_SERVER_HELLO, backend=metadata)
+
+    async def update(self, **kwargs):
+        updated.append(kwargs)
+        raise B.BenchmarkError("identity accepted")
+
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "update_session", update)
+    error = "identity accepted" if loaded == requested else "TinyASR pack"
+    report = {"samples": []}
+    with pytest.raises(B.BenchmarkError, match=error):
+        await B._measure(args, report)
+    assert bool(updated) == (loaded == requested)
+    assert report.get("tinyasr_pack") == (loaded if loaded == requested else None)
+    assert report["samples"] == []

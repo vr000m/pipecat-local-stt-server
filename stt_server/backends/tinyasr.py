@@ -96,9 +96,10 @@ def _load_library() -> ctypes.CDLL:
 
 
 class _NativeModel:
-    def __init__(self, lib: ctypes.CDLL, recognizer: bytes, vad: bytes):
+    def __init__(self, lib: ctypes.CDLL, recognizer: bytes, vad: bytes, *, pack: str):
         error = ctypes.create_string_buffer(_ERROR_BYTES)
         self.lib = lib
+        self.pack = pack
         self.handle = lib.tinyasr_load(
             recognizer, len(recognizer), vad, len(vad), error, len(error)
         )
@@ -171,6 +172,11 @@ class TinyASRBackend(DecodeGuardMixin):
         self._model_lock = threading.Lock()
         self._init_decode_guards()
 
+    @property
+    def loaded_pack(self) -> str | None:
+        with self._model_lock:
+            return self._native.pack if self._native is not None else None
+
     def _borrow_model(self) -> _NativeModel:
         # The decode slot allows only one borrower. If abort detaches the model,
         # the borrower frees it after file cleanup and before leaving the slot.
@@ -207,7 +213,9 @@ class TinyASRBackend(DecodeGuardMixin):
                 gzip.open(path / recognizer, "rb") as weights,
                 gzip.open(path / vad, "rb") as vad_data,
             ):
-                return _NativeModel(lib, weights.read(), vad_data.read())
+                return _NativeModel(
+                    lib, weights.read(), vad_data.read(), pack=recognizer.removesuffix(".tzf.gz")
+                )
         except (EOFError, OSError, ValueError, zlib.error) as exc:
             mark_model_invalid(exc)
             raise

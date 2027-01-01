@@ -55,7 +55,8 @@ local WebSocket servers one at a time on the same 16 kHz mono PCM16 WAVs and
 same-stem text references. Start each server with the backend, model, and
 runtime you intend to measure. For Kyutai, use its separate locked Python
 3.12 environment. The example assumes [TinyASR](backends.md#tinyasr) is
-running on port 10165 with the default pack. Set `MODEL_DIR` from the `path`
+running on port 10165 with the default pack. Use a server build that reports
+the loaded TinyASR pack. Set `MODEL_DIR` from the `path`
 in the JSON `check` event with `cached: true`.
 
 ```bash
@@ -67,12 +68,16 @@ SERVER_BUILD=$(.venv-tinyasr/bin/python -P -c \
 
 If this produces no path, prefetch the TinyASR pack and repeat the check.
 Prefetch's `--check` can exit successfully even when the pack is missing.
+Before comparing, set `PARAKEET_REPORT` to an existing Parakeet report
+produced with this script on the same machine, server build, corpus, and
+measurement settings.
 
 ```bash
 BENCH=scripts/benchmark_asr_year_end.py
 REPORT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/stt-year-end.XXXXXX")
-uv run --no-sync python "$BENCH" measure \
+.venv-tinyasr/bin/python "$BENCH" measure \
   --backend tinyasr --model TelegramMessenger/TinyASR --label "TinyASR INT4" \
+  --tinyasr-pack en-ru-uk \
   --uri ws://127.0.0.1:10165 --corpus /path/to/corpus --out "$REPORT_DIR/tinyasr.json" \
   --build "$SERVER_BUILD" --machine "Apple M4 Max" \
   --model-revision 444b8ff30da9237f4b0e9532bf483d158dde40cb \
@@ -80,14 +85,17 @@ uv run --no-sync python "$BENCH" measure \
   --artifact "$MODEL_DIR/en-ru-uk.tzf.gz" \
   --artifact "$MODEL_DIR/silero_vad.onnx.gz"
 
-uv run --no-sync python "$BENCH" compare "$REPORT_DIR/tinyasr.json" "$REPORT_DIR/parakeet.json"
+.venv-tinyasr/bin/python "$BENCH" compare "$REPORT_DIR/tinyasr.json" "${PARAKEET_REPORT:?Set PARAKEET_REPORT to a matching Parakeet report}"
 ```
 
 Use a numeric loopback address such as `127.0.0.1` or `[::1]`. The runner
 connects directly, rejects redirects and URI userinfo, and reads an optional
-bearer token from `STT_WS_TOKEN`. It checks server identity, requests English,
-and sends each file without real-time pacing. It repeats the first clip twice for warm-up, then
-measures each clip once. TTFT is elapsed wall-clock time from sending commit
+bearer token from `STT_WS_TOKEN`. It checks server identity, including the
+loaded TinyASR pack, before it requests English. For another TinyASR pack,
+set `--tinyasr-pack` to its filename stem and list its artifact in place of
+`en-ru-uk.tzf.gz`. The runner sends each file without real-time pacing.
+It repeats the first clip twice for warm-up, then measures each clip once.
+TTFT is elapsed wall-clock time from sending commit
 to receiving the first nonempty text event. These backends currently send
 their first text after the decode finishes. Use p50 and nearest-rank p95 to
 describe the distribution of the observed warm requests. Corpus WER divides
@@ -198,9 +206,10 @@ uv run --no-sync python scripts/benchmark_asr_ab.py --corpus path/to/corpus \
 
 The corpus is a directory of `.wav` files (16 kHz mono PCM16) with optional
 same-stem `.txt` reference transcripts. Use synthetic or consented recordings
-and keep the corpus outside the repo. The script refuses corpora under
-`docs/benchmarks` and `~/koda-data` unless `--allow-pii-corpus` is passed. The
-JSON report includes per-utterance text, so keep it with the corpus.
+and keep the corpus outside the repo. The script refuses corpus directories,
+clips, and paired references that resolve under `docs/benchmarks` or
+`~/koda-data` unless `--allow-pii-corpus` is passed. The JSON report includes
+per-utterance text, so keep it with the corpus.
 
 ## Moonshine latency
 

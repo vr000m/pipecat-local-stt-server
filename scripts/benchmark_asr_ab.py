@@ -52,8 +52,8 @@ into this script. Koda's ``docs/benchmarks`` / ``~/koda-data`` JSON corpora
 contain real names, companies, and financials — do NOT point ``--corpus`` at
 those and do NOT commit a derived audio corpus. Use a synthetic or
 consented-recording corpus, and keep it outside the repo. As a guard, the
-script refuses a ``--corpus`` directory that sits under ``docs/benchmarks``
-or ``~/koda-data`` unless ``--allow-pii-corpus`` is passed.
+script refuses corpus directories and paired paths that resolve under
+``docs/benchmarks`` or ``~/koda-data`` unless ``--allow-pii-corpus`` is passed.
 
 Prerequisite
 ------------
@@ -167,32 +167,50 @@ def _read_wav_pcm16(path: Path) -> bytes:
             raise ValueError(
                 f"{path}: expected {P.AUDIO_SAMPLE_RATE_HZ} Hz, got {wf.getframerate()} Hz"
             )
+        frame_bytes = P.AUDIO_CHANNELS * P.AUDIO_SAMPLE_WIDTH_BYTES
+        # wave exposes only the rounded-down frame count through its public API.
+        if wf._data_chunk.chunksize % frame_bytes:
+            raise ValueError(f"{path}: PCM data size is not frame-aligned")
         frames = wf.getnframes()
         pcm = wf.readframes(frames)
-        if len(pcm) != frames * P.AUDIO_CHANNELS * P.AUDIO_SAMPLE_WIDTH_BYTES:
+        if len(pcm) != frames * frame_bytes:
             raise ValueError(f"{path}: truncated PCM data")
         return pcm
 
 
-def load_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
-    """Discover ``<stem>.wav`` / ``<stem>.txt`` pairs under ``corpus_dir``."""
-    corpus_dir = corpus_dir.resolve()
-    if not corpus_dir.is_dir():
-        raise SystemExit(f"corpus directory not found: {corpus_dir}")
+def _resolve_corpus_path(path: Path, *, allow_pii: bool) -> Path:
+    target = path.resolve()
     if not allow_pii:
         for root in _PII_CORPUS_ROOTS:
-            if corpus_dir == root or root in corpus_dir.parents:
+            if target.is_relative_to(root):
                 raise SystemExit(
-                    f"refusing PII-bearing corpus root {corpus_dir} "
+                    f"refusing PII-bearing corpus path {target} "
                     f"(under {root}); pass --allow-pii-corpus to override"
                 )
+    return target
+
+
+def load_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
+    """Discover ``<stem>.wav`` / ``<stem>.txt`` pairs under ``corpus_dir``."""
+    corpus_dir = _resolve_corpus_path(corpus_dir, allow_pii=allow_pii)
+    if not corpus_dir.is_dir():
+        raise SystemExit(f"corpus directory not found: {corpus_dir}")
+    pairs = [
+        (
+            wav,
+            _resolve_corpus_path(wav, allow_pii=allow_pii),
+            _resolve_corpus_path(wav.with_suffix(".txt"), allow_pii=allow_pii),
+        )
+        for wav in sorted(corpus_dir.glob("*.wav"))
+    ]
     utterances: list[Utterance] = []
-    for wav in sorted(corpus_dir.glob("*.wav")):
-        txt = wav.with_suffix(".txt")
-        reference = txt.read_text(encoding="utf-8").strip() if txt.is_file() else None
+    for wav, audio, reference_path in pairs:
+        reference = (
+            reference_path.read_text(encoding="utf-8").strip() if reference_path.is_file() else None
+        )
         if reference is None:
             print(f"warning: {wav.name} has no .txt reference — latency-only", file=sys.stderr)
-        utterances.append(Utterance(stem=wav.stem, audio_path=wav, reference=reference))
+        utterances.append(Utterance(stem=wav.stem, audio_path=audio, reference=reference))
     # Flag orphan references (a .txt with no audio).
     for txt in sorted(corpus_dir.glob("*.txt")):
         if not txt.with_suffix(".wav").is_file():
