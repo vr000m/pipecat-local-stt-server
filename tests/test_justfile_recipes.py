@@ -1227,14 +1227,15 @@ def test_consumers_read_the_plist_by_field_name():
     assert calls, "installer no longer calls the reader?"
     for ln in calls:
         assert "--field" in ln or "--has-auth" in ln, ln
+    from scripts.read_stt_plist import FIELDS as reader_fields
+
+    field_names = "|".join(map(re.escape, reader_fields))
+    field_call = re.compile(rf'_plist_field "\$plist" (?:{field_names})(?=[\s)])')
     just_calls = [ln for ln in JUSTFILE.read_text().splitlines() if "_plist_field" in ln]
     for ln in just_calls:
         if ln.lstrip().startswith("#") or ln.startswith("_plist_field"):
             continue
-        assert re.search(
-            r'_plist_field "\$plist" (host|port|socket-path|auth-token-file|interpreter|tinyasr-library)\b',
-            ln,
-        ), ln
+        assert field_call.search(ln), ln
     reader_line = next(
         ln for ln in JUSTFILE.read_text().splitlines() if "read_stt_plist.py" in ln and "exec" in ln
     )

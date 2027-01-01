@@ -496,15 +496,13 @@ _ensure-extra backend python='' plist='':
           exit 1
         fi
         # The sentinel preserves the recorded values exactly.
-        installed_setting() {
-          local value
-          value=$(just _plist_field "$plist" "$1" 1 && printf x) || return 1
-          printf -v "$2" '%s' "${value%x}"
-        }
-        installed_setting model model &&
-          installed_setting tinyasr-library library &&
-          installed_setting working-directory cwd &&
-          installed_setting tinyasr-pack pack || exit 1
+        if ! model=$(just _plist_field "$plist" model 1 && printf x) ||
+          ! library=$(just _plist_field "$plist" tinyasr-library 1 && printf x) ||
+          ! cwd=$(just _plist_field "$plist" working-directory 1 && printf x) ||
+          ! pack=$(just _plist_field "$plist" tinyasr-pack 1 && printf x); then
+          exit 1
+        fi
+        model=${model%x}; library=${library%x}; cwd=${cwd%x}; pack=${pack%x}
         tinyasr_environment=(env -u PIPECAT_STT_TINYASR_PACK)
         if [[ -n "$pack" ]]; then
           tinyasr_environment=(env "PIPECAT_STT_TINYASR_PACK=$pack")
