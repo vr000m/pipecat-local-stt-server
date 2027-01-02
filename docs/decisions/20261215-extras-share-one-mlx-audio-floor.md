@@ -1,10 +1,10 @@
 # The nemotron and cohere extras share one mlx-audio floor, the release the lock uses
 
-**Status**: active
+**Status**: superseded
 **Date**: 2026-12-15
 **Applies to**: pyproject.toml, justfile, stt_server/backends/_mlx_audio.py, stt_server/backends/cohere.py, stt_server/backends/nemotron.py
 **Supersedes**: 20261212-nemotron-extra-floor.md
-**Superseded by**: none
+**Superseded by**: 20270101-release-on-latest-mlx-audio.md
 **Source plan**: docs/dev_plans/20261212-feature-cohere-backend-snapshot-check.md
 
 ## Decision

@@ -2854,7 +2854,7 @@ def test_ensure_extra_cohere_probe_reads_the_floor_from_its_own_checkout(tmp_pat
 
 def test_cohere_probe_and_backend_share_one_floor():
     """The justfile probe takes the floor from the module `start()` uses, not a copy,
-    and both extras share one floor (docs/decisions/20261215-extras-share-one-*.md)."""
+    and both extras share one floor (docs/decisions/20270101-release-on-latest-mlx-audio.md)."""
     from stt_server.backends import _mlx_audio, cohere
 
     text = (REPO_ROOT / "justfile").read_text()
