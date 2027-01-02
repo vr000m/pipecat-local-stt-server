@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Check that an agent can load the TinyASR runtime, as launchd will start it.
-#   check_tinyasr_runtime.sh PYTHON LIBRARY MODEL CWD   the agent about to be installed
-#   check_tinyasr_runtime.sh --plist PLIST              the installed agent
+#   check_tinyasr_runtime.sh PYTHON MODEL CWD   the agent about to be installed
+#   check_tinyasr_runtime.sh --plist PLIST      the installed agent
+# The library and pack come from the environment, where the server reads them. An
+# install records the caller's values. An installed agent runs with its plist's.
 # Exits 127 when the interpreter is missing and 3 when only its Python packages
 # are, so the justfile can tell a venv it may repair from a refusal.
 set -euo pipefail
 
+settings=(PIPECAT_STT_TINYASR_LIBRARY PIPECAT_STT_TINYASR_PACK)
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # render_stt_plist.py writes the same flags into ProgramArguments.
 python_flags=(-E -P)
@@ -21,22 +24,28 @@ if [[ "$1" == "--plist" ]]; then
     plist_field interpreter-arguments; launch=$value
     plist_field backend; backend=$value
     plist_field environment-names; names=$value
-    # A plist that lacks the library name would inherit one from launchd.
-    if [[ "$launch" != "${python_flags[*]} -m stt_server" || "$backend" != "tinyasr" ]] ||
-        ! grep -qxF PIPECAT_STT_TINYASR_LIBRARY <<<"$names"; then
-        echo "TinyASR runtime check failed: $plist does not record the TinyASR Python flags and library selection. Reinstall the agent ('just stt-install tinyasr'). See docs/operations.md#installing-agents." >&2
+    missing=""
+    if [[ "$launch" != "${python_flags[*]} -m stt_server" || "$backend" != "tinyasr" ]]; then
+        missing=" the TinyASR Python flags and backend"
+    fi
+    for name in "${settings[@]}"; do
+        # The agent would inherit launchd's value for a name its plist lacks.
+        grep -qxF "$name" <<<"$names" || missing+=" $name"
+    done
+    if [[ -n "$missing" ]]; then
+        echo "TinyASR runtime check failed: $plist does not record:$missing. Reinstall the agent ('just stt-install tinyasr'). See docs/operations.md#installing-agents." >&2
         exit 1
     fi
+    for name in "${settings[@]}"; do
+        plist_field "$name"; export "$name=$value"
+    done
     plist_field interpreter; python=$value
-    plist_field tinyasr-library; library=$value
     plist_field model; model=$value
     plist_field working-directory; cwd=$value
-    plist_field tinyasr-pack; export PIPECAT_STT_TINYASR_PACK=$value
 else
     python=$1
-    library=$2
-    model=$3
-    cwd=$4
+    model=$2
+    cwd=$3
 fi
 if [[ "$python" != /* || "$cwd" != /* ]]; then
     echo "TinyASR runtime check failed: the interpreter and working directory must be absolute paths. See docs/operations.md#installing-agents." >&2
@@ -48,7 +57,7 @@ if [[ ! -x "$python" ]]; then
 fi
 if ! (
     cd "$cwd"
-    "$python" "${python_flags[@]}" "$scripts_dir/render_stt_plist.py" --check-tinyasr-settings "$library" "$model"
+    "$python" "${python_flags[@]}" "$scripts_dir/render_stt_plist.py" --check-tinyasr-settings "$model"
 ); then
     echo "TinyASR runtime check failed. See docs/operations.md#installing-agents." >&2
     exit 1
@@ -57,19 +66,16 @@ fi
 rc=0
 error=$(
     cd "$cwd" || exit 1
-    PIPECAT_STT_TINYASR_LIBRARY="$library" "$python" "${python_flags[@]}" -c '
+    "$python" "${python_flags[@]}" -c '
 import sys
 
 try:
-    from stt_server.backends import DEFAULT_TINYASR_MODEL, selected_tinyasr_pack
-    from stt_server.backends.tinyasr import _check_dependencies, _load_library
-    _check_dependencies(sys.argv[1] or DEFAULT_TINYASR_MODEL)
+    from stt_server.backends.tinyasr import check_runtime
+
+    check_runtime(sys.argv[1])
 except ModuleNotFoundError as exc:
     print(exc, file=sys.stderr)
     sys.exit(3)
-
-selected_tinyasr_pack()
-_load_library()
 ' "$model" 2>&1
 ) || rc=$?
 if [[ "$rc" -ne 0 ]]; then

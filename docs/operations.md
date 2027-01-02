@@ -57,10 +57,10 @@ Enable reads the interpreter, model, pack, working directory, and library
 selection from the existing plist. The installer records an empty library
 override for the bundled runtime so the agent uses it even when the launchd
 session has an override. Reinstall to change these settings or refresh a
-TinyASR plist created without explicit library selection or the Python flags
-above. Set
-`PIPECAT_STT_SKIP_DEP_SYNC=1` if you manage the dependencies and ABI checks
-yourself.
+TinyASR plist that lacks the pack, the library selection, or the Python flags
+above. Enable refuses such a plist, because the agent could take a different
+value from the launchd session. Set `PIPECAT_STT_SKIP_DEP_SYNC=1` if you manage
+the dependencies and ABI checks yourself.
 
 A cold start can spend minutes downloading weights. Prefetch first so a
 launch failure does not repeat that work under launchd's restart policy. See

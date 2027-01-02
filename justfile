@@ -495,12 +495,12 @@ _ensure-extra backend python='' plist='':
     fi
     if [[ "$backend" == "tinyasr" ]]; then
       if [[ -n "$plist" ]]; then
-        library=$(just _plist_field "$plist" tinyasr-library 1 && printf x) || exit 1
+        library=$(just _plist_field "$plist" PIPECAT_STT_TINYASR_LIBRARY 1 && printf x) || exit 1
         library=${library%x}
         tinyasr_check=(--plist "$plist")
       else
         library=${PIPECAT_STT_TINYASR_LIBRARY:-}
-        tinyasr_check=("$py" "$library" "${PIPECAT_STT_MODEL:-${KODA_STT_MODEL:-}}" {{quote(justfile_directory())}})
+        tinyasr_check=("$py" "${PIPECAT_STT_MODEL:-${KODA_STT_MODEL:-}}" {{quote(justfile_directory())}})
       fi
     fi
     # Runs the probe under $py; probe_rc 127 when $py is not executable.

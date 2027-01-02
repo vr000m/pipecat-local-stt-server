@@ -679,7 +679,7 @@ render_plist() {
     fi
     if [[ "$BACKEND" == "tinyasr" && -z "${PIPECAT_STT_SKIP_DEP_SYNC:-}" ]]; then
         bash "$REPO_ROOT/scripts/check_tinyasr_runtime.sh" \
-            "$PYTHON" "${PIPECAT_STT_TINYASR_LIBRARY:-}" "$MODEL" "$REPO_ROOT"
+            "$PYTHON" "$MODEL" "$REPO_ROOT"
     fi
     local plist_dir=""
     path_dirname plist_dir "$PLIST_DST"

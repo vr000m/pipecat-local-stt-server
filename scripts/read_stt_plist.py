@@ -11,9 +11,9 @@ flags of the same name in ``ProgramArguments``), ``interpreter``
 (``ProgramArguments[0]``, the program launchd runs), ``interpreter-arguments`` (what
 follows it through ``-m MODULE``, shell-quoted), ``backend``, ``model``,
 ``working-directory``, ``environment-names`` (the names in ``EnvironmentVariables``,
-one per line, never a value), ``tinyasr-pack``, or ``tinyasr-library``. The value is written to
-stdout exactly, with no trailing newline, and is empty when the plist is absent
-or does not carry it. One field per call, by name: no caller depends on the
+one per line, never a value), or one of the ``TINYASR_ENV`` names (its value there).
+The value is written to stdout exactly, with no trailing newline, and is empty when
+the plist is absent or does not carry it. One field per call, by name: no caller depends on the
 order of anything in the output, and a value can hold any character (a newline
 in a hostile plist cannot shift one field into another).
 
@@ -65,10 +65,8 @@ import sys
 _FLAGS = ("--host", "--port", "--socket-path", "--auth-token-file")
 # --field NAME -> a serve flag ("--NAME") or one of the named plist settings.
 INTERPRETER = "interpreter"
-_TINYASR_ENV_FIELDS = {
-    "tinyasr-library": "PIPECAT_STT_TINYASR_LIBRARY",
-    "tinyasr-pack": "PIPECAT_STT_TINYASR_PACK",
-}
+# The environment settings render_stt_plist.py records for every TinyASR agent.
+TINYASR_ENV = ("PIPECAT_STT_TINYASR_LIBRARY", "PIPECAT_STT_TINYASR_PACK")
 FIELDS = (
     *(f[2:] for f in _FLAGS),
     INTERPRETER,
@@ -77,7 +75,7 @@ FIELDS = (
     "model",
     "working-directory",
     "environment-names",
-    *_TINYASR_ENV_FIELDS,
+    *TINYASR_ENV,
 )
 # The serve flags that take no value; every other ``--flag`` takes one. Pinned to
 # the serve parser by tests/test_justfile_recipes.py.
@@ -199,11 +197,10 @@ def read_field(plist: dict, name: str) -> str:
     if name == INTERPRETER:
         args = plist.get("ProgramArguments")
         return str(args[0]) if isinstance(args, list) and args else ""
-    if name in _TINYASR_ENV_FIELDS:
-        field = _TINYASR_ENV_FIELDS[name]
-        value = plist.get("EnvironmentVariables", {}).get(field, "")
+    if name in TINYASR_ENV:
+        value = plist.get("EnvironmentVariables", {}).get(name, "")
         if not isinstance(value, str) or "\0" in value:
-            raise MalformedPlist(f"invalid {field} in EnvironmentVariables")
+            raise MalformedPlist(f"invalid {name} in EnvironmentVariables")
         return value
     if name == "working-directory":
         cwd = plist.get("WorkingDirectory", "")

@@ -851,11 +851,11 @@ def test_tinyasr_pack_has_one_rule_for_rendering_and_serving(
     assert prefetch_specs(None)[0].required[0] == f"{selected}.tzf.gz"
     plist = plistlib.loads(dst.read_bytes())
     assert plist["EnvironmentVariables"][TINYASR_LIBRARY_ENV] == (library or "")
-    assert read_stt_plist.read_field(plist, "tinyasr-library") == (library or "")
-    assert read_stt_plist.read_field(plist, "tinyasr-pack") == selected
+    assert read_stt_plist.read_field(plist, TINYASR_LIBRARY_ENV) == (library or "")
+    assert read_stt_plist.read_field(plist, TINYASR_PACK_ENV) == selected
     if pack is not None:
         plist["EnvironmentVariables"][TINYASR_PACK_ENV] = pack
-        assert read_stt_plist.read_field(plist, "tinyasr-pack") == pack
+        assert read_stt_plist.read_field(plist, TINYASR_PACK_ENV) == pack
 
 
 @pytest.mark.parametrize("backend", ["cohere", "tinyasr"])

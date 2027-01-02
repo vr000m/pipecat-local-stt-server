@@ -2834,16 +2834,12 @@ def test_tinyasr_runtime_preflight_preserves_installed_agent(tmp_path, runtime, 
     library = tmp_path / "lib with spaces.dylib"
     library.touch()
     configured = str(library) if runtime in {"override", "wrong-abi"} else ""
-    rc = int(runtime in {"missing", "wrong-abi", "missing-dependencies"})
-    missing_dependencies = int(runtime == "missing-dependencies")
+    rc = {"missing": 1, "wrong-abi": 1, "missing-dependencies": 3}.get(runtime, 0)
     _write_executable(
         python,
         f"""#!/usr/bin/env bash
-if [[ "$1 $2 $3" == "-E -P -c" && "$4" == *"_load_library()"* ]]; then
+if [[ "$1 $2 $3" == "-E -P -c" && "$4" == *"check_runtime("* ]]; then
     printf '%s' "$PIPECAT_STT_TINYASR_LIBRARY" > '{probe_log}'
-    if [[ {missing_dependencies} == 1 && "$4" != *"_check_dependencies("* ]]; then
-        exit 0
-    fi
     exit {rc}
 fi
 exec '{sys.executable}' "$@"

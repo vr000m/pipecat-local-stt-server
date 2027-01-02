@@ -114,6 +114,20 @@ def _load_library() -> ctypes.CDLL:
     return lib
 
 
+def check_runtime(model: str) -> ctypes.CDLL:
+    """Check what ``start()`` needs before it reads the model: the Python packages,
+    the pack setting and the native library, which it returns. An empty ``model`` is
+    the default. A missing package raises ``ModuleNotFoundError``.
+
+    Public: a checkout's ``scripts/check_tinyasr_runtime.sh`` calls this in the
+    release installed for the agent, which can be another version. Keep the name,
+    the argument and that exception stable.
+    """
+    _check_dependencies(model or DEFAULT_TINYASR_MODEL)
+    selected_tinyasr_pack()
+    return _load_library()
+
+
 class _NativeModel:
     def __init__(self, lib: ctypes.CDLL, recognizer: bytes, vad: bytes, *, pack: str):
         error = ctypes.create_string_buffer(_ERROR_BYTES)
@@ -214,8 +228,7 @@ class TinyASRBackend(DecodeGuardMixin):
             model.close()
 
     def _load_model(self) -> _NativeModel:
-        _check_dependencies(self.model)
-        lib = _load_library()
+        lib = check_runtime(self.model)
         (spec,) = prefetch_specs(self.model)
         path = resolve_checked(spec, backend=self.backend_name)
         recognizer, vad = spec.required

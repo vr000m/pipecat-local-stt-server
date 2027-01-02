@@ -510,6 +510,53 @@ def test_tinyasr_dependencies_follow_the_shared_model_resolution(monkeypatch, mo
     assert imports == (["numpy"] if local or missing == "numpy" else ["numpy", "huggingface_hub"])
 
 
+# Invariant: the preflight the checkout's scripts call and startup make the same
+# checks. State space: entry {check_runtime, _load_model} x fault {none, packages,
+# pack, library}, and the model {default, given}.
+@pytest.mark.parametrize("entry", ["check_runtime", "startup"])
+@pytest.mark.parametrize("model", ["", "given"])
+@pytest.mark.parametrize("fault", [None, "packages", "pack", "library"])
+def test_runtime_preflight_makes_the_checks_startup_makes(
+    monkeypatch, tmp_path, library, entry, model, fault
+):
+    if model:
+        model = str(tmp_path)
+        write_assets(tmp_path, T.prefetch_specs(model)[0])
+    checked = []
+
+    def dependencies(name):
+        checked.append(name)
+        if fault == "packages":
+            raise ModuleNotFoundError("packages")
+
+    def load_library():
+        if fault == "library":
+            raise T.ConfigError("library")
+        return library
+
+    monkeypatch.setattr(T, "_check_dependencies", dependencies)
+    monkeypatch.setattr(T, "_load_library", load_library)
+    monkeypatch.setattr(T, "resolve_checked", lambda spec, backend: tmp_path)
+    if not model:
+        write_assets(tmp_path, T.prefetch_specs(None)[0])
+    if fault == "pack":
+        monkeypatch.setenv(TINYASR_PACK_ENV, "../pack")
+
+    def run():
+        if entry == "check_runtime":
+            assert T.check_runtime(model) is library
+        else:
+            T.TinyASRBackend(model=model)._load_model().close()
+
+    if fault is None:
+        run()
+    else:
+        with pytest.raises(ModuleNotFoundError if fault == "packages" else T.ConfigError):
+            run()
+        assert not library.calls
+    assert checked == [model or T.DEFAULT_TINYASR_MODEL]
+
+
 @pytest.mark.parametrize("pack", ["undeclared", None, "fr-de"])
 def test_server_identity_has_an_optional_pack(pack):
     from stt_server.backend import EchoBackend

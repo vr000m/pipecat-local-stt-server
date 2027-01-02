@@ -30,9 +30,11 @@ Asserted contracts (dev plan Phases 1-3 + Acceptance Criteria):
 from __future__ import annotations
 
 import ast
+import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1984,7 +1986,7 @@ def test_tinyasr_agent_requires_the_configured_native_runtime(
     _write_executable(
         py,
         f"""#!/usr/bin/env bash
-if [[ "$1 $2 $3" == "-E -P -c" && "$4" == *"_check_dependencies("* ]]; then
+if [[ "$1 $2 $3" == "-E -P -c" && "$4" == *"check_runtime("* ]]; then
     printf '%s\n' "$PIPECAT_STT_TINYASR_LIBRARY" "$5" "$PIPECAT_STT_TINYASR_PACK" "$PWD" > '{probe_log}'
     exit {int(not ready)}
 fi
@@ -2046,11 +2048,12 @@ exec '{sys.executable}' "$@"
 # Invariant: the runtime check accepts every TinyASR plist the renderer writes, and
 # refuses one that lacks any part of that launch record before it probes the
 # native library. State space: the rendered plist unchanged (bundled or explicit
-# library) and with each recorded part changed.
+# library) and with each part of the launch command changed. The recorded settings
+# have their own test below.
 @pytest.mark.parametrize("library", ["bundled", "explicit"])
 @pytest.mark.parametrize(
     "change",
-    [None, "no-flags", "one-flag", "extra-flag", "joined-flags", "module", "backend", "library"],
+    [None, "no-flags", "one-flag", "extra-flag", "joined-flags", "module", "backend"],
 )
 def test_enable_check_accepts_exactly_the_rendered_tinyasr_plist(tmp_path, library, change):
     probe_log = tmp_path / "probe.log"
@@ -2069,26 +2072,8 @@ exec '{sys.executable}' "$@"
     if library == "explicit":
         selected = str(tmp_path / "libtinyasr.dylib")
         Path(selected).touch()
-    plist = tmp_path / "agent.plist"
-    rendered = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts" / "render_stt_plist.py")],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(tmp_path),
-            "LOG_DIR": str(tmp_path),
-            "REPO_ROOT": str(REPO_ROOT),
-            "PYTHON": str(py),
-            "PLIST_DST": str(plist),
-            "BACKEND": "tinyasr",
-            "MODEL": "org/model",
-            "PORT": "10165",
-            "PIPECAT_STT_TINYASR_LIBRARY": selected,
-            "PIPECAT_STT_TINYASR_PACK": "fr-de",
-        },
+    plist, rendered = _render_tinyasr(
+        tmp_path, py, PIPECAT_STT_TINYASR_LIBRARY=selected, PIPECAT_STT_TINYASR_PACK="fr-de"
     )
     assert rendered.returncode == 0, rendered.stderr
     data = plistlib.loads(plist.read_bytes())
@@ -2106,21 +2091,13 @@ exec '{sys.executable}' "$@"
         argv[module + 1] = "other_server"
     elif change == "backend":
         argv[argv.index("--backend") + 1] = "mlx"
-    elif change == "library":
-        del data["EnvironmentVariables"]["PIPECAT_STT_TINYASR_LIBRARY"]
     plist.write_bytes(plistlib.dumps(data))
 
-    result = subprocess.run(
-        ["bash", str(REPO_ROOT / "scripts" / "check_tinyasr_runtime.sh"), "--plist", str(plist)],
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "PIPECAT_STT_TINYASR_LIBRARY": "/wrong/caller.dylib",
-            "PIPECAT_STT_TINYASR_PACK": "wrong-pack",
-        },
+    result = _check_tinyasr(
+        "--plist",
+        plist,
+        PIPECAT_STT_TINYASR_LIBRARY="/wrong/caller.dylib",
+        PIPECAT_STT_TINYASR_PACK="wrong-pack",
     )
     if change is None:
         assert result.returncode == 0, result.stderr
@@ -2134,6 +2111,159 @@ exec '{sys.executable}' "$@"
         assert result.returncode == 1
         assert "just stt-install tinyasr" in result.stderr
         assert not probe_log.exists()
+
+
+_TINYASR_LIBRARY = "PIPECAT_STT_TINYASR_LIBRARY"
+_TINYASR_PACK = "PIPECAT_STT_TINYASR_PACK"
+_REFUSED = object()
+
+
+def _render_tinyasr(tmp_path, py, **settings):
+    """Render the agent's plist as the installer does, with only ``settings`` exported."""
+    plist = tmp_path / "agent.plist"
+    result = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "render_stt_plist.py")],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(tmp_path),
+            "LOG_DIR": str(tmp_path),
+            "REPO_ROOT": str(REPO_ROOT),
+            "PYTHON": str(py),
+            "PLIST_DST": str(plist),
+            "BACKEND": "tinyasr",
+            "MODEL": "org/model",
+            "PORT": "10165",
+            **settings,
+        },
+    )
+    return plist, result
+
+
+def _check_tinyasr(*args, **settings):
+    return subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts" / "check_tinyasr_runtime.sh"), *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), **settings},
+    )
+
+
+# Invariant: the check probes the settings the agent will run with, or refuses. An
+# installed agent runs with its plist's values, so a name the plist lacks (launchd
+# could supply another value) is refused. An install records the caller's values.
+# The probe is the real preflight, with only the packages and the library stubbed.
+# State space: setting {library, pack} x value {absent, empty, blank, valid,
+# malformed} x path {install, enable with the caller's own values unset or different}.
+@pytest.mark.parametrize("path", ["install", "enable", "enable-with-other-caller-values"])
+@pytest.mark.parametrize(
+    ("name", "state", "effective"),
+    [
+        (_TINYASR_LIBRARY, "absent", ""),
+        (_TINYASR_LIBRARY, "empty", ""),
+        (_TINYASR_LIBRARY, "blank", _REFUSED),
+        (_TINYASR_LIBRARY, "valid", "LIBRARY"),
+        (_TINYASR_LIBRARY, "malformed", _REFUSED),
+        (_TINYASR_PACK, "absent", "en-ru-uk"),
+        (_TINYASR_PACK, "empty", "en-ru-uk"),
+        (_TINYASR_PACK, "blank", "en-ru-uk"),
+        (_TINYASR_PACK, "valid", "fr-de"),
+        (_TINYASR_PACK, "malformed", _REFUSED),
+    ],
+)
+def test_tinyasr_check_probes_the_settings_the_agent_runs_with(
+    tmp_path, path, name, state, effective
+):
+    probe_log = tmp_path / "probe.json"
+    prelude = f"""
+import json, os
+from stt_server.backends import selected_tinyasr_pack, tinyasr
+tinyasr._check_dependencies = lambda model: None
+def load():
+    seen = {{"{_TINYASR_LIBRARY}": os.environ.get("{_TINYASR_LIBRARY}") or "",
+            "{_TINYASR_PACK}": selected_tinyasr_pack()}}
+    open({str(probe_log)!r}, "w").write(json.dumps(seen))
+tinyasr._load_library = load
+"""
+    py = tmp_path / "agent-python"
+    _write_executable(
+        py,
+        f"""#!/usr/bin/env bash
+if [[ "$1 $2 $3" == "-E -P -c" ]]; then
+    exec '{sys.executable}' -E -P -c {shlex.quote(prelude)}"$4" "${{@:5}}"
+fi
+exec '{sys.executable}' "$@"
+""",
+    )
+    library = tmp_path / "libtinyasr.dylib"
+    library.touch()
+    values = {
+        "empty": "",
+        "blank": "  ",
+        "valid": str(library) if name == _TINYASR_LIBRARY else "fr-de",
+        "malformed": "./libtinyasr.dylib" if name == _TINYASR_LIBRARY else "../fr-de",
+    }
+    settings = {_TINYASR_LIBRARY: str(library), _TINYASR_PACK: "en-es"}
+    expected = {**settings, name: str(library) if effective == "LIBRARY" else effective}
+    settings.pop(name)
+    if state != "absent":
+        settings[name] = values[state]
+    accepted = effective is not _REFUSED
+
+    if path == "install":
+        result = _check_tinyasr(py, "org/model", REPO_ROOT, **settings)
+        # What the install then records is what was checked.
+        plist, rendered = _render_tinyasr(tmp_path, py, **settings)
+        assert (rendered.returncode == 0) == accepted, rendered.stderr
+        if accepted:
+            recorded = plistlib.loads(plist.read_bytes())["EnvironmentVariables"]
+            assert {key: recorded[key] for key in expected} == expected
+    else:
+        plist, rendered = _render_tinyasr(tmp_path, py)
+        assert rendered.returncode == 0, rendered.stderr
+        data = plistlib.loads(plist.read_bytes())
+        for key in expected:
+            del data["EnvironmentVariables"][key]
+        data["EnvironmentVariables"].update(settings)
+        plist.write_bytes(plistlib.dumps(data))
+        other = tmp_path / "other.dylib"
+        other.touch()
+        caller = {_TINYASR_LIBRARY: str(other), _TINYASR_PACK: "de-en"}
+        result = _check_tinyasr("--plist", plist, **(caller if "caller" in path else {}))
+        accepted = accepted and state != "absent"
+        if state == "absent":
+            assert name in result.stderr and "just stt-install tinyasr" in result.stderr
+    assert (result.returncode == 0) == accepted, result.stderr
+    if accepted:
+        assert json.loads(probe_log.read_text()) == expected
+    else:
+        assert result.returncode == 1
+        assert not probe_log.exists()
+
+
+# Every TinyASR name is recorded by the renderer, and the reader and the check know it.
+def test_every_recorded_tinyasr_setting_is_read_and_required(tmp_path):
+    from scripts import read_stt_plist as reader
+
+    py = _logging_python(tmp_path / "agent-python", tmp_path / "probe.log", rc=0)
+    plist, rendered = _render_tinyasr(tmp_path, py)
+    assert rendered.returncode == 0, rendered.stderr
+    data = plistlib.loads(plist.read_bytes())
+    environment = data["EnvironmentVariables"]
+    names = set(environment) - {"PATH", "HOME"}
+    assert names == set(reader.TINYASR_ENV) == {_TINYASR_LIBRARY, _TINYASR_PACK}
+    for name in names:
+        less = {key: value for key, value in environment.items() if key != name}
+        plist.write_bytes(plistlib.dumps({**data, "EnvironmentVariables": less}))
+        result = _check_tinyasr("--plist", plist)
+        assert result.returncode == 1
+        assert name in result.stderr
+    assert not (tmp_path / "probe.log").exists()
 
 
 @pytest.mark.parametrize(
@@ -2160,7 +2290,8 @@ def test_plist_reader_returns_the_recorded_launch_without_judging_it(argv, recor
         reader.read_field({"EnvironmentVariables": {"A\nB": ""}}, "environment-names")
 
 
-def test_enable_refuses_tinyasr_plist_without_a_library_selection(tmp_path):
+@pytest.mark.parametrize("missing", ["PIPECAT_STT_TINYASR_LIBRARY", "PIPECAT_STT_TINYASR_PACK"])
+def test_enable_refuses_tinyasr_plist_that_lacks_a_setting(tmp_path, missing):
     stub_dir, argv_log = _make_stub_dir(tmp_path)
     home = _home_with_agents(tmp_path, [])
     probe_log = tmp_path / "probe.log"
@@ -2169,7 +2300,11 @@ def test_enable_refuses_tinyasr_plist_without_a_library_selection(tmp_path):
     data = plistlib.loads(plist.read_bytes())
     data["ProgramArguments"] = [str(py), "-E", "-P", "-m", "stt_server", "--backend", "tinyasr"]
     data["WorkingDirectory"] = str(tmp_path)
-    data["EnvironmentVariables"] = {"PIPECAT_STT_TINYASR_PACK": "en-ru-uk"}
+    data["EnvironmentVariables"] = {
+        "PIPECAT_STT_TINYASR_LIBRARY": "",
+        "PIPECAT_STT_TINYASR_PACK": "en-ru-uk",
+    }
+    del data["EnvironmentVariables"][missing]
     plist.write_bytes(plistlib.dumps(data))
 
     result = _run_just(
@@ -2206,7 +2341,10 @@ exec '{sys.executable}' "$@"
         data = plistlib.loads(plist.read_bytes())
         data["ProgramArguments"] = [str(py), "-E", "-P", "-m", "stt_server", "--backend", "tinyasr"]
         data["WorkingDirectory"] = str(tmp_path)
-        data["EnvironmentVariables"] = {"PIPECAT_STT_TINYASR_LIBRARY": "./relative.dylib"}
+        data["EnvironmentVariables"] = {
+            "PIPECAT_STT_TINYASR_LIBRARY": "./relative.dylib",
+            "PIPECAT_STT_TINYASR_PACK": "en-ru-uk",
+        }
         plist.write_bytes(plistlib.dumps(data))
 
     result = _run_just(
@@ -2481,7 +2619,10 @@ cp '{source}' '{python}'
         flags = ["-E", "-P", "-m", "stt_server", "--backend", "tinyasr"]
         data["ProgramArguments"] = [str(python), *flags]
         data["WorkingDirectory"] = str(tmp_path)
-        data["EnvironmentVariables"] = {"PIPECAT_STT_TINYASR_LIBRARY": value}
+        data["EnvironmentVariables"] = {
+            "PIPECAT_STT_TINYASR_LIBRARY": value,
+            "PIPECAT_STT_TINYASR_PACK": "en-ru-uk",
+        }
         plist.write_bytes(plistlib.dumps(data))
         env["PIPECAT_STT_TINYASR_LIBRARY"] = "/wrong/caller.dylib"
 
