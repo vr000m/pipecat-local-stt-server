@@ -215,7 +215,7 @@ against 0.07 s recorded; the clip text differs, so the two are not comparable):
 
 ## TinyASR live check
 
-[Install the extra and prefetch the English pack](backends.md#tinyasr),
+[Install the extra and prefetch the default pack](backends.md#tinyasr),
 then start the server offline on port 10165. Use an English WAV at 16 kHz in
 mono PCM16 format.
 

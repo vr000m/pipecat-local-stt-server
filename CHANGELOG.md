@@ -7,12 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2027-01-01
+
 ### Added
 
 - TinyASR CPU backend (`--backend tinyasr`) for Telegram's quantized language
   packs. The [TinyASR extra](docs/backends.md#tinyasr) uses the bundled ABI 10
   runtime on macOS 15+ arm64. The [TinyASR LaunchAgent](docs/operations.md#installing-agents)
-  runs `.venv-tinyasr/bin/python` and listens on port 10165.
+  runs `.venv-tinyasr/bin/python` and listens on port 10165. The default pack,
+  `en-es-it-pt`, accepts English, Spanish, Italian, and Portuguese.
 - TinyASR reports its language pack wherever a server or prefetch names the
   model: `backend.pack` in `server.hello` and `server.status`, `pack` in the
   supervised `ready` event and the prefetch `check`, `summary` and `complete`
@@ -22,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Nemotron now uses upstream mlx-audio for short and long utterances. The
   `nemotron` and `cohere` extras require mlx-audio 0.6.13 or later. Upgrade the
-  backend environment and restart the agent. See the [migration guide](docs/migration.md#upgrading-to-the-mlx-audio-0613-floor).
+  backend environment and restart the agent. See the [migration guide](docs/migration.md#upgrading-to-080).
 
 ### Fixed
 
@@ -1028,6 +1031,7 @@ import name `stt_server`.
 - Wire protocol is unchanged: `PROTOCOL_VERSION == "0.1"`; the `server.hello`
   and `server.status` shapes are stable.
 
+[0.8.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.8.0
 [0.7.2]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.2
 [0.7.1]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.1
 [0.7.0]: https://github.com/vr000m/pipecat-local-stt-server/releases/tag/v0.7.0
