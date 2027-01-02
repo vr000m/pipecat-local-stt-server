@@ -101,9 +101,10 @@ _FRAME_BYTES = (
     P.AUDIO_SAMPLE_RATE_HZ * P.AUDIO_CHANNELS * 2  # 16-bit => 2 bytes/sample
 )
 
-# The data size a WAV header keeps when its writer could not seek back to fill
-# it in, such as ffmpeg writing to a pipe. The audio then runs to end of file.
-_UNKNOWN_WAV_DATA_BYTES = 0xFFFFFFFF
+# The RIFF or data size a WAV header keeps when its writer could not seek back to
+# fill it in, such as ffmpeg writing to a pipe. Audio with no recorded data size
+# runs to the end of the RIFF chunk, or of the file when that size is unknown too.
+_UNKNOWN_WAV_BYTES = 0xFFFFFFFF
 
 
 # ---------------------------------------------------------------------------
@@ -189,18 +190,17 @@ def _open_wav_pcm16(path: Path, *, max_bytes: int | None = None, allow_pii: bool
             )
         frame_bytes = P.AUDIO_CHANNELS * P.AUDIO_SAMPLE_WIDTH_BYTES
         riff = wf._data_chunk.file
-        available_bytes = min(
-            riff.chunksize - riff.tell(), os.fstat(stream.fileno()).st_size - stream.tell()
-        )
+        riff_bytes = riff.chunksize - riff.tell()
+        file_bytes = os.fstat(stream.fileno()).st_size - stream.tell()
         # wave exposes only the rounded-down frame count through its public API.
         pcm_bytes = wf._data_chunk.chunksize
-        if pcm_bytes == _UNKNOWN_WAV_DATA_BYTES:
-            pcm_bytes = available_bytes
+        if pcm_bytes == _UNKNOWN_WAV_BYTES:
+            pcm_bytes = file_bytes if riff.chunksize == _UNKNOWN_WAV_BYTES else riff_bytes
         if pcm_bytes % frame_bytes:
             raise ValueError(f"{path}: PCM data size is not frame-aligned")
         if max_bytes is not None and not 0 < pcm_bytes <= max_bytes:
             raise ValueError(f"{path}: expected nonempty audio of supported audio size")
-        if pcm_bytes > available_bytes:
+        if pcm_bytes > min(riff_bytes, file_bytes):
             raise ValueError(f"{path}: truncated PCM data")
         yield wf, pcm_bytes
 

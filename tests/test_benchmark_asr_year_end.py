@@ -813,6 +813,31 @@ def test_pcm_data_chunk_alignment_and_length(tmp_path, declared, actual):
         assert ab._read_wav_pcm16(wav) == b"\0" * declared
 
 
+@pytest.mark.parametrize("riff", ["finite", "unknown"])
+@pytest.mark.parametrize("data", ["finite", "unknown"])
+@pytest.mark.parametrize("actual", [200, 100, 199, 202])
+def test_wav_accepts_only_the_audio_its_sizes_declare(tmp_path, riff, data, actual):
+    from scripts import benchmark_asr_ab as ab
+
+    wav = _write_corpus(tmp_path)
+    header = bytearray(wav.read_bytes()[:44])
+    if riff == "unknown":
+        header[4:8] = b"\xff" * 4
+    if data == "unknown":
+        header[40:44] = b"\xff" * 4
+    wav.write_bytes(header + b"\1" * actual)
+    if riff == data == "unknown":
+        # No size was recorded, so a short file is indistinguishable from a complete one.
+        expected, error = actual, "not frame-aligned" if actual % 2 else None
+    else:
+        expected, error = 200, "truncated PCM data" if actual < 200 else None
+    if error:
+        with pytest.raises(ValueError, match=error):
+            ab._read_wav_pcm16(wav)
+    else:
+        assert ab._read_wav_pcm16(wav) == b"\1" * expected
+
+
 @pytest.mark.parametrize("actual", [0, 199, 200, 202])
 def test_wav_written_to_a_pipe_is_read_to_end_of_file(tmp_path, actual):
     from scripts import benchmark_asr_ab as ab
