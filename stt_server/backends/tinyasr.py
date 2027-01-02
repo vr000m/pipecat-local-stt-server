@@ -235,6 +235,9 @@ class TinyASRBackend(DecodeGuardMixin):
             raise
 
     async def start(self) -> None:
+        # Load now, not in the stream's ``_load`` like the other backends. A missing
+        # library, wrong ABI or bad pack then fails before the server listens, and
+        # ``server.hello`` can name the loaded pack. ``_load`` only borrows the model.
         decided = threading.Event()
         with self._model_lock:
             if self._native is not None:

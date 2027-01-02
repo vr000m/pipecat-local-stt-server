@@ -67,6 +67,11 @@ and implement its backend hooks. Load the model in `_load`, which runs before
 the audio is copied, so a cancel during the load drops the audio. Decode in
 `_decode` and override `_release` when `_load` acquires resources that must
 be returned before the decode slot and in-flight mark are released.
+TinyASR is the one exception. It loads in `start()`, so a missing library,
+wrong ABI, or bad pack fails before the server listens, and `server.hello` can
+name the loaded pack. Its `_load` borrows that model and `_release` returns it.
+Do not copy this pattern unless a backend needs the same guarantee, because the
+load must then handle cancellation and shutdown itself.
 `tests/test_decode_guard.py` checks this for every registered backend.
 
 An MLX backend must evaluate its loaded weights on the loading thread with

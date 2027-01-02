@@ -185,4 +185,6 @@ backend has its own small stream): it buffers audio until
 commit, then on a daemon thread waits for the backend's decode slot, loads the
 model, copies the audio and decodes. A cancel empties the buffer and is checked
 at each step, so a decode cancelled while queued (or during the first model
-load) leaves without copying or processing its audio.
+load) leaves without copying or processing its audio. TinyASR loads its model
+in `start()` instead, and its streams borrow it in the decode slot. See
+[Implement the backend and stream](contributing.md#implement-the-backend-and-stream).
