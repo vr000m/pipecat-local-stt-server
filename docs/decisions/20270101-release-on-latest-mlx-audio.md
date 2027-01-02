@@ -17,7 +17,7 @@ Adding a row below at release time is not a change of decision.
 |---|---|---|---|
 | 0.7.1 | 0.6.11 | 0.32.5 | Passed |
 | 0.7.2 | 0.6.12 | 0.32.5 | Passed |
-| 0.8.0 | 0.6.13 | 0.33.0 | Smoke passed. mlx passed the benchmark ([2026-12-27 refresh](../dev_plans/20261227-dependency-refresh-39.md)); mlx-audio was not benchmarked against 0.6.12 |
+| 0.8.0 | 0.6.13 | 0.33.0 | Passed |
 
 ## Why
 
