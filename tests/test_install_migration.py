@@ -604,6 +604,7 @@ def test_install_refuses_symlinked_socket_parent_without_mutating(tmp_path: Path
 
 SOCKET_SNAPSHOT = REPO_ROOT / "tests" / "snapshots" / "pipecat-stt.plist"
 KYUTAI_DEFAULT_PYTHON = REPO_ROOT / ".venv-kyutai" / "bin" / "python"
+TINYASR_DEFAULT_PYTHON = REPO_ROOT / ".venv-tinyasr" / "bin" / "python"
 
 # backend -> canonical port (kyutai/echo need an explicit model: the model
 # default is not under test here and the renderer requires a valid one).
@@ -1001,6 +1002,15 @@ def test_kyutai_default_python_is_kyutai_venv(tmp_path: Path):
     )
     assert r.returncode != 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
     assert str(KYUTAI_DEFAULT_PYTHON) in r.stderr
+
+
+@pytest.mark.skipif(TINYASR_DEFAULT_PYTHON.exists(), reason="real .venv-tinyasr present")
+def test_tinyasr_default_python_is_tinyasr_venv(tmp_path: Path):
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    r = _run_install(tmp_path, stub_dir, env_overrides={"PIPECAT_STT_BACKEND": "tinyasr"})
+    assert r.returncode != 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    assert str(TINYASR_DEFAULT_PYTHON) in r.stderr
+    assert "docs/backends.md#tinyasr" in r.stderr
 
 
 @pytest.mark.skipif(KYUTAI_DEFAULT_PYTHON.exists(), reason="real .venv-kyutai present")
@@ -2796,6 +2806,7 @@ def test_tinyasr_agent_retains_selected_artifacts(tmp_path: Path):
             "PIPECAT_STT_BACKEND": "tinyasr",
             "PIPECAT_STT_TINYASR_LIBRARY": str(library),
             "PIPECAT_STT_TINYASR_PACK": "fr-de",
+            "PIPECAT_STT_PYTHON": str(_stub_python(tmp_path)),
             "PIPECAT_STT_SKIP_DEP_SYNC": "1",
         },
     )

@@ -36,22 +36,22 @@ Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, or
 [port table](#per-backend-port-convention) lists their endpoints. Each install
 starts that agent.
 
-For TinyASR, [install the extra in a dedicated environment and prefetch the
-pack](backends.md#tinyasr). Use that interpreter for the agent so it loads
-the release wheel.
-
-```bash
-PIPECAT_STT_PYTHON="$PWD/.venv-tinyasr/bin/python" just stt-install tinyasr
-```
+For TinyASR, [install the release wheel in `.venv-tinyasr` and prefetch the
+pack](backends.md#tinyasr) first. `just stt-install tinyasr` and the direct
+installer use that environment by default.
 
 `just stt-install tinyasr`, the direct installer, and `just stt-enable tinyasr`
 check the configured model's Python dependencies and native ABI before
 changing the plist or starting the agent. A local pack requires NumPy.
 A Hub pack also requires Hugging Face Hub. Both the probe and the agent
 start Python with `-E -P` so the checkout and `PYTHONPATH` do not override
-the installed package. When using a source build, install the checkout
-into the selected interpreter and set `PIPECAT_STT_TINYASR_LIBRARY` to the
-absolute path of its ABI 10 library.
+the installed package.
+
+A checkout has no bundled library. To run the agent from source, set
+`PIPECAT_STT_TINYASR_LIBRARY` to the absolute path of an ABI 10 library before
+`just stt-install tinyasr`. The recipe then installs the checkout into
+`.venv-tinyasr` if its packages are missing, which replaces a release wheel
+there. With no usable library, the recipe refuses before it installs anything.
 
 Enable reads the interpreter, model, pack, working directory, and library
 selection from the existing plist. The installer records an empty library
@@ -169,7 +169,7 @@ into a separate `.venv-kyutai` (`UV_PROJECT_ENVIRONMENT=.venv-kyutai uv sync
 The kyutai agent runs `.venv-kyutai/bin/python` (override with
 `PIPECAT_STT_PYTHON`). `just stt-install` picks the interpreter once
 (`PIPECAT_STT_PYTHON` when set, else the backend's venv python, honouring a
-`venv=`/`kyutai_venv=` override), checks the backend's extra under it and passes
+`venv=`/`kyutai_venv=`/`tinyasr_venv=` override), checks the backend's extra under it and passes
 that same interpreter to the installer as `PIPECAT_STT_PYTHON`, so the plist
 records the interpreter that was checked. `just stt-enable` checks the
 interpreter the installed plist runs (its `ProgramArguments[0]`) and ignores

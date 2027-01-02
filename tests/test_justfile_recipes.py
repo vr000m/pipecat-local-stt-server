@@ -661,9 +661,10 @@ def test_justfile_header_mentions_the_docs_port_table():
     assert "docs/operations.md" in header
 
 
-def test_gitignore_has_kyutai_venv():
+@pytest.mark.parametrize("venv", [".venv-kyutai/", ".venv-tinyasr/"])
+def test_gitignore_has_every_backend_venv(venv):
     lines = {ln.strip() for ln in (REPO_ROOT / ".gitignore").read_text().splitlines()}
-    assert ".venv-kyutai/" in lines
+    assert venv in lines
 
 
 # --------------------------------------------------------------------------- #
@@ -1829,7 +1830,7 @@ def _venv_overrides(
     default) it exits 0 once the stub ``uv sync`` has run, as a sync that
     installed the extra would leave it.
 
-    Exactly one kyutai and one shared-venv variable must be overridable;
+    Exactly one kyutai, one tinyasr and one shared-venv variable must be overridable;
     otherwise the shared-arm probe would depend on the real ``.venv`` and the
     tests would silently weaken, so this fails instead.
     """
@@ -1844,9 +1845,11 @@ def _venv_overrides(
         for k, v in variables.items()
         if re.search(r"/\.venv(/bin/python)?$", v.rstrip("/")) and k not in kyutai
     ]
+    tinyasr = [k for k, v in variables.items() if v.rstrip("/").endswith(".venv-tinyasr")]
+    assert len(tinyasr) == 1, f"no overridable tinyasr venv variable; got {variables}"
     assert len(kyutai) == 1, f"no overridable kyutai venv variable; got {variables}"
     assert len(main) == 1, f"expected exactly one overridable main-venv variable; got {variables}"
-    targets = [(kyutai[0], "kyutai"), (main[0], "main")]
+    targets = [(kyutai[0], "kyutai"), (tinyasr[0], "tinyasr"), (main[0], "main")]
     args: list[str] = []
     logs: dict[str, Path] = {}
     venvs: dict[str, Path] = {}
@@ -2183,17 +2186,19 @@ def test_stt_enable_refuses_a_plist_with_no_readable_interpreter(tmp_path, state
 # stt-install: the probed interpreter is the installed one by construction.
 # Invariant: the PIPECAT_STT_PYTHON the installer receives equals the interpreter
 # _ensure-extra probed, for every way of choosing it. State space: backend
-# {whisper, kyutai} x choice {default venv, `venv=`/`kyutai_venv=` override,
-# caller PIPECAT_STT_PYTHON}.
+# {whisper, kyutai, tinyasr} x choice {default venv, `venv=`/`kyutai_venv=`/
+# `tinyasr_venv=` override, caller PIPECAT_STT_PYTHON}.
 @pytest.mark.parametrize("choice", ["default", "override", "env"])
-@pytest.mark.parametrize("backend,key", [("whisper", "main"), ("kyutai", "kyutai")])
+@pytest.mark.parametrize(
+    "backend,key", [("whisper", "main"), ("kyutai", "kyutai"), ("tinyasr", "tinyasr")]
+)
 def test_stt_install_hands_the_installer_the_probed_interpreter(tmp_path, backend, key, choice):
     stub_dir, _ = _make_stub_dir(tmp_path)
     home = _home_with_agents(tmp_path, [])
     fake_script, env_log = _delegation_stub(tmp_path)
     overrides: list[str] = []
     extra_env = {"PIPECAT_STT_SKIP_DEP_SYNC": "1"}
-    venv_dir = ".venv-kyutai" if key == "kyutai" else ".venv"
+    venv_dir = ".venv" if key == "main" else f".venv-{key}"
     want = str(REPO_ROOT / venv_dir / "bin" / "python")
     if choice == "override":
         args, _logs, venvs = _venv_overrides(tmp_path, stub_dir, home, probe_rc=0)
@@ -2310,6 +2315,81 @@ def test_ensure_extra_reprobes_after_sync(tmp_path, backend, key, fixed):
             assert len(probes) >= 2, f"{recipe}: no probe after the sync; {probes}"
             if recipe == "stt-install":
                 assert not env_log.exists() or _read(env_log) == "", "installer ran"
+
+
+# A sync installs this checkout, which has no bundled TinyASR library. Invariant:
+# `_ensure-extra tinyasr` syncs only its own venv, and only when a library is set
+# that the synced checkout can use; otherwise it refuses first and names the
+# setting. State space: recipe {_ensure-extra, stt-install, stt-enable} x venv
+# {missing, lacks the extra, ready} x library {unset, relative, absent, set}.
+@pytest.mark.parametrize("library", ["unset", "relative", "absent", "set"])
+@pytest.mark.parametrize("state", ["missing", "no-extra", "ready"])
+@pytest.mark.parametrize("recipe", ["_ensure-extra", "stt-install", "stt-enable"])
+def test_tinyasr_syncs_its_own_venv_only_for_a_configured_library(tmp_path, recipe, state, library):
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    home = _home_with_agents(tmp_path, [])
+    fake_script, env_log = _delegation_stub(tmp_path)
+    args, logs, venvs = _venv_overrides(tmp_path, stub_dir, home, probe_rc=0)
+    python = venvs["tinyasr"] / "bin" / "python"
+    synced = tmp_path / "synced"
+    agent_python = f"""#!/usr/bin/env bash
+if [[ "$1 $2 $3" == "-E -P -c" ]]; then
+    [[ {int(state == "ready")} == 1 || -e '{synced}' ]] || exit 3
+    exit 0
+fi
+exec '{sys.executable}' "$@"
+"""
+    if state == "missing":
+        python.unlink()
+    else:
+        _write_executable(python, agent_python)
+    source = tmp_path / "agent-python"
+    _write_executable(source, agent_python)
+    _write_executable(
+        stub_dir / "uv",
+        f"""#!/usr/bin/env bash
+printf 'uv %s\\nuvenv UV_PROJECT_ENVIRONMENT=%s\\n' "$*" "${{UV_PROJECT_ENVIRONMENT-<unset>}}" >> '{argv_log}'
+touch '{synced}'
+cp '{source}' '{python}'
+""",
+    )
+    built = tmp_path / "libtinyasr.dylib"
+    if library == "set":
+        built.touch()
+    value = {"unset": "", "relative": "./libtinyasr.dylib"}.get(library, str(built))
+    env = {"PIPECAT_STT_SKIP_DEP_SYNC": "", "PIPECAT_STT_TINYASR_LIBRARY": value}
+    if recipe == "stt-enable":
+        plist = _write_agent_plist(home, EXPECTED["tinyasr"][0], python)
+        data = plistlib.loads(plist.read_bytes())
+        flags = ["-E", "-P", "-m", "stt_server", "--backend", "tinyasr"]
+        data["ProgramArguments"] = [str(python), *flags]
+        data["WorkingDirectory"] = str(tmp_path)
+        data["EnvironmentVariables"] = {"PIPECAT_STT_TINYASR_LIBRARY": value}
+        plist.write_bytes(plistlib.dumps(data))
+        env["PIPECAT_STT_TINYASR_LIBRARY"] = "/wrong/caller.dylib"
+
+    result = _run_just(
+        [*args, f"script={fake_script}", recipe, "tinyasr"],
+        home=home,
+        stub_dir=stub_dir,
+        extra_env=env,
+    )
+    accepted = library == "set" or (library == "unset" and state == "ready")
+    syncs = _uv_calls(argv_log)
+    if accepted and state != "ready":
+        assert syncs == ["uv sync --frozen --extra tinyasr --inexact"]
+        assert f"uvenv UV_PROJECT_ENVIRONMENT={venvs['tinyasr']}" in _argv_lines(argv_log)
+    else:
+        assert not syncs
+    assert (result.returncode == 0) == accepted, result.stderr
+    if not accepted:
+        assert "PIPECAT_STT_TINYASR_LIBRARY" in result.stderr
+    if recipe == "stt-install":
+        assert ("CMD=install" in _read(env_log)) == accepted
+    if recipe == "stt-enable":
+        booted = any(line.startswith("launchctl bootstrap") for line in _argv_lines(argv_log))
+        assert booted == accepted
+    assert _read(logs["main"]) == "" and _read(logs["kyutai"]) == ""
 
 
 def test_ensure_extra_kyutai_present_does_not_sync(tmp_path):

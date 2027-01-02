@@ -38,8 +38,9 @@
 #                       launchd to finish tearing the old job down before
 #                       bootstrap, and before uninstall removes a socket
 #                       (default 30)
-#   PIPECAT_STT_PYTHON  interpreter (default: .venv/bin/python, or
-#                       .venv-kyutai/bin/python for the kyutai backend)
+#   PIPECAT_STT_PYTHON  interpreter (default: .venv/bin/python,
+#                       .venv-kyutai/bin/python for the kyutai backend, or
+#                       .venv-tinyasr/bin/python for the tinyasr backend)
 #   PIPECAT_STT_BACKEND (KODA_STT_BACKEND) backend name: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine|tinyasr (default: mlx)
 #   PIPECAT_STT_MODEL   (KODA_STT_MODEL)   model id (default: backend-aware — Whisper repo for
 #                       mlx/echo, mlx-community/parakeet-tdt-0.6b-v3 for parakeet,
@@ -238,6 +239,8 @@ fi
 # the renderer), so uninstall/status/logs do not require e.g. .venv-kyutai.
 if [[ "$BACKEND" == "kyutai" ]]; then
     DEFAULT_PYTHON="$REPO_ROOT/.venv-kyutai/bin/python"
+elif [[ "$BACKEND" == "tinyasr" ]]; then
+    DEFAULT_PYTHON="$REPO_ROOT/.venv-tinyasr/bin/python"
 else
     DEFAULT_PYTHON="$REPO_ROOT/.venv/bin/python"
 fi
@@ -245,6 +248,8 @@ PYTHON="${PIPECAT_STT_PYTHON:-$DEFAULT_PYTHON}"
 if [[ "$cmd" == "install" && ! -x "$PYTHON" ]]; then
     if [[ "$BACKEND" == "kyutai" ]]; then
         echo "error: $PYTHON not found — create the kyutai venv first ('just _ensure-extra kyutai' creates .venv-kyutai)" >&2
+    elif [[ "$BACKEND" == "tinyasr" ]]; then
+        echo "error: $PYTHON not found — create the TinyASR venv first (see docs/backends.md#tinyasr)" >&2
     else
         echo "error: $PYTHON not found — run 'uv sync' first" >&2
     fi
