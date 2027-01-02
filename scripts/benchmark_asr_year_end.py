@@ -351,6 +351,9 @@ def _signature(report: object) -> tuple:
             type(ttft) not in (int, float) or not 0 <= ttft <= sys.float_info.max
         ):
             raise BenchmarkError("invalid report TTFT")
+        if ttft is None and edits != words:
+            # Without text there is no TTFT, and every reference word is a deletion.
+            raise BenchmarkError("report sample without TTFT must count every word as an edit")
         clips.append((row["id"], row["pcm_sha256"], row["reference_sha256"], words))
     artifacts = report.get("artifacts")
     if not isinstance(artifacts, list) or not artifacts:

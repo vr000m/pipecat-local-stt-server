@@ -104,7 +104,8 @@ describe the distribution of the observed warm requests. Corpus WER divides
 total word edits by total reference words. It lowercases both texts and splits
 them at runs of characters other than word characters and straight apostrophes.
 For example, `one-two` counts as two words. Empty final transcripts contribute
-all their reference words as deletions and have no TTFT sample.
+all their reference words as deletions and have no TTFT sample. `compare`
+rejects a report that records any other edit count for such a clip.
 
 List the model files the server uses, including required auxiliary models
 and tokenizer files. The runner counts logical file bytes, follows cache

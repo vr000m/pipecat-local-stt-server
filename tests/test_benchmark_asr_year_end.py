@@ -968,6 +968,63 @@ def test_compare_rejects_malformed_measurements(tmp_path, capsys, field, bad):
     assert not capsys.readouterr().out
 
 
+@pytest.mark.parametrize("ttft_ms", [None, 20])
+@pytest.mark.parametrize("word_edits", [0, 8, 9, 10])
+def test_sample_without_text_must_count_every_reference_word_as_an_edit(
+    tmp_path, ttft_ms, word_edits
+):
+    report = _report()
+    sample = report["samples"][1]
+    assert sample["reference_words"] == 9
+    sample.update(ttft_ms=ttft_ms, word_edits=word_edits)
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    valid = ttft_ms is not None or word_edits == 9
+    assert (B.main(["compare", str(path)]) == 0) == valid
+    # The output reservation takes over only a report the comparison would accept.
+    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        if valid:
+            assert B._read_output(directory, path.name) == report
+        else:
+            with pytest.raises(B.BenchmarkError, match="--out must be absent"):
+                B._read_output(directory, path.name)
+    finally:
+        os.close(directory)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delta", [None, "", " ", "words"])
+@pytest.mark.parametrize("transcript", ["", " \n\x1c\u2028", "...", "words", "one two three"])
+async def test_every_measured_sample_is_one_the_comparison_accepts(
+    tmp_path, monkeypatch, delta, transcript
+):
+    _write_corpus(tmp_path)
+    utterance = [event(P.EVT_AUDIO_COMMITTED, item_id="item")]
+    if delta is not None:
+        utterance.append(event(P.EVT_TRANSCRIPT_DELTA, item_id="item", delta=delta))
+    utterance.append(event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript=transcript))
+    session = event(
+        P.EVT_SESSION_UPDATED, session={"input_audio_transcription": {"language": "en"}}
+    )
+
+    async def connect(self):
+        return event(P.EVT_SERVER_HELLO, backend={"name": "echo", "model": None})
+
+    async def noop(self, *args, **kwargs):
+        pass
+
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "events", lambda self: events(session, *utterance * 2))
+    for name in ("update_session", "send_audio", "commit"):
+        monkeypatch.setattr(B._LocalClient, name, noop)
+    report = {**_report(), "samples": []}
+    await B._measure(_measure_args("ws://127.0.0.1:1", tmp_path), report)
+    (sample,) = report["samples"]
+    assert (sample["ttft_ms"] is None) == (not transcript.strip())
+    assert B._compare([report])
+
+
 def test_compare_prints_labels_as_single_safe_table_cells(tmp_path, capsys):
     report = _report()
     report["label"] = "TinyASR \\ | row\n\x1b[33m\x85\u202e\u2028 [model]<b>"
