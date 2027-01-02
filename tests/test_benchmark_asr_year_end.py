@@ -476,6 +476,41 @@ def test_report_publication_does_not_follow_replaced_path(tmp_path, monkeypatch,
     )
 
 
+@pytest.mark.parametrize("stage", ["reservation", "report"])
+@pytest.mark.parametrize("change", ["unrelated", "symlink", "removed"])
+def test_output_changed_during_serialization_is_not_overwritten(
+    tmp_path, monkeypatch, stage, change
+):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    out.write_text(json.dumps(_report()))
+    unrelated = tmp_path / "unrelated"
+    unrelated.write_text("keep this")
+    dump = json.dump
+
+    def change_output(report, stream, **kwargs):
+        dump(report, stream, **kwargs)
+        if (report["status"] == "running") == (stage == "reservation"):
+            if change == "unrelated":
+                unrelated.rename(out)
+            else:
+                out.unlink()
+                if change == "symlink":
+                    out.symlink_to(unrelated)
+
+    monkeypatch.setattr(B.json, "dump", change_output)
+    assert B.main(_measure_argv(corpus, artifact, out, "invalid")) == 1
+    if change == "removed":
+        assert not out.exists()
+    else:
+        assert out.read_text() == "keep this"
+        assert out.is_symlink() == (change == "symlink")
+    assert not list(tmp_path.glob(".stt-report-*"))
+
+
 def test_interrupted_json_write_cleans_up_without_publishing(tmp_path, monkeypatch):
     corpus = tmp_path / "corpus"
     _write_corpus(corpus)

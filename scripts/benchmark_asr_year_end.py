@@ -501,14 +501,19 @@ def _read_output(directory: int, name: str) -> dict | None:
     raise BenchmarkError("--out must be absent or contain a year-end benchmark report")
 
 
-def _publish_report(directory: int, name: str, report: dict, *, replace: bool) -> None:
+def _publish_report(directory: int, name: str, report: dict, *, replaces: dict | None) -> None:
+    """Publish ``report`` at ``name``, which must still hold ``replaces`` (``None``: absent)."""
     temporary = f".stt-report-{uuid4().hex}"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             json.dump(report, stream, indent=2, allow_nan=False)
             stream.write("\n")
-        if replace:
+        if replaces is not None:
+            # Other processes ignore the directory lock. Check after the slow
+            # serialization, so only the rename itself is left unguarded.
+            if _read_output(directory, name) != replaces:
+                raise BenchmarkError("--out was superseded during measurement")
             os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
         else:
             os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
@@ -571,13 +576,11 @@ def _measure_command(args: argparse.Namespace) -> int:
                 input_error = _check_output_overlap(args, directory)
                 previous = _read_output(directory, name)
                 # Installing the reservation invalidates the old result and fences older writers.
-                _publish_report(directory, name, reservation, replace=previous is not None)
+                _publish_report(directory, name, reservation, replaces=previous)
             try:
                 report = _collect_report(args, input_error=input_error)
                 with _locked_directory(directory):
-                    if _read_output(directory, name) != reservation:
-                        raise BenchmarkError("--out was superseded during measurement")
-                    _publish_report(directory, name, report, replace=True)
+                    _publish_report(directory, name, report, replaces=reservation)
             except BaseException:
                 with _locked_directory(directory):
                     try:

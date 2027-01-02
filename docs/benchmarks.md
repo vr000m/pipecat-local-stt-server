@@ -123,6 +123,8 @@ input names in the same directory. The destination must be absent or contain a
 year-end benchmark report. A new measurement reserves the destination before
 reading corpus contents. Only the latest reservation can publish there, and
 comparison rejects reports from running, interrupted, and failed measurements.
+The runner checks the destination again just before it writes, but it can still
+replace a file that another program moves there at that same moment.
 WAVs must contain at most 300 seconds of PCM16 mono audio at 16 kHz. A WAV that
 ffmpeg wrote to a pipe records no length, so the runner cannot detect that it was
 cut short. Each reference and
