@@ -2,7 +2,7 @@
 
 **Status**: active
 **Date**: 2026-12-13
-**Applies to**: stt_server/server.py, stt_server/backends/_language.py, stt_server/backends/mlx_whisper.py, stt_server/backends/moonshine.py, stt_server/backends/nemotron.py, stt_server/backends/cohere.py, docs/backends.md
+**Applies to**: stt_server/server.py, stt_server/backends/_language.py, stt_server/backends/mlx_whisper.py, stt_server/backends/moonshine.py, stt_server/backends/nemotron.py, stt_server/backends/cohere.py, stt_server/backends/tinyasr.py, docs/backends.md
 **Supersedes**: none
 **Superseded by**: none
 **Source plan**: docs/dev_plans/20261213-refactor-snapshot-followups.md
@@ -19,6 +19,7 @@ Backends declare data, never their own matching code:
 - Cohere: its 14 codes, region cut.
 - Moonshine: the served languages, region cut. It cannot detect, so detect selects `en` when served, else the first listed language, and an unserved explicit code fails unless `backend_options.language_fallback` is true.
 - Nemotron: the checkpoint's `prompt_dictionary` keys, unique-prefix match, no region cut. With no language it sends the exact `auto` key, else the one key equal to it ignoring case, else an empty string. A checkpoint with no prompt dictionary or no prompt kernel accepts and ignores any code.
+- TinyASR: the loaded pack's languages, region cut, unique-prefix match. Detect selects `en` when the pack has it, else the first listed language.
 - Parakeet and Kyutai ignore language.
 
 A language that does not match the audio is backend-defined and documented per backend; the server does not detect it.

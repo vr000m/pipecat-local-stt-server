@@ -2,7 +2,7 @@
 
 **Status**: active
 **Date**: 2026-12-13
-**Applies to**: stt_server/_hub.py, stt_server/prefetch.py, stt_server/snapshot.py, stt_server/backends/__init__.py, stt_server/backends/_mlx_loader.py, stt_server/backends/mlx_whisper.py, stt_server/backends/kyutai.py
+**Applies to**: stt_server/_hub.py, stt_server/prefetch.py, stt_server/snapshot.py, stt_server/backends/__init__.py, stt_server/backends/_mlx_loader.py, stt_server/backends/mlx_whisper.py, stt_server/backends/kyutai.py, stt_server/backends/tinyasr.py
 **Supersedes**: 20261212-one-hub-seam-and-local-or-hub-rule.md
 **Superseded by**: none
 **Source plan**: docs/dev_plans/20261213-refactor-snapshot-followups.md
