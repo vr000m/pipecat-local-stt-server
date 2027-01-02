@@ -115,17 +115,22 @@ def _load_library() -> ctypes.CDLL:
 
 
 def check_runtime(model: str) -> ctypes.CDLL:
-    """Check what ``start()`` needs before it reads the model: the Python packages,
-    the pack setting and the native library, which it returns. An empty ``model`` is
+    """Check what ``start()`` needs before it reads the model: the pack setting, the
+    native library, which it returns, and the Python packages. An empty ``model`` is
     the default. A missing package raises ``ModuleNotFoundError``.
+
+    The packages come last. ``just _ensure-extra`` repairs a venv that lacks only
+    packages, and that replaces a release wheel, so a library that cannot load must
+    be refused first.
 
     Public: a checkout's ``scripts/check_tinyasr_runtime.sh`` calls this in the
     release installed for the agent, which can be another version. Keep the name,
     the argument and that exception stable.
     """
-    _check_dependencies(model or DEFAULT_TINYASR_MODEL)
     selected_tinyasr_pack()
-    return _load_library()
+    library = _load_library()
+    _check_dependencies(model or DEFAULT_TINYASR_MODEL)
+    return library
 
 
 class _NativeModel:

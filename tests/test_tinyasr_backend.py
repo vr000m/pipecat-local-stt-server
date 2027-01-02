@@ -512,25 +512,29 @@ def test_tinyasr_dependencies_follow_the_shared_model_resolution(monkeypatch, mo
 
 # Invariant: the preflight the checkout's scripts call and startup make the same
 # checks. State space: entry {check_runtime, _load_model} x fault {none, packages,
-# pack, library}, and the model {default, given}.
+# pack, library}, and the model {default, given}. Packages are checked last: the
+# repair for them can replace a wheel, so any other fault must be refused first.
 @pytest.mark.parametrize("entry", ["check_runtime", "startup"])
 @pytest.mark.parametrize("model", ["", "given"])
-@pytest.mark.parametrize("fault", [None, "packages", "pack", "library"])
+@pytest.mark.parametrize(
+    "fault", [None, "packages", "pack", "library", "packages pack", "packages library"]
+)
 def test_runtime_preflight_makes_the_checks_startup_makes(
     monkeypatch, tmp_path, library, entry, model, fault
 ):
     if model:
         model = str(tmp_path)
         write_assets(tmp_path, T.prefetch_specs(model)[0])
+    faults = (fault or "").split()
     checked = []
 
     def dependencies(name):
         checked.append(name)
-        if fault == "packages":
+        if "packages" in faults:
             raise ModuleNotFoundError("packages")
 
     def load_library():
-        if fault == "library":
+        if "library" in faults:
             raise T.ConfigError("library")
         return library
 
@@ -539,7 +543,7 @@ def test_runtime_preflight_makes_the_checks_startup_makes(
     monkeypatch.setattr(T, "resolve_checked", lambda spec, backend: tmp_path)
     if not model:
         write_assets(tmp_path, T.prefetch_specs(None)[0])
-    if fault == "pack":
+    if "pack" in faults:
         monkeypatch.setenv(TINYASR_PACK_ENV, "../pack")
 
     def run():
