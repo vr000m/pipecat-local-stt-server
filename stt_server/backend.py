@@ -150,9 +150,12 @@ def check_backend_options(value: object, schema: Mapping[str, type], backend: st
 def pack_field(source: object) -> dict[str, str]:
     """``{"pack": ...}`` for a backend (contract above) or a ``SnapshotSpec`` that
     has a language pack, else ``{}``. ``server.hello``, ``server.status``, the
-    supervised ``ready`` event and the prefetch events all take the field from here."""
+    supervised ``ready`` event and the prefetch events all take the field from here.
+
+    An embedder's backend may already use the name for something else. A value that
+    is not a string is not a pack, and could break the JSON that carries the field."""
     pack = getattr(source, "pack", None)
-    return {} if pack is None else {"pack": pack}
+    return {"pack": pack} if isinstance(pack, str) else {}
 
 
 @runtime_checkable

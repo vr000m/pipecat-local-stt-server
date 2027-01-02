@@ -554,10 +554,11 @@ def test_runtime_preflight_makes_the_checks_startup_makes(
         with pytest.raises(ModuleNotFoundError if fault == "packages" else T.ConfigError):
             run()
         assert not library.calls
-    assert checked == [model or T.DEFAULT_TINYASR_MODEL]
+    reached = fault in (None, "packages")
+    assert checked == ([model or T.DEFAULT_TINYASR_MODEL] if reached else [])
 
 
-@pytest.mark.parametrize("pack", ["undeclared", None, "fr-de"])
+@pytest.mark.parametrize("pack", ["undeclared", None, "fr-de", object(), 3, {"a": 1}])
 def test_server_identity_has_an_optional_pack(pack):
     from stt_server.backend import EchoBackend
     from stt_server.server import ServerConfig, TranscriptionServer
