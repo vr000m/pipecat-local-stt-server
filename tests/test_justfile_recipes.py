@@ -29,6 +29,7 @@ Asserted contracts (dev plan Phases 1-3 + Acceptance Criteria):
 
 from __future__ import annotations
 
+import ast
 import os
 import plistlib
 import re
@@ -2578,29 +2579,67 @@ def test_ensure_extra_kyutai_overrides_ambient_uv_project_environment(tmp_path):
 # The Koda-consumed *imported* surface: the modules Koda pins at a SHA and
 # imports as a library. Per the cross-repo contract, a pin bump is required only
 # when these change — the client entrypoints (``TranscriptionClient``,
-# ``resolve_endpoint_from_env``, ``is_cleartext_remote``) and the wire-protocol
-# module (``PROTOCOL_VERSION`` + event constants). The rest of ``stt_server/``
+# ``resolve_endpoint_from_env``, ``is_cleartext_remote``), the wire-protocol
+# module (``PROTOCOL_VERSION`` + event constants), and the modules the client
+# takes its token rule and error type from. The rest of ``stt_server/``
 # (the server runtime, backends, ``__main__``) and ``scripts/install_stt_agent.sh``
 # are the *runtime* Koda runs from a HEAD checkout — server-side changes there are
 # coordinated at checkout-update time, NOT via the pinned import, so they are not
 # gated here. A ``server.hello`` / ``server.status`` payload change is still
 # caught because it must bump ``PROTOCOL_VERSION`` in ``protocol.py``.
-KODA_IMPORT_SURFACE = frozenset({"stt_server/client.py", "stt_server/protocol.py"})
+KODA_IMPORT_SURFACE = frozenset(
+    {
+        "stt_server/client.py",
+        "stt_server/protocol.py",
+        "stt_server/_token_rule.py",
+        "stt_server/errors.py",
+    }
+)
 
 # Reviewed changes to that surface, as path -> the git blob approved. Any further
 # edit has another blob and fails again. Consumers get the change when they move
 # their pin.
 APPROVED_SURFACE_BLOBS = {
     # TranscriptionClient refuses tokens that websockets would log (2027-01-01).
-    "stt_server/client.py": "6031206a4ac505ef1405831bd23d331319e68427",
+    "stt_server/client.py": "978cafbe3395395ebd3a2fd23149f031d08286f4",
+    "stt_server/_token_rule.py": "07feb25aace545a32233b373755ab6fb4744dc40",
 }
+
+
+def test_koda_surface_is_every_package_module_the_client_imports():
+    """The guard below only sees the files listed in ``KODA_IMPORT_SURFACE``, so a
+    helper the client imports from an unlisted module could change the client's
+    behaviour unseen. The list must equal the client's import closure."""
+    pending, closure = ["client"], set()
+    while pending:
+        module = pending.pop()
+        path = REPO_ROOT / "stt_server" / f"{module}.py"
+        assert path.is_file(), f"client imports {module}, which is not a plain module"
+        if module in closure:
+            continue
+        closure.add(module)
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and node.level:
+                pending += [node.module] if node.module else [a.name for a in node.names]
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names = [getattr(node, "module", None) or "", *(a.name for a in node.names)]
+                assert not any(n.split(".")[0] == "stt_server" for n in names), (
+                    f"{module} must import package modules relatively"
+                )
+    assert {f"stt_server/{m}.py" for m in closure} == KODA_IMPORT_SURFACE
+
+
+def test_client_and_server_share_one_token_rule():
+    from stt_server import _token_rule, auth, client
+
+    assert client.check_token_chars is auth.check_token_chars is _token_rule.check_token_chars
 
 
 def test_branch_diff_does_not_touch_koda_surface():
     """No-pin-bump invariant (per the cross-repo contract): this work must not
-    modify the Koda-consumed *imported* surface — ``stt_server/client.py`` or
-    ``stt_server/protocol.py`` — without a coordinated client pin bump, except for
-    the exact versions in ``APPROVED_SURFACE_BLOBS``. Changes to
+    modify the Koda-consumed *imported* surface (``KODA_IMPORT_SURFACE``) without
+    a coordinated client pin bump, except for the exact versions in
+    ``APPROVED_SURFACE_BLOBS``. Changes to
     the server runtime / install script (run from a HEAD checkout) and additive
     files (justfile, these tests, README, dev-plan docs) are fine; this asserts
     the *negative* contract rather than an exact file allowlist."""

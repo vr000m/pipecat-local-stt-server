@@ -23,7 +23,7 @@ from websockets.asyncio.client import (
 )
 
 from . import protocol as P
-from .auth import check_token_chars
+from ._token_rule import check_token_chars
 
 logger = logging.getLogger("stt_server.client")
 

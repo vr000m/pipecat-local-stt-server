@@ -7,16 +7,18 @@
 - ``read_token_file`` / ``check_token_chars``: the bearer-token content rules.
   The serve path, ``TranscriptionClient`` and the installer's preflight
   (``scripts/install_stt_agent.sh``) all apply these, so a token one accepts can
-  never be one another refuses.
+  never be one another refuses. ``check_token_chars`` is re-exported from
+  ``stt_server._token_rule``, the module the client imports.
 - ``load_token_file`` / ``check_token_file_policy``: the token FILE policy (where
   it lives, who owns it, who can read or replace it). ``serve --auth-token-file``
   (``read_token_file(strict=True)``) and the installer's preflight both run this
   one implementation, so an agent the installer accepts is one the server starts,
   and a file the server would refuse never reaches a plist.
 
-This module itself uses only the stdlib (plus ``stt_server.errors``), but
-``import stt_server.auth`` first runs the package ``__init__``, which imports
-``stt_server.client`` and so ``websockets``: callers (the renderer, the
+This module itself uses only the stdlib (plus ``stt_server.errors`` and
+``stt_server._token_rule``), but ``import stt_server.auth`` first runs the
+package ``__init__``, which imports ``stt_server.client`` and so ``websockets``:
+callers (the renderer, the
 installer's preflight) need the project venv, not a bare system python3. It does
 not load the server runtime or any backend implementation.
 """
@@ -31,6 +33,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ._token_rule import check_token_chars
 from .errors import ConfigError
 
 LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -59,22 +62,6 @@ _ROOT_GROUPS = frozenset({0, 80})
 _ACL_ENTRY_RE = re.compile(r"^\s*[0-9]+:\s")
 _ACL_ALLOW_RE = re.compile(r"\sallow\s+([A-Za-z_,]+)\s*$")
 _LS = "/bin/ls"
-
-
-def check_token_chars(token: str, what: str) -> str:
-    """Refuse a token that can never match an ``Authorization`` header.
-
-    ``token`` is already stripped and non-empty. Raises ``ConfigError`` naming
-    ``what`` (the source, never the value) for internal whitespace, a control
-    character or a non-ASCII character. Shared by the token file and env paths.
-    """
-    if any(not 0x21 <= ord(c) <= 0x7E for c in token):
-        raise ConfigError(
-            f"{what} must hold one token of visible ASCII characters "
-            "(no internal whitespace, newlines or non-ASCII); anything else can never "
-            "match an Authorization header"
-        )
-    return token
 
 
 class _AclUnreadable(Exception):
