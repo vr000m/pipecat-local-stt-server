@@ -2043,6 +2043,123 @@ exec '{sys.executable}' "$@"
         assert "docs/operations.md#installing-agents" in result.stderr
 
 
+# Invariant: the runtime check accepts every TinyASR plist the renderer writes, and
+# refuses one that lacks any part of that launch record before it probes the
+# native library. State space: the rendered plist unchanged (bundled or explicit
+# library) and with each recorded part changed.
+@pytest.mark.parametrize("library", ["bundled", "explicit"])
+@pytest.mark.parametrize(
+    "change",
+    [None, "no-flags", "one-flag", "extra-flag", "joined-flags", "module", "backend", "library"],
+)
+def test_enable_check_accepts_exactly_the_rendered_tinyasr_plist(tmp_path, library, change):
+    probe_log = tmp_path / "probe.log"
+    py = tmp_path / "agent-python"
+    _write_executable(
+        py,
+        f"""#!/usr/bin/env bash
+if [[ "$1 $2 $3" == "-E -P -c" ]]; then
+    printf '%s\\n' "$PIPECAT_STT_TINYASR_LIBRARY" "$PIPECAT_STT_TINYASR_PACK" "$5" "$PWD" > '{probe_log}'
+    exit 0
+fi
+exec '{sys.executable}' "$@"
+""",
+    )
+    selected = ""
+    if library == "explicit":
+        selected = str(tmp_path / "libtinyasr.dylib")
+        Path(selected).touch()
+    plist = tmp_path / "agent.plist"
+    rendered = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "render_stt_plist.py")],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(tmp_path),
+            "LOG_DIR": str(tmp_path),
+            "REPO_ROOT": str(REPO_ROOT),
+            "PYTHON": str(py),
+            "PLIST_DST": str(plist),
+            "BACKEND": "tinyasr",
+            "MODEL": "org/model",
+            "PORT": "10165",
+            "PIPECAT_STT_TINYASR_LIBRARY": selected,
+            "PIPECAT_STT_TINYASR_PACK": "fr-de",
+        },
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    data = plistlib.loads(plist.read_bytes())
+    argv = data["ProgramArguments"]
+    module = argv.index("-m")
+    if change == "no-flags":
+        del argv[1:module]
+    elif change == "one-flag":
+        del argv[1]
+    elif change == "extra-flag":
+        argv.insert(1, "-O")
+    elif change == "joined-flags":
+        argv[1:module] = [" ".join(argv[1:module])]
+    elif change == "module":
+        argv[module + 1] = "other_server"
+    elif change == "backend":
+        argv[argv.index("--backend") + 1] = "mlx"
+    elif change == "library":
+        del data["EnvironmentVariables"]["PIPECAT_STT_TINYASR_LIBRARY"]
+    plist.write_bytes(plistlib.dumps(data))
+
+    result = subprocess.run(
+        ["bash", str(REPO_ROOT / "scripts" / "check_tinyasr_runtime.sh"), "--plist", str(plist)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        env={
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PIPECAT_STT_TINYASR_LIBRARY": "/wrong/caller.dylib",
+            "PIPECAT_STT_TINYASR_PACK": "wrong-pack",
+        },
+    )
+    if change is None:
+        assert result.returncode == 0, result.stderr
+        assert probe_log.read_text().splitlines() == [
+            selected,
+            "fr-de",
+            "org/model",
+            str(REPO_ROOT),
+        ]
+    else:
+        assert result.returncode == 1
+        assert "just stt-install tinyasr" in result.stderr
+        assert not probe_log.exists()
+
+
+@pytest.mark.parametrize(
+    "argv,recorded",
+    [
+        (["/py", "-m", "stt_server", "--backend", "mlx"], "-m stt_server"),
+        (["/py", "-E", "-P", "-m", "stt_server"], "-E -P -m stt_server"),
+        (["/py", "-E -P", "-m", "stt_server"], "'-E -P' -m stt_server"),
+        (["/py", "-E", "-m"], "-E -m"),
+        (["/py", "server.py", "--model", "x"], ""),
+        (["/py"], ""),
+        (None, ""),
+    ],
+)
+def test_plist_reader_returns_the_recorded_launch_without_judging_it(argv, recorded):
+    from scripts import read_stt_plist as reader
+
+    plist = {} if argv is None else {"ProgramArguments": argv}
+    plist["EnvironmentVariables"] = {"HOME": "/h", "PIPECAT_STT_TINYASR_LIBRARY": ""}
+    assert reader.read_field(plist, "interpreter-arguments") == recorded
+    names = reader.read_field(plist, "environment-names").splitlines()
+    assert names == ["HOME", "PIPECAT_STT_TINYASR_LIBRARY"]
+    with pytest.raises(reader.MalformedPlist):
+        reader.read_field({"EnvironmentVariables": {"A\nB": ""}}, "environment-names")
+
+
 def test_enable_refuses_tinyasr_plist_without_a_library_selection(tmp_path):
     stub_dir, argv_log = _make_stub_dir(tmp_path)
     home = _home_with_agents(tmp_path, [])

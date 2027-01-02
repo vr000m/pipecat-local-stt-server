@@ -493,40 +493,24 @@ _ensure-extra backend python='' plist='':
       fi
       remedy="PIPECAT_STT_PYTHON=$py cannot run '$desc'; install the '$extra' extra into that interpreter, or unset PIPECAT_STT_PYTHON to use $default_py"
     fi
-    tinyasr_environment=(env)
     if [[ "$backend" == "tinyasr" ]]; then
-      model=${PIPECAT_STT_MODEL:-${KODA_STT_MODEL:-}}
-      library=${PIPECAT_STT_TINYASR_LIBRARY:-}
-      cwd={{quote(justfile_directory())}}
       if [[ -n "$plist" ]]; then
-        if [[ $(just _plist_field "$plist" tinyasr-mode 1) != ready ]]; then
-          echo "_ensure-extra: reinstall the TinyASR agent to record its Python import mode and runtime library ('just stt-install tinyasr')" >&2
-          exit 1
-        fi
-        # The sentinel preserves the recorded values exactly.
-        if ! model=$(just _plist_field "$plist" model 1 && printf x) ||
-          ! library=$(just _plist_field "$plist" tinyasr-library 1 && printf x) ||
-          ! cwd=$(just _plist_field "$plist" working-directory 1 && printf x) ||
-          ! pack=$(just _plist_field "$plist" tinyasr-pack 1 && printf x); then
-          exit 1
-        fi
-        model=${model%x}; library=${library%x}; cwd=${cwd%x}; pack=${pack%x}
-        tinyasr_environment=(env -u PIPECAT_STT_TINYASR_PACK)
-        if [[ -n "$pack" ]]; then
-          tinyasr_environment=(env "PIPECAT_STT_TINYASR_PACK=$pack")
-        fi
+        library=$(just _plist_field "$plist" tinyasr-library 1 && printf x) || exit 1
+        library=${library%x}
+        tinyasr_check=(--plist "$plist")
+      else
+        library=${PIPECAT_STT_TINYASR_LIBRARY:-}
+        tinyasr_check=("$py" "$library" "${PIPECAT_STT_MODEL:-${KODA_STT_MODEL:-}}" {{quote(justfile_directory())}})
       fi
     fi
     # Runs the probe under $py; probe_rc 127 when $py is not executable.
     run_probe() {
       probe_rc=0
       probe_err=""
-      if [[ ! -x "$py" ]]; then
-        probe_rc=127
-        return
-      fi
       if [[ "$backend" == "tinyasr" ]]; then
-        probe_err=$("${tinyasr_environment[@]}" bash {{quote(justfile_directory() / "scripts/check_tinyasr_runtime.sh")}} "$py" "$library" "$model" "$cwd" 2>&1) || probe_rc=$?
+        probe_err=$(bash {{quote(justfile_directory() / "scripts/check_tinyasr_runtime.sh")}} "${tinyasr_check[@]}" 2>&1) || probe_rc=$?
+      elif [[ ! -x "$py" ]]; then
+        probe_rc=127
       else
         probe_err=$(PIPECAT_STT_MLX_AUDIO_FACTS="$facts" PIPECAT_STT_MLX_AUDIO_FLOOR="$floor_fn" "$py" -c "$probe" 2>&1 >/dev/null) || probe_rc=$?
       fi
