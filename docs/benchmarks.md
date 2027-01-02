@@ -111,10 +111,11 @@ List the model files the server uses, including required auxiliary models
 and tokenizer files. The runner counts logical file bytes, follows cache
 symlinks, and keeps compressed artifacts at their stored size. Omit runtime
 libraries, documentation, and weights for other configurations. Record the
-exact revisions and runtime versions of the process you start. Set `--build`
-from the server's installed release version, as above, or use the commit ID
-from the checkout that runs a source-built server. Use that same server release
-or source revision for every configuration you intend to compare.
+exact revisions and runtime versions of the process you start. For a server
+installed from a release, set `--build` to its package pin,
+`pipecat-local-stt-server==<version>`, as `SERVER_BUILD` does above. For a
+source-built server, use the commit ID of its checkout. `compare` requires the
+same `--build` text in every report.
 
 Reports contain timings, counts, and input hashes. Use a dedicated output
 path separate from all corpus and model inputs. Keep `.wav` report names out

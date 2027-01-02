@@ -276,6 +276,15 @@ RUSTUP_TOOLCHAIN=1.101.0 bash scripts/build_tinyasr_wheel.sh /tmp/tinyasr-wheel
 python3 -I scripts/smoke_tinyasr_wheel.py /tmp/tinyasr-wheel/*.whl
 ```
 
+The release workflow publishes to PyPI only after this smoke passes.
+
+The build script stages the runtime in a temporary directory and passes its
+path to `hatch_build.py` in `PIPECAT_TINYASR_WHEEL_RUNTIME`. The directory must
+hold `libtinyasr.dylib`, `runtime.json`, `LICENSE`, and `NOTICE`. The build
+copies them to `stt_server/_native/tinyasr/` and tags the wheel
+`py3-none-macosx_15_0_arm64`. A missing file fails the build. When the variable
+is unset, `uv build` makes the portable wheel without a runtime.
+
 ## References
 
 <a id="timeouts-and-interruption"></a>

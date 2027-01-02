@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `scripts/benchmark_asr_year_end.py`, which measures WER, time to first text,
   and model size for one backend per run. See
   [Benchmarks](docs/benchmarks.md#2026-year-end-asr-comparison).
+- Releases add a macOS 15 arm64 wheel with the TinyASR runtime. Publishing waits
+  until that wheel passes its offline smoke test. See
+  [Release wheel smoke](docs/testing.md#release-wheel-smoke).
 - The A/B benchmark checks protected corpus directories by filesystem identity,
   rejects truncated WAVs, and reads WAVs that ffmpeg wrote to a pipe.
 
