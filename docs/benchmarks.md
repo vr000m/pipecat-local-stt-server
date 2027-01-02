@@ -154,6 +154,9 @@ digests of `stt-2026:<clip-id>` per speaker, then sorted by clip ID. FFmpeg 9.1
 converted each FLAC to 16 kHz mono PCM16. The reference for each utterance came
 from the corresponding line of its chapter's transcript. The selected corpus
 contains 1,790 reference words across 668.86 seconds of read English. [OpenSLR LibriSpeech corpus](https://openslr.org/12/).
+The corpus was prepared outside this repository, which has no script for it. To
+rebuild the corpus, follow the source archive, selection rule, and conversion
+described here.
 
 The OpenSLR archive checksum was `32fa31d27d2e1cad72775fee3f4849a9`.
 The ordered corpus digest was `1312afaba0969293bf52c4a3725a79b06e7d7c239a30e826c077c525345d6a9d`.
