@@ -998,6 +998,80 @@ def _stub_server(monkeypatch, *transcripts, model="test", **identity):
         monkeypatch.setattr(B._LocalClient, name, noop)
 
 
+def _tinyasr_artifacts(tmp_path, *packs, vad=True):
+    """The ``--artifact`` arguments for recognizers and the VAD, with the files written."""
+    argv = []
+    for name in [f"{pack}.tzf.gz" for pack in packs] + [B.VAD_FILE] * vad:
+        (tmp_path / name).write_bytes(b"weights")
+        argv += ["--artifact", str(tmp_path / name)]
+    return argv
+
+
+# Invariant: a TinyASR report's model size is that of the pack the server loaded.
+@pytest.mark.parametrize(
+    ("packs", "vad", "accepted"),
+    [
+        (["en-es"], True, True),
+        (["en-ru-uk"], True, False),
+        (["en-es", "en-ru-uk"], True, False),
+        (["en-es"], False, False),
+        ([], True, False),
+    ],
+)
+def test_tinyasr_artifacts_must_be_the_measured_pack(
+    tmp_path, monkeypatch, capsys, packs, vad, accepted
+):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    _stub_server(monkeypatch, "echo 200", name="tinyasr", pack="en-es")
+    out = tmp_path / "report.json"
+    argv = _measure_argv(corpus, tmp_path, out)
+    argv[argv.index("--backend") + 1] = "tinyasr"
+    argv[-2:] = [*_tinyasr_artifacts(tmp_path, *packs, vad=vad), "--tinyasr-pack", "en-es"]
+    assert (B.main(argv) == 0) == accepted
+    assert accepted or "en-es.tzf.gz and silero_vad.onnx.gz" in capsys.readouterr().err
+    # A failed run's report can still be replaced.
+    assert (B.main(argv) == 0) == accepted
+
+
+# Invariant: a failed report may be replaced only if measure could have written it.
+# State space: each field of a generated failure x {missing, wrong type}, and extras.
+def test_reservation_replaces_only_failures_measure_can_write(tmp_path):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    argv = _measure_argv(corpus, artifact, out, "invalid")
+    assert B.main(argv) == 1
+    failed = json.loads(out.read_text())
+    required = failed.keys() - {"artifacts"}
+    foreign = [
+        {**failed, **change}
+        for change in (
+            {"extra": 1},
+            {"settings": {}},
+            {"summary": {}},
+            {"artifacts": "weights"},
+            {"tinyasr_pack": 1},
+        )
+    ]
+    for key in required:
+        foreign.append({name: value for name, value in failed.items() if name != key})
+        foreign.append({**failed, key: None})
+    for report in foreign:
+        content = json.dumps(report)
+        out.write_text(content)
+        assert B.main(argv) == 1
+        assert out.read_text() == content
+    for timeout in ("nan", "0"):
+        out.write_text(json.dumps(failed))
+        assert B.main([*argv, "--timeout", timeout, "--warmups", "0"]) == 1
+        written = out.read_text()
+        assert B.main([*argv, "--label", timeout]) == 1
+        assert out.read_text() != written
+
+
 def _written_report(tmp_path, monkeypatch, *clips, backend="echo"):
     """The report the measure command writes for ``(reference, transcript)`` clips."""
     corpus = tmp_path / "corpus"
@@ -1016,6 +1090,8 @@ def _written_report(tmp_path, monkeypatch, *clips, backend="echo"):
     out = tmp_path / "report.json"
     argv = _measure_argv(corpus, artifact, out)
     argv[argv.index("--backend") + 1] = backend
+    if backend == "tinyasr":
+        argv[-2:] = _tinyasr_artifacts(tmp_path, B.DEFAULT_TINYASR_PACK)
     assert B.main(argv) == 0
     return out, json.loads(out.read_text())
 
@@ -1062,7 +1138,7 @@ _FIELDS = {
     ("machine",): (_TEXT, ("",)),
     ("platform",): (_TEXT, ("",)),
     ("build",): (_TEXT, ("",)),
-    ("tinyasr_pack",): (_TEXT, ("fr-de",)),
+    ("tinyasr_pack",): ((*_TEXT, "fr-de"), ()),
     ("settings",): ((None, []), ()),
     ("settings", "language"): ((*_TEXT, "de"), ()),
     ("settings", "warmups"): ((*_COUNT, 0), (1, 50)),
@@ -1076,7 +1152,7 @@ _FIELDS = {
     ("samples", 0, "word_edits"): ((*_COUNT, _MAX + 1, 1_000_000), (0, _MAX)),
     ("samples", 0, "ttft_ms"): (_NUMBER, (0.0, 0.25)),
     ("artifacts",): ((None, {}, [], [None]), ()),
-    ("artifacts", 0, "name"): ((None, 5, ""), ("other",)),
+    ("artifacts", 0, "name"): ((None, 5, "", "other", "fr-de.tzf.gz"), ()),
     ("artifacts", 0, "bytes"): ((*_COUNT, sys.maxsize + 1), (0, sys.maxsize)),
     ("summary",): ((None, []), ()),
     **{

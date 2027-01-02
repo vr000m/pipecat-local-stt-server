@@ -43,6 +43,7 @@ from scripts._benchmark_lib import (
 from stt_server import protocol as P
 from stt_server.auth import check_token_chars
 from stt_server.backends import DEFAULT_TINYASR_PACK
+from stt_server.backends.tinyasr import VAD_FILE
 from stt_server.client import TranscriptionClient
 
 SCHEMA = 1
@@ -140,6 +141,13 @@ def _artifact_inventory(paths: list[Path]) -> list[dict]:
         observed.add(target)
         rows.append({"name": path.name, "bytes": path.stat().st_size})
     return rows
+
+
+def _check_tinyasr_artifacts(pack: str, artifacts: list[dict]) -> None:
+    """Refuse a model size that is not the measured pack's."""
+    expected = sorted((f"{pack}.tzf.gz", VAD_FILE))
+    if sorted(row["name"] for row in artifacts) != expected:
+        raise BenchmarkError(f"TinyASR artifacts must be exactly {' and '.join(expected)}")
 
 
 async def _receive(events: AsyncIterator[dict]) -> dict:
@@ -374,6 +382,30 @@ _REPORT_FIELDS = {
 }
 
 
+# A failed run has these only if it got that far. It never has a summary.
+_OPTIONAL_FAILED_FIELDS = {"artifacts": _REPORT_FIELDS["artifacts"], "tinyasr_pack": _is_text}
+_FAILED_FIELDS = {
+    **{k: v for k, v in _REPORT_FIELDS.items() if k not in {"summary", "artifacts"}},
+    "status": lambda value: value == "failed",
+    "error": _is_text,
+    "settings": lambda value: (
+        isinstance(value, dict)
+        and value.keys() == {"language", "warmups", "timeout_s", "frame_bytes"}
+        and value["language"] == LANGUAGE
+        and value["frame_bytes"] == FRAME_BYTES
+    ),
+    "samples": lambda value: isinstance(value, list),
+}
+
+
+def _is_failed_report(report: dict) -> bool:
+    """Whether ``measure`` could have written this failed report, so may replace it."""
+    fields = _FAILED_FIELDS | {
+        key: valid for key, valid in _OPTIONAL_FAILED_FIELDS.items() if key in report
+    }
+    return _is_record(fields)(report)
+
+
 def _signature(report: object) -> tuple:
     """Return what two comparable reports share, or refuse a report ``measure`` cannot write."""
     if not isinstance(report, dict) or report.get("status") != "ok":
@@ -386,6 +418,8 @@ def _signature(report: object) -> tuple:
     for key, valid in fields.items():
         if not valid(report[key]):
             raise BenchmarkError(f"invalid report {key}")
+    if report["backend"] == "tinyasr":
+        _check_tinyasr_artifacts(report["tinyasr_pack"], report["artifacts"])
     samples = report["samples"]
     if len({row["id"] for row in samples}) != len(samples):
         raise BenchmarkError("report has duplicate clip ids")
@@ -518,16 +552,7 @@ def _read_output(directory: int, name: str) -> dict | None:
                 pass
             else:
                 return report
-        elif (
-            report.get("status") == "failed"
-            and isinstance(report.get("error"), str)
-            and all(
-                isinstance(report.get(key), str)
-                for key in ("label", "build", "machine", "platform")
-            )
-            and isinstance(report.get("settings"), dict)
-            and isinstance(report.get("samples"), list)
-        ):
+        elif _is_failed_report(report):
             return report
     raise BenchmarkError("--out must be absent or contain a year-end benchmark report")
 
@@ -581,6 +606,8 @@ def _collect_report(args: argparse.Namespace, *, input_error: OSError | None = N
         if args.warmups < 1 or not isfinite(args.timeout) or args.timeout <= 0:
             raise BenchmarkError("warm-ups and timeout must be positive and finite")
         report["artifacts"] = _artifact_inventory(args.artifact)
+        if args.backend == "tinyasr":
+            _check_tinyasr_artifacts(args.tinyasr_pack, report["artifacts"])
         asyncio.run(_measure(args, report))
         measured = {**report, "summary": _summarize(report), "status": "ok"}
         # The comparison's own check, so the two cannot drift apart.

@@ -95,8 +95,11 @@ loaded TinyASR pack, before it requests English. To benchmark another pack,
 choose one that supports English. Set `PIPECAT_STT_TINYASR_PACK` to its
 filename stem when configuring the server and checking the cache. Pass the
 same stem to `--tinyasr-pack` and list its artifact in place of `en-ru-uk.tzf.gz`.
+For TinyASR, the artifacts must be exactly that pack and `silero_vad.onnx.gz`.
 The runner sends each file without real-time pacing.
-It repeats the first clip twice for warm-up, then measures each clip once.
+It repeats the first clip for warm-up (`--warmups`, default 2), then measures
+each clip once. `--timeout` (default 60) limits the seconds for connecting and
+for each utterance. Exceeding it fails the run.
 TTFT is elapsed wall-clock time from sending commit
 to receiving the first nonempty text event. These backends currently send
 their first text after the decode finishes. Use p50 and nearest-rank p95 to
@@ -136,8 +139,8 @@ transcript is limited to 2,048 normalized words for scoring. Invalid inputs or
 transport failures produce a failed report once the destination is reserved.
 
 For equivalent hardware measurements, run each configuration on the same
-machine. `compare` checks that the supplied machine label and the recorded
-`platform.platform()` string match. It also requires matching build labels,
+machine. `compare` requires every report to have the same `--machine` text and
+`platform.platform()` string. It also requires matching build labels,
 measurement settings, and ordered PCM and reference hashes.
 
 ### Recorded year-end results
