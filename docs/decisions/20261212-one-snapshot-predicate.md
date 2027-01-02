@@ -2,14 +2,14 @@
 
 **Status**: active
 **Date**: 2026-12-12
-**Applies to**: stt_server/snapshot.py, stt_server/prefetch.py, stt_server/backends/_mlx_loader.py, stt_server/backends/mlx_whisper.py, stt_server/backends/parakeet.py, stt_server/backends/nemotron.py, stt_server/backends/cohere.py
+**Applies to**: stt_server/snapshot.py, stt_server/prefetch.py, stt_server/backends/_mlx_loader.py, stt_server/backends/mlx_whisper.py, stt_server/backends/parakeet.py, stt_server/backends/nemotron.py, stt_server/backends/cohere.py, stt_server/backends/tinyasr.py
 **Supersedes**: none
 **Superseded by**: none
 **Source plan**: docs/dev_plans/20261212-feature-cohere-backend-snapshot-check.md
 
 ## Decision
 
-`prefetch --check` and the load of MLX Whisper, Parakeet, Nemotron and Cohere decide completeness with one function, `snapshot.missing_required`, fed the backend's own `SnapshotSpec.required` through `resolve_checked`. Kyutai and Moonshine fetch named files and do not use it.
+`prefetch --check` and the load of MLX Whisper, Parakeet, Nemotron, Cohere and TinyASR decide completeness with one function, `snapshot.missing_required`, fed the backend's own `SnapshotSpec.required` through `resolve_checked`. Kyutai and Moonshine fetch named files and do not use it.
 
 ## Why
 

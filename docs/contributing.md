@@ -255,7 +255,8 @@ by hand: `uv lock --upgrade-package NAME` for a locked package, or edit the pin.
 Run the workflow on demand from the Actions tab (`workflow_dispatch`).
 
 The `mlx-audio` floor (0.6.13) is also by hand, because
-`stt_server/backends/_mlx_audio.py` enforces it at runtime.
+`stt_server/backends/_mlx_audio.py` enforces it at runtime. At each release, add
+a row to the [mlx-audio decision record](decisions/20270101-release-on-latest-mlx-audio.md).
 
 To test a change to the Dependabot allow list before merging, run
 `python3 scripts/check_lock_updates.py dependabot`. It tries the update each

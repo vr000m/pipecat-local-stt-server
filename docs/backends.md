@@ -312,8 +312,8 @@ Telegram's INT4 recognizer pack and Silero voice activity detection through
 the official native runtime.
 
 The Apple Silicon release wheel includes the ABI 10 runtime on macOS 15
-or later. The `tinyasr` extra requires a release after 0.7.2. Install the
-published extra in a Python 3.12 environment, then prefetch the English pack
+or later. The `tinyasr` extra requires 0.8.0 or later. Install the
+published extra in a Python 3.12 environment, then prefetch the default pack
 before starting the server.
 
 ```bash
@@ -350,7 +350,7 @@ For a persistent service, see [LaunchAgent installation](operations.md#installin
 
 Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
 such as `fr-de` before running both prefetch and serve. The default, also used
-for a blank value, is `en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
+for a blank value, is `en-es-it-pt`. Prefetch downloads two files from the pinned snapshot: the pack
 (`<pack>.tzf.gz`) and `silero_vad.onnx.gz`. To use local files, pass
 `--model /path/to/artifacts` with these files directly in that directory.
 `prefetch --check` checks that both files are readable regular files. Startup
@@ -358,7 +358,8 @@ decompresses and validates them, with limits of 256 MiB for the decompressed
 recognizer and 16 MiB for the decompressed VAD.
 
 Send a session language supported by the selected pack. The default pack
-accepts `en`, `ru`, and `uk`. An omitted language or `auto` selects English
+accepts `en`, `es`, `it`, and `pt`. For Russian or Ukrainian, select
+`en-ru-uk`. An omitted language or `auto` selects English
 when available, or the pack's first advertised language. An unsupported
 explicit language fails the utterance with `backend_error`.
 

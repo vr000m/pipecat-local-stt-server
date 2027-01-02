@@ -2169,9 +2169,9 @@ def _check_tinyasr(*args, **settings):
         (_TINYASR_LIBRARY, "blank", _REFUSED),
         (_TINYASR_LIBRARY, "valid", "LIBRARY"),
         (_TINYASR_LIBRARY, "malformed", _REFUSED),
-        (_TINYASR_PACK, "absent", "en-ru-uk"),
-        (_TINYASR_PACK, "empty", "en-ru-uk"),
-        (_TINYASR_PACK, "blank", "en-ru-uk"),
+        (_TINYASR_PACK, "absent", "en-es-it-pt"),
+        (_TINYASR_PACK, "empty", "en-es-it-pt"),
+        (_TINYASR_PACK, "blank", "en-es-it-pt"),
         (_TINYASR_PACK, "valid", "fr-de"),
         (_TINYASR_PACK, "malformed", _REFUSED),
     ],
@@ -2854,7 +2854,7 @@ def test_ensure_extra_cohere_probe_reads_the_floor_from_its_own_checkout(tmp_pat
 
 def test_cohere_probe_and_backend_share_one_floor():
     """The justfile probe takes the floor from the module `start()` uses, not a copy,
-    and both extras share one floor (docs/decisions/20261215-extras-share-one-*.md)."""
+    and both extras share one floor (docs/decisions/20270101-release-on-latest-mlx-audio.md)."""
     from stt_server.backends import _mlx_audio, cohere
 
     text = (REPO_ROOT / "justfile").read_text()

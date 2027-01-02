@@ -215,7 +215,7 @@ against 0.07 s recorded; the clip text differs, so the two are not comparable):
 
 ## TinyASR live check
 
-[Install the extra and prefetch the English pack](backends.md#tinyasr),
+[Install the extra and prefetch the default pack](backends.md#tinyasr),
 then start the server offline on port 10165. Use an English WAV at 16 kHz in
 mono PCM16 format.
 
@@ -255,7 +255,7 @@ PYTHON
 ```
 
 English should print `Completed with a nonempty transcript` and exit zero.
-With the default `en-ru-uk` pack, repeat the command with `LANGUAGE=de`.
+With the default `en-es-it-pt` pack, repeat the command with `LANGUAGE=de`.
 Expect `conversation.item.input_audio_transcription.failed: backend_error`
 and a nonzero exit. A stalled server produces the timeout message and a
 nonzero exit.

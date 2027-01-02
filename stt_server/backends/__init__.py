@@ -87,7 +87,7 @@ def normalize_cohere_transcript_mode(raw: str | None) -> str:
 # variables, so the agent uses the values the installer checked.
 TINYASR_LIBRARY_ENV = "PIPECAT_STT_TINYASR_LIBRARY"
 TINYASR_PACK_ENV = "PIPECAT_STT_TINYASR_PACK"
-DEFAULT_TINYASR_PACK = "en-ru-uk"
+DEFAULT_TINYASR_PACK = "en-es-it-pt"
 
 
 def selected_tinyasr_pack() -> str:

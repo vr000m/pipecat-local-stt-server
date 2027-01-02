@@ -77,12 +77,12 @@ BENCH=scripts/benchmark_asr_year_end.py
 REPORT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/stt-year-end.XXXXXX")
 .venv-tinyasr/bin/python "$BENCH" measure \
   --backend tinyasr --model TelegramMessenger/TinyASR --label "TinyASR INT4" \
-  --tinyasr-pack en-ru-uk \
+  --tinyasr-pack en-es-it-pt \
   --uri ws://127.0.0.1:10165 --corpus /path/to/corpus --out "$REPORT_DIR/tinyasr.json" \
   --build "$SERVER_BUILD" --machine "${BENCH_MACHINE:?Set BENCH_MACHINE to your hardware label}" \
   --model-revision 444b8ff30da9237f4b0e9532bf483d158dde40cb \
   --runtime tinyasr=c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
-  --artifact "$MODEL_DIR/en-ru-uk.tzf.gz" \
+  --artifact "$MODEL_DIR/en-es-it-pt.tzf.gz" \
   --artifact "$MODEL_DIR/silero_vad.onnx.gz"
 
 .venv-tinyasr/bin/python "$BENCH" compare "$REPORT_DIR/tinyasr.json" "${PARAKEET_REPORT:?Set PARAKEET_REPORT to a matching Parakeet report}"
@@ -94,7 +94,7 @@ bearer token from `STT_WS_TOKEN`. It checks server identity, including the
 loaded TinyASR pack, before it requests English. To benchmark another pack,
 choose one that supports English. Set `PIPECAT_STT_TINYASR_PACK` to its
 filename stem when configuring the server and checking the cache. Pass the
-same stem to `--tinyasr-pack` and list its artifact in place of `en-ru-uk.tzf.gz`.
+same stem to `--tinyasr-pack` and list its artifact in place of `en-es-it-pt.tzf.gz`.
 For TinyASR, the artifacts must be exactly that pack and `silero_vad.onnx.gz`.
 The runner sends each file without real-time pacing.
 It repeats the first clip for warm-up (`--warmups`, default 2), then measures
@@ -148,7 +148,8 @@ measurement settings, and ordered PCM and reference hashes.
 The 2026 comparison used macOS 27.2.1 on a 16-core Apple M4 Max with 128 GB
 of unified memory, Python 3.12.7, and WebSockets 16.1.1. Each configuration
 ran on its own supervised loopback server. Both Cohere models used clean
-mode. TinyASR used the `en-ru-uk` INT4 pack, one CPU thread, and the native
+mode. TinyASR used the `en-ru-uk` INT4 pack, which is no longer the
+default (see [TinyASR language packs](#tinyasr-language-packs)), one CPU thread, and the native
 file API's default beam of four.
 
 The corpus was 80 utterances from LibriSpeech test-clean,
@@ -183,7 +184,7 @@ point-in-time latencies on this Mac.
 
 | Model | Artifact revision | WER | TTFT p50 (ms) | TTFT p95 (ms) | Model (MiB) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| TinyASR INT4 | `444b8ff` | 4.13% | 107.6 | 375.6 | 33.70 |
+| TinyASR INT4 (`en-ru-uk`) | `444b8ff` | 4.13% | 107.6 | 375.6 | 33.70 |
 | Moonshine medium-streaming | `quantized_26_11_02` | 3.24% | 582.8 | 2759.3 | 256.83 |
 | Cohere Transcribe 2 Nano | `bb5db01` | 1.56% | 79.8 | 137.5 | 871.64 |
 | Nemotron 3.5 ASR 0.6B | `e550040` | 3.07% | 110.9 | 263.2 | 1217.56 |
@@ -196,6 +197,23 @@ TinyASR used 35,337,796 bytes across its recognizer and VAD. It was the smallest
 configuration on this corpus. Cohere Transcribe 2 had the fewest word edits
 (27 of 1,790 reference words), and Cohere Nano had the lowest observed median
 TTFT in the second pass.
+
+### TinyASR language packs
+
+On 2027-01-01 we compared the two TinyASR packs in English on the same
+80-clip corpus and Mac. Both servers ran the wheel CI built from `b1387f9`.
+We ran two passes per pack in alternating order. WER was identical in both
+passes, and the table shows the range for latency.
+
+| Pack | WER | Word edits | TTFT p50 (ms) | TTFT p95 (ms) | Model (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `en-es-it-pt` (default) | 4.58% | 82 of 1,790 | 90.5-90.6 | 332.2-334.7 | 32.56 |
+| `en-ru-uk` | 4.13% | 74 of 1,790 | 107.5-108.0 | 383.2-384.8 | 33.70 |
+
+The corpus is too small to separate the packs on accuracy: the 95% interval for
+the WER difference is -0.22 to +1.09 points (bootstrap over speakers). We did
+not measure accuracy in the other languages. One synthetic clip in each of
+Spanish, Italian, and Portuguese transcribed correctly with `en-es-it-pt`.
 
 ## A/B benchmark: Whisper vs Parakeet
 

@@ -52,7 +52,7 @@
 #                       plist so the agent sees it (launchd passes no other environment).
 #                       Anything else fails the install; ignored for other backends.
 #   PIPECAT_STT_TINYASR_LIBRARY  optional absolute library override for tinyasr
-#   PIPECAT_STT_TINYASR_PACK     TinyASR pack filename stem (default: en-ru-uk)
+#   PIPECAT_STT_TINYASR_PACK     TinyASR pack filename stem (default: en-es-it-pt)
 #
 # Two-agent install recipe (run Whisper and Parakeet ASR side by side). The
 # default transport is loopback TCP on the backend's canonical port:

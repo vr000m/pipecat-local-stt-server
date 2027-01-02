@@ -315,7 +315,7 @@ def test_tinyasr_agent_uses_installed_wheel_by_default(tmp_path: Path):
     result = _run_render({"BACKEND": "tinyasr"}, dst)
     assert result.returncode == 0, result.stderr
     env = plistlib.loads(dst.read_bytes())["EnvironmentVariables"]
-    assert env["PIPECAT_STT_TINYASR_PACK"] == "en-ru-uk"
+    assert env["PIPECAT_STT_TINYASR_PACK"] == "en-es-it-pt"
     assert env["PIPECAT_STT_TINYASR_LIBRARY"] == ""
 
 
@@ -818,9 +818,9 @@ def test_tinyasr_agent_runs_with_same_python_flags_as_preflight(tmp_path: Path):
 @pytest.mark.parametrize(
     ("pack", "selected"),
     [
-        (None, "en-ru-uk"),
-        ("", "en-ru-uk"),
-        ("   ", "en-ru-uk"),
+        (None, "en-es-it-pt"),
+        ("", "en-es-it-pt"),
+        ("   ", "en-es-it-pt"),
         ("fr-de", "fr-de"),
         (" fr-de", None),
         ("../bad", None),
