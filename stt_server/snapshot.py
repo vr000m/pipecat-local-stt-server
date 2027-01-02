@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import contextlib
 import enum
+import errno
 import fnmatch
 import glob
 import json
@@ -41,7 +42,7 @@ import stat
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import BinaryIO, ClassVar
 
 
 class _Entry:
@@ -608,30 +609,36 @@ def _usable(path: Path) -> bool:
     return file_state(path) is FileState.USABLE
 
 
+def open_regular(path: str | Path) -> BinaryIO:
+    """Open ``path`` to read; ``OSError`` unless it is a regular file.
+
+    Opened once, non-blocking, and checked on the descriptor: a path swapped for
+    a FIFO after :func:`file_state` looked at it fails instead of blocking."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def _read_json(path: Path) -> object:
     """``path`` parsed as UTF-8 JSON; ``None`` when it is not usable
     (:func:`file_state`) or does not parse.
 
-    Opened once, non-blocking, and checked on the descriptor: a path swapped
-    for a FIFO after :func:`file_state` looked at it is never read."""
+    Read through :func:`open_regular`, so a path swapped after
+    :func:`file_state` looked at it cannot block the read."""
     if not _usable(path):
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        with open_regular(path) as stream:
+            raw = stream.read()
     except OSError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        chunks = []
-        while chunk := os.read(fd, 1 << 20):
-            chunks.append(chunk)
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-    try:
-        return json.loads(b"".join(chunks).decode("utf-8"))
+        return json.loads(raw.decode("utf-8"))
     except (ValueError, RecursionError):
         return None  # not UTF-8, not JSON, or nested past the parser
 

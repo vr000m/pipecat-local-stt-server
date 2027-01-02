@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import os
 import sys
 import threading
 from types import ModuleType
@@ -427,6 +428,56 @@ def test_native_start_caps_and_validates_both_decompressed_assets(
         with pytest.raises((ValueError, OSError, EOFError)) as error:
             backend._load_model()
         assert classify_startup_error(error.value)[0] == "ModelInvalidError"
+        assert not library.calls
+
+
+@pytest.mark.parametrize("asset", [0, 1])
+@pytest.mark.parametrize("replacement", ["fifo", "directory", "missing", "regular"])
+def test_asset_replaced_after_the_snapshot_check_cannot_block_startup(
+    tmp_path, monkeypatch, library, asset, replacement
+):
+    (spec,) = T.prefetch_specs(str(tmp_path))
+    write_assets(tmp_path, spec)
+    path = tmp_path / spec.required[asset]
+    content = path.read_bytes()
+    target = tmp_path / "replacement"
+    resolve = T.resolve_checked
+
+    def resolve_then_replace(*args, **kwargs):
+        resolved = resolve(*args, **kwargs)
+        path.unlink()
+        path.symlink_to(target)
+        if replacement == "fifo":
+            os.mkfifo(target)
+        elif replacement == "directory":
+            target.mkdir()
+        elif replacement == "regular":
+            target.write_bytes(content)
+        return resolved
+
+    monkeypatch.setattr(T, "resolve_checked", resolve_then_replace)
+    outcome = []
+
+    def load():
+        try:
+            T.TinyASRBackend(model=str(tmp_path))._load_model().close()
+            outcome.append(None)
+        except (OSError, RuntimeError, ValueError) as exc:
+            outcome.append(exc)
+
+    worker = threading.Thread(target=load, daemon=True)
+    worker.start()
+    worker.join(5)
+    if worker.is_alive():
+        os.close(os.open(target, os.O_RDWR | os.O_NONBLOCK))  # release the blocked open
+        worker.join(5)
+        pytest.fail("the asset open blocked")
+    (error,) = outcome
+    if replacement == "regular":
+        assert error is None
+        assert library.calls == ["load", "model free"]
+    else:
+        assert classify_startup_error(error)[0] == "ModelInvalidError"
         assert not library.calls
 
 

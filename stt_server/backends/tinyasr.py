@@ -16,7 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..errors import ConfigError
-from ..snapshot import SnapshotSpec, mark_model_invalid
+from ..snapshot import SnapshotSpec, mark_model_invalid, open_regular
 from . import DEFAULT_TINYASR_MODEL, model_is_local, pinned_revision
 from ._language import LanguageSet, resolve_language
 from ._mlx_loader import resolve_checked
@@ -83,7 +83,7 @@ def _check_dependencies(model: str) -> None:
 
 
 def _read_asset(path: Path, *, max_bytes: int) -> bytes:
-    with gzip.open(path, "rb") as asset:
+    with open_regular(path) as stored, gzip.open(stored, "rb") as asset:
         data = asset.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError(f"TinyASR asset {path.name} exceeds {max_bytes} decompressed bytes")
