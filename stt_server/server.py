@@ -60,8 +60,8 @@ from .backend import (
     TranscriptionBackend,
     abort_backend,
     check_backend_options,
-    identity_metadata,
     option_schema_of,
+    pack_field,
 )
 from .backends import UnsupportedLanguageError, normalize_language
 from .errors import ConfigError
@@ -1382,7 +1382,7 @@ class TranscriptionServer:
 
     def _backend_identity(self) -> dict[str, str | None]:
         backend = self._backend
-        return {**identity_metadata(backend), "name": backend.backend_name, "model": backend.model}
+        return {**pack_field(backend), "name": backend.backend_name, "model": backend.model}
 
     async def _handle_connection(self, ws: ServerConnection) -> None:
         task = asyncio.current_task()

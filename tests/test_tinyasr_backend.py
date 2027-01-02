@@ -510,23 +510,20 @@ def test_tinyasr_dependencies_follow_the_shared_model_resolution(monkeypatch, mo
     assert imports == (["numpy"] if local or missing == "numpy" else ["numpy", "huggingface_hub"])
 
 
-@pytest.mark.parametrize(
-    "metadata", [None, {}, {"variant": "test", "name": "wrong", "model": "wrong"}]
-)
-def test_server_identity_has_an_optional_backend_metadata_contract(metadata):
+@pytest.mark.parametrize("pack", ["undeclared", None, "fr-de"])
+def test_server_identity_has_an_optional_pack(pack):
     from stt_server.backend import EchoBackend
     from stt_server.server import ServerConfig, TranscriptionServer
 
-    class BackendWithMetadata(EchoBackend):
-        def backend_identity_metadata(self):
-            return metadata
-
-    backend = EchoBackend() if metadata is None else BackendWithMetadata()
+    backend = EchoBackend()
+    if pack != "undeclared":
+        backend.pack = pack
     server = TranscriptionServer(backend, ServerConfig(host="127.0.0.1", port=0))
     identity = {"name": "echo", "model": None}
-    if metadata and "variant" in metadata:
-        identity["variant"] = metadata["variant"]
-    assert server._backend_identity() == identity
+    if pack == "fr-de":
+        identity = {"pack": pack, **identity}
+    # The order is part of the JSON a client reads.
+    assert json.dumps(server._backend_identity()) == json.dumps(identity)
 
 
 # Invariant: every output that names the backend names the pack that was loaded
@@ -549,7 +546,9 @@ async def test_ready_and_status_text_report_the_loaded_pack(
     try:
         monkeypatch.setenv(TINYASR_PACK_ENV, "changed-after-start")
         cli._emit_ready(server)
-        ready = json.loads(capsys.readouterr().out)
+        line = capsys.readouterr().out
+        assert line.startswith(f'{{"pack":"{pack}","event":"ready","backend":"tinyasr",')
+        ready = json.loads(line)
         identity = {"name": "tinyasr", "model": model, "pack": pack}
         assert server._backend_identity() == identity
         assert (ready["backend"], ready["model"], ready["pack"]) == ("tinyasr", model, pack)

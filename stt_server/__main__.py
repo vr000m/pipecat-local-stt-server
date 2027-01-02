@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 from .auth import check_token_chars, read_token_file
-from .backend import EchoBackend, identity_metadata
+from .backend import EchoBackend, pack_field
 
 # The backend registry (``backends/__init__.py``) is stdlib-only: reading it
 # imports no backend module, so the serve path stays lean at every launch.
@@ -290,7 +290,7 @@ def _emit_ready(server) -> None:
     cfg = server.config
     emit(
         {
-            **identity_metadata(server.backend),
+            **pack_field(server.backend),
             "event": "ready",
             "backend": server.backend.backend_name,
             "model": server.backend.model,

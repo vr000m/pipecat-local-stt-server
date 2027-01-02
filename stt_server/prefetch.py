@@ -50,7 +50,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from .backend import identity_metadata
+from .backend import pack_field
 from .errors import ConfigError, is_config_error
 
 # ``SnapshotSpec`` lives in the stdlib-only ``stt_server.snapshot`` (the backends
@@ -229,7 +229,7 @@ def check_spec(spec: SnapshotSpec, backend: str) -> dict[str, Any]:
     decides what a miss is (``None``), and every exception it raises propagates
     (a corrupt snapshot is tagged ``mark_model_invalid``)."""
     row: dict[str, Any] = {
-        **identity_metadata(spec),
+        **pack_field(spec),
         "event": "check",
         "repo": spec.repo_id,
         "revision": spec.revision,
@@ -448,14 +448,14 @@ def run_prefetch(backend: str, model: str | None, *, check: bool, json_mode: boo
             return 1
 
 
-def _specs_identity(specs: list[SnapshotSpec]) -> dict[str, str]:
-    return {key: value for spec in specs for key, value in identity_metadata(spec).items()}
+def _specs_pack(specs: list[SnapshotSpec]) -> dict[str, str]:
+    return next(filter(None, map(pack_field, specs)), {})
 
 
 def _run_check(backend: str, model: str | None, specs: list[SnapshotSpec], emit) -> int:
     rows = [check_spec(s, backend) for s in specs]
     summary = {
-        **_specs_identity(specs),
+        **_specs_pack(specs),
         "event": "summary",
         "backend": backend,
         "model": model,
@@ -496,7 +496,7 @@ def _run_fetch(backend: str, model: str | None, specs: list[SnapshotSpec], emit)
     if emit is not None:
         emit(
             {
-                **_specs_identity(specs),
+                **_specs_pack(specs),
                 "event": "complete",
                 "backend": backend,
                 "model": model,

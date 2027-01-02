@@ -192,13 +192,9 @@ class TinyASRBackend(DecodeGuardMixin):
         self._init_decode_guards()
 
     @property
-    def loaded_pack(self) -> str | None:
+    def pack(self) -> str | None:
         with self._model_lock:
             return self._native.pack if self._native is not None else None
-
-    def backend_identity_metadata(self) -> dict[str, str]:
-        pack = self.loaded_pack
-        return {"pack": pack} if pack is not None else {}
 
     def _borrow_model(self) -> _NativeModel:
         # The decode slot allows only one borrower. If abort detaches the model,

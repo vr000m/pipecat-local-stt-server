@@ -92,6 +92,9 @@ class TranscriptionBackend(Protocol):
 #   session's ``backend_options`` against it (:func:`check_backend_options`,
 #   strict: no coercion) and passes the object to ``open_stream(..., options=)``
 #   only for a backend that declares it. A backend without it accepts no keys.
+# - ``pack`` (attribute or property, ``str | None``): the language pack the
+#   backend has loaded, for a backend whose ``model`` does not name it
+#   (``tinyasr``). Reported beside the identity above (:func:`pack_field`).
 
 
 @runtime_checkable
@@ -144,25 +147,12 @@ def check_backend_options(value: object, schema: Mapping[str, type], backend: st
     return dict(value)
 
 
-@runtime_checkable
-class IdentityMetadataBackend(Protocol):
-    """Supplies extra string fields for every output that names the backend.
-
-    Values describe the currently loaded backend, or what a ``SnapshotSpec``
-    would load. The emitter owns name and model.
-    """
-
-    def backend_identity_metadata(self) -> Mapping[str, str]: ...
-
-
-def identity_metadata(source: object) -> Mapping[str, str]:
-    """The extra identity fields of a backend or a ``SnapshotSpec``, ``{}`` for one
-    that has none. ``server.hello``, ``server.status``, the supervised ``ready``
-    event and the prefetch events all take them from here. Spread them first, so
-    an event's own fields win."""
-    if isinstance(source, IdentityMetadataBackend):
-        return source.backend_identity_metadata()
-    return {}
+def pack_field(source: object) -> dict[str, str]:
+    """``{"pack": ...}`` for a backend (contract above) or a ``SnapshotSpec`` that
+    has a language pack, else ``{}``. ``server.hello``, ``server.status``, the
+    supervised ``ready`` event and the prefetch events all take the field from here."""
+    pack = getattr(source, "pack", None)
+    return {} if pack is None else {"pack": pack}
 
 
 @runtime_checkable
