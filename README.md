@@ -94,7 +94,7 @@ the separate environments described below.
 | Cohere Transcribe 2 | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` (`-nano` for the 450M model) |
 | Kyutai | `just stt-install kyutai` | `kyutai/stt-1b-en_fr-mlx` |
 | Moonshine | `uv sync --extra moonshine --inexact` | `medium-streaming@en` (CPU) |
-| TinyASR | [Install the TinyASR extra](docs/backends.md#tinyasr) on macOS 15+ arm64 | `TelegramMessenger/TinyASR`, `en-ru-uk` pack (CPU) |
+| TinyASR | [Install the TinyASR extra](docs/backends.md#tinyasr) on macOS 15+ arm64 | `TelegramMessenger/TinyASR`, `en-es-it-pt` pack (CPU) |
 
 For foreground Kyutai, use the [separate Python 3.12 environment](docs/operations.md#kyutai-agent-and-its-own-venv)
 and run `.venv-kyutai/bin/python` in place of `uv run --no-sync python`.

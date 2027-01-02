@@ -350,7 +350,7 @@ For a persistent service, see [LaunchAgent installation](operations.md#installin
 
 Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
 such as `fr-de` before running both prefetch and serve. The default, also used
-for a blank value, is `en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
+for a blank value, is `en-es-it-pt`. Prefetch downloads two files from the pinned snapshot: the pack
 (`<pack>.tzf.gz`) and `silero_vad.onnx.gz`. To use local files, pass
 `--model /path/to/artifacts` with these files directly in that directory.
 `prefetch --check` checks that both files are readable regular files. Startup
@@ -358,7 +358,8 @@ decompresses and validates them, with limits of 256 MiB for the decompressed
 recognizer and 16 MiB for the decompressed VAD.
 
 Send a session language supported by the selected pack. The default pack
-accepts `en`, `ru`, and `uk`. An omitted language or `auto` selects English
+accepts `en`, `es`, `it`, and `pt`. For Russian or Ukrainian, select
+`en-ru-uk`. An omitted language or `auto` selects English
 when available, or the pack's first advertised language. An unsupported
 explicit language fails the utterance with `backend_error`.
 

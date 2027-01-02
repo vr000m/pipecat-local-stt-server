@@ -255,7 +255,7 @@ PYTHON
 ```
 
 English should print `Completed with a nonempty transcript` and exit zero.
-With the default `en-ru-uk` pack, repeat the command with `LANGUAGE=de`.
+With the default `en-es-it-pt` pack, repeat the command with `LANGUAGE=de`.
 Expect `conversation.item.input_audio_transcription.failed: backend_error`
 and a nonzero exit. A stalled server produces the timeout message and a
 nonzero exit.
