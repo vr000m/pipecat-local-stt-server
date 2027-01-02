@@ -797,11 +797,11 @@ async def test_receive_obeys_measurement_timeout():
 @pytest.mark.parametrize("kind", ["directory", "audio", "reference", "clean", "clean_links"])
 @pytest.mark.parametrize("allow_pii", [False, True])
 def test_shared_corpus_checks_resolved_targets(tmp_path, monkeypatch, kind, allow_pii):
-    from scripts import benchmark_asr_ab as ab
+    from scripts import _benchmark_lib as lib
 
     blocked = tmp_path / "blocked"
     _write_corpus(blocked)
-    monkeypatch.setattr(ab, "_PII_CORPUS_ROOTS", (blocked,))
+    monkeypatch.setattr(lib, "_PII_CORPUS_ROOTS", (blocked,))
     corpus = tmp_path / "corpus"
     if kind == "directory":
         corpus.symlink_to(blocked, target_is_directory=True)
@@ -818,8 +818,8 @@ def test_shared_corpus_checks_resolved_targets(tmp_path, monkeypatch, kind, allo
             (corpus / name).unlink()
             (corpus / name).symlink_to(blocked / name)
     if allow_pii or kind in ("clean", "clean_links"):
-        (clip,) = ab.load_corpus(corpus, allow_pii=allow_pii)
-        assert ab._read_wav_pcm16(clip.audio_path, allow_pii=clip.allow_pii) == b"\0" * 200
+        (clip,) = lib.load_corpus(corpus, allow_pii=allow_pii)
+        assert lib.read_wav_pcm16(clip.audio_path, allow_pii=clip.allow_pii) == b"\0" * 200
         assert clip.reference == "echo 200"
     else:
 
@@ -827,14 +827,14 @@ def test_shared_corpus_checks_resolved_targets(tmp_path, monkeypatch, kind, allo
             pytest.fail("reference read before resolved corpus paths were checked")
 
         monkeypatch.setattr(type(corpus), "read_text", unexpected_read)
-        with pytest.raises(SystemExit, match="refusing PII-bearing corpus"):
-            ab.load_corpus(corpus, allow_pii=allow_pii)
+        with pytest.raises(lib.CorpusError, match="refusing PII-bearing corpus"):
+            lib.load_corpus(corpus, allow_pii=allow_pii)
 
 
 @pytest.mark.parametrize("declared", [200, 201, 202])
 @pytest.mark.parametrize("actual", [199, 200, 201, 202])
 def test_pcm_data_chunk_alignment_and_length(tmp_path, declared, actual):
-    from scripts import benchmark_asr_ab as ab
+    from scripts import _benchmark_lib as lib
 
     wav = _write_corpus(tmp_path)
     header = bytearray(wav.read_bytes()[:44])
@@ -843,16 +843,16 @@ def test_pcm_data_chunk_alignment_and_length(tmp_path, declared, actual):
     wav.write_bytes(header + b"\0" * actual)
     if declared % 2 or actual < declared:
         with pytest.raises(ValueError, match="PCM data"):
-            ab._read_wav_pcm16(wav)
+            lib.read_wav_pcm16(wav)
     else:
-        assert ab._read_wav_pcm16(wav) == b"\0" * declared
+        assert lib.read_wav_pcm16(wav) == b"\0" * declared
 
 
 @pytest.mark.parametrize("riff", ["finite", "unknown"])
 @pytest.mark.parametrize("data", ["finite", "unknown"])
 @pytest.mark.parametrize("actual", [200, 100, 199, 202])
 def test_wav_accepts_only_the_audio_its_sizes_declare(tmp_path, riff, data, actual):
-    from scripts import benchmark_asr_ab as ab
+    from scripts import _benchmark_lib as lib
 
     wav = _write_corpus(tmp_path)
     header = bytearray(wav.read_bytes()[:44])
@@ -868,14 +868,14 @@ def test_wav_accepts_only_the_audio_its_sizes_declare(tmp_path, riff, data, actu
         expected, error = 200, "truncated PCM data" if actual < 200 else None
     if error:
         with pytest.raises(ValueError, match=error):
-            ab._read_wav_pcm16(wav)
+            lib.read_wav_pcm16(wav)
     else:
-        assert ab._read_wav_pcm16(wav) == b"\1" * expected
+        assert lib.read_wav_pcm16(wav) == b"\1" * expected
 
 
 @pytest.mark.parametrize("actual", [0, 199, 200, 202])
 def test_wav_written_to_a_pipe_is_read_to_end_of_file(tmp_path, actual):
-    from scripts import benchmark_asr_ab as ab
+    from scripts import _benchmark_lib as lib
 
     wav = _write_corpus(tmp_path)
     header = bytearray(wav.read_bytes()[:44])
@@ -883,15 +883,15 @@ def test_wav_written_to_a_pipe_is_read_to_end_of_file(tmp_path, actual):
     wav.write_bytes(header + b"\1" * actual)
     if actual % 2:
         with pytest.raises(ValueError, match="not frame-aligned"):
-            ab._read_wav_pcm16(wav)
+            lib.read_wav_pcm16(wav)
         return
-    assert ab._read_wav_pcm16(wav) == b"\1" * actual
+    assert lib.read_wav_pcm16(wav) == b"\1" * actual
     # The payload limit applies to the real size, not to the unset one.
     if actual == 200:
-        assert ab._read_wav_pcm16(wav, max_bytes=200) == b"\1" * 200
+        assert lib.read_wav_pcm16(wav, max_bytes=200) == b"\1" * 200
     else:
         with pytest.raises(ValueError, match="supported audio size"):
-            ab._read_wav_pcm16(wav, max_bytes=200)
+            lib.read_wav_pcm16(wav, max_bytes=200)
 
 
 @pytest.mark.parametrize(
@@ -1300,7 +1300,7 @@ async def test_measure_reads_one_pcm_at_a_time_and_reuses_first_clip_for_warmup(
     second.write_bytes(audio.read_bytes())
     second.with_suffix(".txt").write_text("echo 200")
     monkeypatch.setattr(P, "MAX_UNCOMMITTED_BYTES", 200)
-    read = B._read_wav_pcm16
+    read = B.read_wav_pcm16
     active = 0
     reads = []
     utterances = []
@@ -1334,7 +1334,7 @@ async def test_measure_reads_one_pcm_at_a_time_and_reuses_first_clip_for_warmup(
         utterances.append(reads[-1])
         return "echo 200", 1.0
 
-    monkeypatch.setattr(B, "_read_wav_pcm16", read_checked)
+    monkeypatch.setattr(B, "read_wav_pcm16", read_checked)
     monkeypatch.setattr(B, "_utterance", utterance)
     monkeypatch.setattr(B._LocalClient, "connect", connect)
     monkeypatch.setattr(B._LocalClient, "update_session", noop)
@@ -1349,12 +1349,12 @@ async def test_measure_reads_one_pcm_at_a_time_and_reuses_first_clip_for_warmup(
 
 @pytest.mark.asyncio
 async def test_measure_rechecks_corpus_privacy_after_audio_preflight(tmp_path, monkeypatch):
-    from scripts import benchmark_asr_ab as ab
+    from scripts import _benchmark_lib as lib
 
     audio = _write_corpus(tmp_path / "corpus")
     protected = tmp_path / "protected"
     blocked_audio = _write_corpus(protected)
-    monkeypatch.setattr(ab, "_PII_CORPUS_ROOTS", (protected.resolve(),))
+    monkeypatch.setattr(lib, "_PII_CORPUS_ROOTS", (protected.resolve(),))
 
     async def connect(self):
         audio.unlink()
@@ -1380,3 +1380,43 @@ async def test_measure_rechecks_corpus_privacy_after_audio_preflight(tmp_path, m
     with pytest.raises(ValueError, match="refusing PII-bearing corpus"):
         await B._measure(_measure_args("ws://127.0.0.1:1", audio.parent), report)
     assert report["samples"] == []
+
+
+# Invariant: the shared corpus reader raises ordinary exceptions, and each command
+# turns a refused corpus into its own failure with the same text. State space:
+# command {A/B, year-end} x refusal {missing, a file, empty, protected}.
+@pytest.mark.parametrize("command", ["ab", "year_end"])
+@pytest.mark.parametrize("refusal", ["missing", "file", "empty", "protected"])
+def test_each_command_reports_a_refused_corpus(tmp_path, monkeypatch, capsys, command, refusal):
+    from scripts import _benchmark_lib as lib
+    from scripts import benchmark_asr_ab as ab
+
+    corpus = tmp_path / "corpus"
+    expected = f"corpus directory not found: {corpus.resolve()}"
+    if refusal == "file":
+        corpus.write_text("")
+    elif refusal == "empty":
+        corpus.mkdir()
+        expected = f"no .wav utterances found in {corpus.resolve()}"
+    elif refusal == "protected":
+        _write_corpus(corpus)
+        root = tmp_path.resolve()
+        monkeypatch.setattr(lib, "_PII_CORPUS_ROOTS", (root,))
+        expected = (
+            f"refusing PII-bearing corpus path {corpus.resolve()} (under {root}); "
+            "pass --allow-pii-corpus to override"
+        )
+    with pytest.raises(lib.CorpusError) as error:
+        lib.load_corpus(corpus, allow_pii=False)
+    assert str(error.value) == expected
+    if command == "ab":
+        with pytest.raises(SystemExit) as stopped:
+            ab.main(["--corpus", str(corpus)])
+        assert stopped.value.code == expected
+        return
+    artifact = tmp_path / "model"
+    artifact.write_bytes(b"model")
+    out = tmp_path / "reports" / "report.json"
+    out.parent.mkdir()
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    assert json.loads(out.read_text())["error"] == expected

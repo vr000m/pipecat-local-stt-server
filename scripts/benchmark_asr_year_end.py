@@ -30,12 +30,13 @@ from websockets.uri import parse_uri
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO_ROOT))
 
-from scripts.benchmark_asr_ab import (
-    _normalize,
-    _open_regular_input,
-    _open_wav_pcm16,
-    _read_wav_pcm16,
+from scripts._benchmark_lib import (
+    CorpusError,
     load_corpus,
+    normalize_words,
+    open_regular_input,
+    open_wav_pcm16,
+    read_wav_pcm16,
     word_edit_counts,
 )
 from stt_server import protocol as P
@@ -156,7 +157,7 @@ async def _receive(events: AsyncIterator[dict]) -> dict:
 
 
 def _scoring_word_count(text: str, field: str) -> int:
-    count = len(_normalize(text))
+    count = len(normalize_words(text))
     if count > MAX_SCORING_WORDS:
         raise BenchmarkError(f"{field} exceeds {MAX_SCORING_WORDS} words")
     return count
@@ -198,13 +199,13 @@ async def _utterance(
 async def _measure(args: argparse.Namespace, report: dict) -> None:
     try:
         corpus = load_corpus(args.corpus, allow_pii=False, max_reference_bytes=MAX_TEXT_BYTES)
-    except SystemExit as exc:
+    except CorpusError as exc:
         raise BenchmarkError(str(exc)) from exc
     for clip in corpus:
         if not _scoring_word_count(clip.reference or "", f"{clip.stem}: reference"):
             raise BenchmarkError(f"{clip.stem}: expected a nonempty reference")
         try:
-            with _open_wav_pcm16(clip.audio_path, max_bytes=P.MAX_UNCOMMITTED_BYTES):
+            with open_wav_pcm16(clip.audio_path, max_bytes=P.MAX_UNCOMMITTED_BYTES):
                 pass
         except (EOFError, wave.Error) as exc:
             raise BenchmarkError(
@@ -256,7 +257,7 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
 
         for index, clip in enumerate(corpus):
             ref = clip.reference or ""
-            pcm = _read_wav_pcm16(clip.audio_path, max_bytes=P.MAX_UNCOMMITTED_BYTES)
+            pcm = read_wav_pcm16(clip.audio_path, max_bytes=P.MAX_UNCOMMITTED_BYTES)
             if index == 0:
                 for _ in range(args.warmups):
                     async with asyncio.timeout(args.timeout):
@@ -457,7 +458,7 @@ def _locked_directory(directory: int):
 
 def _read_output(directory: int, name: str) -> dict | None:
     try:
-        with _open_regular_input(Path(name), dir_fd=directory, nofollow=True) as stream:
+        with open_regular_input(Path(name), dir_fd=directory, nofollow=True) as stream:
             if os.fstat(stream.fileno()).st_nlink != 1:
                 raise ValueError("hard-linked destination")
             report = json.load(stream)
@@ -638,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         reports = []
         for path in args.reports:
-            with _open_regular_input(path) as stream:
+            with open_regular_input(path) as stream:
                 reports.append(json.load(stream))
         rows = _compare(reports)
     except (BenchmarkError, KeyError, TypeError, ValueError, OSError, RecursionError) as exc:
