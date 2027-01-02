@@ -200,7 +200,8 @@ terminal transcription event. It checks that each endpoint answers and reports
 the expected backend before benchmarking.
 
 The mean and median WER for each backend use its successful decodes with a
-`.txt` reference. Clips without a reference contribute latency only. Failed
+`.txt` reference. Clips without a reference contribute latency only. A `.txt`
+entry that is not a regular file, such as a directory, counts as missing. Failed
 decodes count towards `failures` and are excluded from both aggregates, so the
 two summaries can cover different clips. Check the failure counts and compare
 per-utterance results for clips both backends completed. The command can exit

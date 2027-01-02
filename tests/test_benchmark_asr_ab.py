@@ -19,8 +19,10 @@ tests cover only the pure, deterministic helpers:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import os
+import socket
 import sys
 import wave
 from pathlib import Path
@@ -283,6 +285,59 @@ def test_corpus_can_traverse_a_search_only_directory(
         assert read_wav_pcm16(clip.audio_path) == bytes(40)
     finally:
         parent.chmod(0o700)
+
+
+# Invariant: a reference is the text of a regular file, and a sidecar that is anything
+# else leaves its clip latency-only, as if it were absent. It is never read, blocked on
+# or excused from the privacy guard. State space: sidecar kind x {in place, through a
+# symlink} x target {allowed, protected}.
+_NOT_A_REFERENCE = ["absent", "directory", "unreadable-directory", "fifo", "socket"]
+
+
+def _make_sidecar(path, kind):
+    if kind == "file":
+        path.write_text("reference")
+    elif kind.endswith("directory"):
+        path.mkdir(mode=0o000 if kind.startswith("unreadable") else 0o700)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "socket":
+        with contextlib.chdir(path.parent), socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(path.name)  # the absolute path can exceed the socket name limit
+
+
+@pytest.mark.parametrize("kind", ["file", *_NOT_A_REFERENCE])
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("protected", [False, True])
+def test_sidecar_that_is_not_a_file_is_latency_only(
+    tmp_path, monkeypatch, request, capsys, kind, linked, protected
+):
+    from scripts import _benchmark_lib
+
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_wav(corpus / "clip.wav")
+    _write_wav(corpus / "other.wav")
+    (corpus / "other.txt").write_text("other reference")
+    targets = tmp_path / "targets"
+    targets.mkdir()
+    sidecar = corpus / "clip.txt"
+    target = targets / "target" if linked else sidecar
+    _make_sidecar(target, kind)
+    if kind == "unreadable-directory":
+        request.addfinalizer(lambda: target.chmod(0o700))  # so pytest can remove it
+    if linked:
+        sidecar.symlink_to(target)
+    if protected:
+        monkeypatch.setattr(_benchmark_lib, "_PII_CORPUS_ROOTS", (targets.resolve(),))
+    if protected and linked:
+        with pytest.raises(CorpusError, match="refusing PII-bearing corpus"):
+            load_corpus(corpus, allow_pii=False)
+        return
+    clip, other = load_corpus(corpus, allow_pii=False)
+    assert clip.reference == ("reference" if kind == "file" else None)
+    assert other.reference == "other reference"
+    assert ("'clip.wav' has no .txt reference" in capsys.readouterr().err) == (kind != "file")
 
 
 @pytest.mark.parametrize("entry", ["reference", "audio", "audio_parent"])

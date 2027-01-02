@@ -1447,6 +1447,19 @@ def test_nonregular_inputs_fail_without_opening_a_fifo_for_blocking_io(tmp_path,
     assert stat.S_ISFIFO(fifo.stat().st_mode)
 
 
+def test_measure_requires_a_reference_that_is_a_file(tmp_path, capsys):
+    corpus = tmp_path / "corpus"
+    reference = _write_corpus(corpus).with_suffix(".txt")
+    reference.unlink()
+    reference.mkdir()
+    artifact = tmp_path / "weights"
+    artifact.touch()
+    out = tmp_path / "report.json"
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    report = json.loads(out.read_text())
+    assert (report["status"], report["error"]) == ("failed", "clip: expected a nonempty reference")
+
+
 @pytest.mark.asyncio
 async def test_measure_reads_one_pcm_at_a_time_and_reuses_first_clip_for_warmup(
     tmp_path, monkeypatch

@@ -94,14 +94,23 @@ class CorpusPrivacyError(CorpusError):
     """The selected corpus path leads into a protected root."""
 
 
+class NotRegularFileError(ValueError):
+    """The input exists, but it is not a regular file."""
+
+
 def open_regular_input(path: Path, *, dir_fd: int | None = None, nofollow: bool = False):
     flags = os.O_RDONLY | os.O_NONBLOCK
     if nofollow:
         flags |= os.O_NOFOLLOW
+    # Opening a socket or an unreadable directory fails before fstat can name its
+    # type. A symlink is left to O_NOFOLLOW, which refuses it.
+    mode = os.stat(path, dir_fd=dir_fd, follow_symlinks=not nofollow).st_mode
+    if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
+        raise NotRegularFileError(f"{path}: expected a regular file")
     fd = os.open(path, flags, dir_fd=dir_fd)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ValueError(f"{path}: expected a regular file")
+            raise NotRegularFileError(f"{path}: expected a regular file")
         return os.fdopen(fd, "rb")
     except BaseException:
         os.close(fd)
@@ -246,7 +255,7 @@ def load_corpus(
             if max_reference_bytes is not None and len(data) > max_reference_bytes:
                 raise ValueError(f"{wav.stem}: reference exceeds {max_reference_bytes} bytes")
             reference = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n").strip()
-        except FileNotFoundError:
+        except (FileNotFoundError, NotRegularFileError):
             reference = None
         if reference is None:
             print(f"warning: {wav.name!r} has no .txt reference — latency-only", file=sys.stderr)
