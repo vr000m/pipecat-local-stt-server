@@ -11,6 +11,7 @@ reusing their settings.
 - [0.7.1: mlx-audio 0.6.11 floor](#upgrading-to-071)
 - [0.7.2: mlx-audio 0.6.12 floor](#upgrading-to-072)
 - [Unreleased: mlx-audio 0.6.13 floor](#upgrading-to-the-mlx-audio-0613-floor)
+- [Unreleased: client token validation](#client-token-validation)
 
 ## Upgrading from 0.1.x to 0.2.0
 
@@ -276,3 +277,11 @@ environment, or run `uv sync --extra <backend> --inexact` in your checkout.
 Restart running agents so they load the updated dependency. If you use a
 custom interpreter, upgrade mlx-audio in that interpreter before enabling
 the agent. Cohere checks the minimum version at startup.
+
+## Client token validation
+
+`TranscriptionClient(auth_token=...)` now raises `ValueError` if the token
+contains internal whitespace, control characters, or non-ASCII characters. It
+strips surrounding whitespace first. `serve` already refuses these tokens. If
+you embed the server and pass such a token to `ServerConfig` directly, replace
+it on both sides before upgrading the client.

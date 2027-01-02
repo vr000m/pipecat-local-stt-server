@@ -5,7 +5,7 @@
 > deployment, see [Operations](operations.md#multi-backend-operation).
 
 - [Choose and install a backend](#choosing-a-backend)
-- Configure [Nemotron](#nemotron), [Cohere](#cohere), or [Moonshine](#moonshine)
+- Configure [Nemotron](#nemotron), [Cohere](#cohere), [Moonshine](#moonshine), or [TinyASR](#tinyasr)
 - [Select a model or revision](#models-and-revisions)
 - [Prefetch and check the cache](#prefetching-and-cache-checks)
 - [Tune Whisper](#whisper-hallucination-suppression)
@@ -25,6 +25,7 @@ endpoints and point the client at the one you want.
 | `cohere` | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` | [2B and Nano models](#choosing-the-2b-or-nano-model), 14 languages, clean or verbatim output. |
 | `kyutai` | [Separate Python 3.12 environment](operations.md#kyutai-agent-and-its-own-venv) | `kyutai/stt-1b-en_fr-mlx` | Streaming English and French (CC-BY-4.0). |
 | `moonshine` | `uv sync --extra moonshine --inexact` | `medium-streaming@en` | [CPU decoding](#moonshine) via ONNX Runtime, with an explicit set of languages. |
+| `tinyasr` | [TinyASR extra for macOS 15+ arm64](#tinyasr) | `TelegramMessenger/TinyASR` | CPU decoding with one quantized language pack and Silero VAD. |
 
 Missing extras fail with an actionable `uv sync --extra <name> --inexact`
 message. `just stt-install kyutai` creates the separate Python 3.12 environment
@@ -99,6 +100,7 @@ and mlx-audio 0.6.10 (2026-12-11):
 | `cohere` | The 14 codes [below](#cohere) | Yes (`zh-TW` is `zh`) | No | A hint: a wrong one still decoded French audio correctly on Nano. |
 | `kyutai` | Ignores `language` | | | The model handles English and French itself. |
 | `moonshine` | The served languages | Yes | No | Selects that language's model: an English model turns French audio into plausible but wrong English. |
+| `tinyasr` | Languages advertised by the selected pack | Yes | Yes, for a unique match | Runs recognition in the selected language. |
 
 Matching ignores case when exactly one spelling exists (`EN` selects `en`).
 When a checkpoint has two spellings that differ only in case and neither is an
@@ -303,6 +305,63 @@ removing models is the operator's or the supervising tool's job.
 See the [Moonshine latency benchmark](benchmarks.md#moonshine-latency) for the
 command and measured intervals.
 
+### TinyASR
+
+TinyASR runs on CPU and decodes the buffered utterance on commit. It uses
+Telegram's INT4 recognizer pack and Silero voice activity detection through
+the official native runtime.
+
+The Apple Silicon release wheel includes the ABI 10 runtime on macOS 15
+or later. The `tinyasr` extra requires a release after 0.7.2. Install the
+published extra in a Python 3.12 environment, then prefetch the English pack
+before starting the server.
+
+```bash
+uv venv --python 3.12 .venv-tinyasr
+uv pip install --python .venv-tinyasr/bin/python --no-build 'pipecat-local-stt-server[tinyasr]'
+.venv-tinyasr/bin/python -E -P -m stt_server prefetch --backend tinyasr --json
+HF_HUB_OFFLINE=1 .venv-tinyasr/bin/python -E -P -m stt_server serve --backend tinyasr \
+  --host 127.0.0.1 --port 10165
+```
+
+The Toolbar pins the STT-server version and the hash of its platform wheel.
+The wheel includes the dylib, the upstream Apache-2.0 license, and
+`stt_server/_native/tinyasr/runtime.json` with the source revision, minimum
+macOS version, ABI, and dylib SHA-256. The model files come from Hugging Face.
+
+For a development checkout, custom runtime, or another platform, set
+`PIPECAT_STT_TINYASR_LIBRARY` to an ABI 10 shared library built from the
+official source. Its value takes precedence over the bundled runtime.
+From the STT server checkout, with `uv` and Rust 1.101.0 installed:
+
+```bash
+git clone https://github.com/dkaraush/tinyasr.git ../tinyasr
+git -C ../tinyasr checkout c2e03f26442ab2e4b9e14c3919a85eede2f86d84
+(cd ../tinyasr && cargo +1.101.0 rustc --release --features c-api --lib --crate-type cdylib)
+uv sync --extra tinyasr --inexact
+export PIPECAT_STT_TINYASR_LIBRARY="$(cd ../tinyasr && pwd)/target/release/libtinyasr.dylib"
+.venv/bin/python -E -P -m stt_server prefetch --backend tinyasr --json
+HF_HUB_OFFLINE=1 .venv/bin/python -E -P -m stt_server serve --backend tinyasr \
+  --host 127.0.0.1 --port 10165
+```
+
+On Linux use `libtinyasr.so` in the override.
+For a persistent service, see [LaunchAgent installation](operations.md#installing-agents).
+
+Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
+such as `fr-de` before running both prefetch and serve. The default, also used
+for a blank value, is `en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
+(`<pack>.tzf.gz`) and `silero_vad.onnx.gz`. To use local files, pass
+`--model /path/to/artifacts` with these files directly in that directory.
+`prefetch --check` checks that both files are readable regular files. Startup
+decompresses and validates them, with limits of 256 MiB for the decompressed
+recognizer and 16 MiB for the decompressed VAD.
+
+Send a session language supported by the selected pack. The default pack
+accepts `en`, `ru`, and `uk`. An omitted language or `auto` selects English
+when available, or the pack's first advertised language. An unsupported
+explicit language fails the utterance with `backend_error`.
+
 ## Models and revisions
 
 `--model` is passed to the selected backend. When it is unset, the backend uses
@@ -359,17 +418,19 @@ Hugging Face models are stored in the standard cache (`HF_HOME` /
 For backends that support local models, a value beginning with `/`, `./`,
 `../`, or `~`, or an existing relative path, is treated as a model directory,
 except that a pinned repository ID always resolves to the Hub repository (MLX
-Whisper, Parakeet, Nemotron and Cohere apply the same rule, and the same
+Whisper, Parakeet, Nemotron, Cohere, and TinyASR apply the same rule and
 completeness check, when serving). Local models are never
 downloaded. Kyutai accepts Hub repository IDs only and rejects local paths in
 `prefetch` and `serve`. To select a local directory named like a pinned
 repository, pass an explicit path such as `./<dir>`.
 
 `--check` reports `cached: true` when a local or cached Hub snapshot passes the
-backend's file and configuration checks. MLX Whisper, Parakeet, Nemotron, and
-Cohere apply those same checks before loading. Fetch mode raises
-`ModelInvalidError` when the checks fail. For those four backends, only the top
-level of the snapshot directory counts:
+backend's file and configuration checks. Fetch and serve both apply the checks
+for MLX Whisper, Parakeet, Nemotron, Cohere, and TinyASR. A failed snapshot
+check during fetch or serve raises a `FileNotFoundError` tagged as an invalid
+model. Supervised startup reports it as `ModelInvalidError`. Checks look at
+the top level of the snapshot directory, or its `models/` subdirectory for a
+TinyASR Hub snapshot:
 
 - Every file the loader opens is a usable file: a regular file, or a link to
   one, that this user can read. A directory, a FIFO, a broken link or an
@@ -382,10 +443,12 @@ level of the snapshot directory counts:
   MLX Whisper opens `weights.safetensors` whenever it exists, and
   `weights.npz` only when it does not, so a broken `weights.safetensors`
   fails the check even beside a good `weights.npz`.
-- `config.json` parses to a JSON object. For Nemotron and Cohere its
+- MLX Whisper, Parakeet, Nemotron, and Cohere require `config.json` to parse
+  to a JSON object. For Nemotron and Cohere its
   `model_type` must be one the backend serves, and the snapshot must not
   carry what makes mlx-audio load it as Phonon instead (a Phonon
   `config_schema` or a `packed_manifest.json`).
+- TinyASR checks the selected recognizer pack and Silero VAD gzip files.
 
 The check leaves weight contents unverified. A snapshot can pass and still
 fail to load. Run a [supervised smoke test](testing.md#supervised-smoke-test)
@@ -412,6 +475,10 @@ answer. With `--json`, stdout contains one event per line:
 | `check` | `repo`, `revision`, `kind`, `required`, `cached`, `path`, `size_bytes` |
 | `summary` | `backend`, `model`, `cached`, `size_bytes` |
 | `error` | `code`, `message`, `repo` |
+
+For TinyASR, `check`, `summary`, and `complete` also carry `pack`, the selected
+language pack. TinyASR `size_bytes` counts the selected model pack and Silero VAD at their
+stored sizes. Other packs in the same cache directory are excluded.
 
 For a moonshine multi-language spec that `serve` refuses, `prefetch` fails
 before any model downloads, and the `error` event's

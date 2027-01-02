@@ -604,6 +604,7 @@ def test_install_refuses_symlinked_socket_parent_without_mutating(tmp_path: Path
 
 SOCKET_SNAPSHOT = REPO_ROOT / "tests" / "snapshots" / "pipecat-stt.plist"
 KYUTAI_DEFAULT_PYTHON = REPO_ROOT / ".venv-kyutai" / "bin" / "python"
+TINYASR_DEFAULT_PYTHON = REPO_ROOT / ".venv-tinyasr" / "bin" / "python"
 
 # backend -> canonical port (kyutai/echo need an explicit model: the model
 # default is not under test here and the renderer requires a valid one).
@@ -1001,6 +1002,15 @@ def test_kyutai_default_python_is_kyutai_venv(tmp_path: Path):
     )
     assert r.returncode != 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
     assert str(KYUTAI_DEFAULT_PYTHON) in r.stderr
+
+
+@pytest.mark.skipif(TINYASR_DEFAULT_PYTHON.exists(), reason="real .venv-tinyasr present")
+def test_tinyasr_default_python_is_tinyasr_venv(tmp_path: Path):
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    r = _run_install(tmp_path, stub_dir, env_overrides={"PIPECAT_STT_BACKEND": "tinyasr"})
+    assert r.returncode != 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
+    assert str(TINYASR_DEFAULT_PYTHON) in r.stderr
+    assert "docs/backends.md#tinyasr" in r.stderr
 
 
 @pytest.mark.skipif(KYUTAI_DEFAULT_PYTHON.exists(), reason="real .venv-kyutai present")
@@ -1901,6 +1911,11 @@ def test_installer_backend_allowlist_equals_renderer(tmp_path: Path, backend: st
         "PIPECAT_STT_PORT": "9123",
         "PIPECAT_STT_LOG_DIR": str(log_dir),
     }
+    if backend == "tinyasr":
+        library = tmp_path / "libtinyasr.dylib"
+        library.touch()
+        env["PIPECAT_STT_TINYASR_LIBRARY"] = str(library)
+        env["PIPECAT_STT_SKIP_DEP_SYNC"] = "1"
     r = _run_install(tmp_path, stub_dir, env_overrides=env)
     if backend in _renderer_backends():
         assert r.returncode == 0, f"{backend}: stdout={r.stdout!r} stderr={r.stderr!r}"
@@ -2776,3 +2791,80 @@ def test_moonshine_default_model_install(tmp_path: Path):
     r = _run_install(tmp_path, stub_dir, env_overrides={"PIPECAT_STT_BACKEND": "moonshine"})
     assert r.returncode == 0, f"stdout={r.stdout!r} stderr={r.stderr!r}"
     assert _flag(_rendered(home)["ProgramArguments"], "--model") == "medium-streaming@en"
+
+
+def test_tinyasr_agent_retains_selected_artifacts(tmp_path: Path):
+    from stt_server.backends import DEFAULT_TINYASR_MODEL
+
+    stub_dir, _ = _make_stub_dir(tmp_path)
+    library = tmp_path / "libtinyasr.dylib"
+    library.touch()
+    r = _run_install(
+        tmp_path,
+        stub_dir,
+        env_overrides={
+            "PIPECAT_STT_BACKEND": "tinyasr",
+            "PIPECAT_STT_TINYASR_LIBRARY": str(library),
+            "PIPECAT_STT_TINYASR_PACK": "fr-de",
+            "PIPECAT_STT_PYTHON": str(_stub_python(tmp_path)),
+            "PIPECAT_STT_SKIP_DEP_SYNC": "1",
+        },
+    )
+    assert r.returncode == 0, r.stderr
+    plist = _rendered(tmp_path / "home")
+    assert _flag(plist["ProgramArguments"], "--model") == DEFAULT_TINYASR_MODEL
+    assert _flag(plist["ProgramArguments"], "--port") == "10165"
+    assert plist["EnvironmentVariables"]["PIPECAT_STT_TINYASR_LIBRARY"] == str(library)
+    assert plist["EnvironmentVariables"]["PIPECAT_STT_TINYASR_PACK"] == "fr-de"
+
+
+@pytest.mark.parametrize(
+    "runtime", ["bundled", "override", "missing", "wrong-abi", "missing-dependencies"]
+)
+@pytest.mark.parametrize("skip", ["", "1"])
+def test_tinyasr_runtime_preflight_preserves_installed_agent(tmp_path, runtime, skip):
+    stub_dir, argv_log = _make_stub_dir(tmp_path)
+    home = tmp_path / "home"
+    (home / "Library" / "LaunchAgents").mkdir(parents=True)
+    _seed_plist(home, ["--host", "127.0.0.1", "--port", "10165"])
+    plist = _agents(home) / f"{NEW_LABEL}.plist"
+    original = plist.read_bytes()
+    probe_log = tmp_path / "runtime.log"
+    python = tmp_path / "agent-python"
+    library = tmp_path / "lib with spaces.dylib"
+    library.touch()
+    configured = str(library) if runtime in {"override", "wrong-abi"} else ""
+    rc = {"missing": 1, "wrong-abi": 1, "missing-dependencies": 3}.get(runtime, 0)
+    _write_executable(
+        python,
+        f"""#!/usr/bin/env bash
+if [[ "$1 $2 $3" == "-E -P -c" && "$4" == *"check_runtime("* ]]; then
+    printf '%s' "$PIPECAT_STT_TINYASR_LIBRARY" > '{probe_log}'
+    exit {rc}
+fi
+exec '{sys.executable}' "$@"
+""",
+    )
+    result = _run_install(
+        tmp_path,
+        stub_dir,
+        env_overrides={
+            "PIPECAT_STT_BACKEND": "tinyasr",
+            "PIPECAT_STT_PYTHON": str(python),
+            "PIPECAT_STT_TINYASR_LIBRARY": configured,
+            "PIPECAT_STT_SKIP_DEP_SYNC": skip,
+        },
+    )
+    assert probe_log.exists() == (not skip)
+    if not skip:
+        assert probe_log.read_text() == configured
+    if rc and not skip:
+        assert result.returncode != 0
+        assert "runtime check failed" in result.stderr
+        assert plist.read_bytes() == original
+        assert not _bootout_targets(argv_log)
+        assert not any(line.startswith("launchctl ") for line in _argv_lines(argv_log))
+    else:
+        assert result.returncode == 0, result.stderr
+        assert _rendered(home)["ProgramArguments"][0] == str(python)
+        assert _bootout_targets(argv_log)

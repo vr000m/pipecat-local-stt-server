@@ -18,7 +18,7 @@ The PyPI package is `pipecat-local-stt-server`; the import and CLI module remain
 - pipeline-provided VAD (`turn_detection: null`); no server-side VAD
 - Unix sockets with same-uid peer checks, or loopback-only TCP with optional
   bearer-token authentication
-- MLX Whisper, Parakeet, Nemotron, Cohere Transcribe 2, Kyutai, and Moonshine backends
+- MLX Whisper, Parakeet, Nemotron, Cohere Transcribe 2, Kyutai, Moonshine, and TinyASR backends
 - supervised lifecycle events for launchd, menu bar apps, and other parents
 
 The protocol is intentionally smaller than OpenAI Realtime transcription. See
@@ -82,8 +82,9 @@ uv run --no-sync python -m stt_server status \
 
 ## Backends
 
-To transcribe speech, install a backend extra and replace `--backend echo`
-with that backend in the quick-start command. Stop the echo server first.
+To transcribe speech, stop the echo server, install a backend extra, and
+replace `--backend echo` in the quick-start command. Kyutai and TinyASR use
+the separate environments described below.
 
 | Backend | Install | Default model |
 |---|---|---|
@@ -93,9 +94,12 @@ with that backend in the quick-start command. Stop the echo server first.
 | Cohere Transcribe 2 | `uv sync --extra cohere --inexact` | `CohereLabs/cohere-transcribe-2.0` (`-nano` for the 450M model) |
 | Kyutai | `just stt-install kyutai` | `kyutai/stt-1b-en_fr-mlx` |
 | Moonshine | `uv sync --extra moonshine --inexact` | `medium-streaming@en` (CPU) |
+| TinyASR | [Install the TinyASR extra](docs/backends.md#tinyasr) on macOS 15+ arm64 | `TelegramMessenger/TinyASR`, `en-ru-uk` pack (CPU) |
 
 For foreground Kyutai, use the [separate Python 3.12 environment](docs/operations.md#kyutai-agent-and-its-own-venv)
 and run `.venv-kyutai/bin/python` in place of `uv run --no-sync python`.
+For TinyASR, follow the [install, prefetch, and serve commands](docs/backends.md#tinyasr),
+which use `.venv-tinyasr/bin/python -E -P` to load the published wheel from the dedicated environment.
 The Hugging Face defaults are pinned to
 immutable revisions; Moonshine is pinned by its package version. Custom
 repositories and local model paths are supported where

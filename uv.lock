@@ -1773,6 +1773,12 @@ parakeet = [
     { name = "parakeet-mlx" },
     { name = "websockets" },
 ]
+tinyasr = [
+    { name = "huggingface-hub", version = "0.28.1", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-kyutai'" },
+    { name = "huggingface-hub", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-cohere' or extra != 'extra-24-pipecat-local-stt-server-kyutai' or extra == 'extra-24-pipecat-local-stt-server-mlx' or extra == 'extra-24-pipecat-local-stt-server-nemotron' or extra == 'extra-24-pipecat-local-stt-server-parakeet'" },
+    { name = "numpy", version = "2.2.6", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-kyutai'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "extra == 'extra-24-pipecat-local-stt-server-cohere' or extra != 'extra-24-pipecat-local-stt-server-kyutai' or extra == 'extra-24-pipecat-local-stt-server-mlx' or extra == 'extra-24-pipecat-local-stt-server-nemotron' or extra == 'extra-24-pipecat-local-stt-server-parakeet'" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1785,6 +1791,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "huggingface-hub", marker = "extra == 'tinyasr'", specifier = ">=0.28.1" },
     { name = "mlx-audio", marker = "extra == 'cohere'", specifier = ">=0.6.13" },
     { name = "mlx-audio", marker = "extra == 'nemotron'", specifier = ">=0.6.13" },
     { name = "mlx-whisper", marker = "extra == 'mlx'", specifier = ">=0.4.0" },
@@ -1796,6 +1803,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'moonshine'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'nemotron'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'parakeet'", specifier = ">=1.26" },
+    { name = "numpy", marker = "extra == 'tinyasr'", specifier = ">=1.26" },
     { name = "parakeet-mlx", marker = "extra == 'parakeet'", specifier = ">=0.5.1" },
     { name = "websockets", specifier = ">=16,<17" },
     { name = "websockets", marker = "extra == 'client'", specifier = ">=16,<17" },
@@ -1806,7 +1814,7 @@ requires-dist = [
     { name = "websockets", marker = "extra == 'nemotron'", specifier = ">=16,<17" },
     { name = "websockets", marker = "extra == 'parakeet'", specifier = ">=16,<17" },
 ]
-provides-extras = ["client", "mlx", "parakeet", "nemotron", "cohere", "kyutai", "moonshine"]
+provides-extras = ["client", "mlx", "parakeet", "nemotron", "cohere", "kyutai", "moonshine", "tinyasr"]
 
 [package.metadata.requires-dev]
 dev = [

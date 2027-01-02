@@ -607,8 +607,8 @@ def _token_check() -> int:
 
 
 # Every name stt_server.client.TranscriptionClient.connect uses (its globals,
-# attributes and methods), as client.py has it: byte-identical to main, the
-# surface Koda pins by SHA. The swap in _verified_client is sound only while
+# attributes and methods), as client.py has it: part of the surface Koda pins
+# by SHA. The swap in _verified_client is sound only while
 # connect opens its uri-branch websocket through the module-global ws_connect
 # and nothing else, so before anything is sent the decode requires connect to
 # run in that module's globals, to look ws_connect up there, and to use no
@@ -661,7 +661,7 @@ def _verified_client(sock, uri: str, token: str | None):
     headers, the bearer token, and its ``server.hello`` / ``session.created``
     handshake), replacing ONLY that method's transport call: for the call, the
     client module's ``ws_connect`` is one that opens the websocket on SOCK.
-    ``stt_server/client.py`` stays unchanged (it is the surface Koda pins by
+    ``connect`` itself stays unchanged (it is part of the surface Koda pins by
     SHA). The client is built with ``uri=URI``, so the uri branch, the one that
     calls ``ws_connect``, is the one connect takes; a call for any other uri,
     or any other transport, is refused rather than opened elsewhere. A

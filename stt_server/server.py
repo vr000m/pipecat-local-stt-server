@@ -61,6 +61,7 @@ from .backend import (
     abort_backend,
     check_backend_options,
     option_schema_of,
+    pack_field,
 )
 from .backends import UnsupportedLanguageError, normalize_language
 from .errors import ConfigError
@@ -1379,6 +1380,10 @@ class TranscriptionServer:
                 return connection.respond(401, "unauthorized\n")
         return None
 
+    def _backend_identity(self) -> dict[str, str | None]:
+        backend = self._backend
+        return {**pack_field(backend), "name": backend.backend_name, "model": backend.model}
+
     async def _handle_connection(self, ws: ServerConnection) -> None:
         task = asyncio.current_task()
         assert task is not None
@@ -1405,10 +1410,7 @@ class TranscriptionServer:
                     # Backend identity — lets a client verify which ASR is
                     # actually behind this socket instead of trusting the
                     # socket path. Additive optional field; old readers ignore.
-                    "backend": {
-                        "name": self._backend.backend_name,
-                        "model": self._backend.model,
-                    },
+                    "backend": self._backend_identity(),
                 },
             )
             session_snapshot = _session_snapshot(state)
@@ -1855,10 +1857,7 @@ class TranscriptionServer:
                 "session_id": state.session_id,
                 # Backend identity, mirrored from server.hello — so a status
                 # probe alone is enough to confirm which ASR is running.
-                "backend": {
-                    "name": self._backend.backend_name,
-                    "model": self._backend.model,
-                },
+                "backend": self._backend_identity(),
                 "queue_depth": 1 if state.in_flight_task and not state.in_flight_task.done() else 0,
                 "uncommitted_bytes": len(state.buffer),
                 "uptime_seconds": time.monotonic() - state.started_monotonic,

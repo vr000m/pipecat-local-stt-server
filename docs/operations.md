@@ -31,9 +31,36 @@ see [Kyutai](#kyutai-agent-and-its-own-venv). Set
 A bare `uv sync` or `uv run` can remove extras, so use `uv run --no-sync`
 for commands in an existing environment.
 
-Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, or `moonshine` to
-install another backend. The [port table](#per-backend-port-convention) lists
-their endpoints. Each install starts that agent.
+Replace `parakeet` with `whisper`, `nemotron`, `cohere`, `kyutai`, or
+`moonshine` to install another backend. The
+[port table](#per-backend-port-convention) lists their endpoints. Each install
+starts that agent.
+
+For TinyASR, [install the release wheel in `.venv-tinyasr` and prefetch the
+pack](backends.md#tinyasr) first. `just stt-install tinyasr` and the direct
+installer use that environment by default.
+
+`just stt-install tinyasr`, the direct installer, and `just stt-enable tinyasr`
+check the configured model's Python dependencies and native ABI before
+changing the plist or starting the agent. A local pack requires NumPy.
+A Hub pack also requires Hugging Face Hub. Both the probe and the agent
+start Python with `-E -P` so the checkout and `PYTHONPATH` do not override
+the installed package.
+
+A checkout has no bundled library. To run the agent from source, set
+`PIPECAT_STT_TINYASR_LIBRARY` to the absolute path of an ABI 10 library before
+`just stt-install tinyasr`. The recipe then installs the checkout into
+`.venv-tinyasr` if its packages are missing, which replaces a release wheel
+there. With no usable library, the recipe refuses before it installs anything.
+
+Enable reads the interpreter, model, pack, working directory, and library
+selection from the existing plist. The installer records an empty library
+override for the bundled runtime so the agent uses it even when the launchd
+session has an override. Reinstall to change these settings or refresh a
+TinyASR plist that lacks the pack, the library selection, or the Python flags
+above. Enable refuses such a plist, because the agent could take a different
+value from the launchd session. Set `PIPECAT_STT_SKIP_DEP_SYNC=1` if you manage
+the dependencies and ABI checks yourself.
 
 A cold start can spend minutes downloading weights. Prefetch first so a
 launch failure does not repeat that work under launchd's restart policy. See
@@ -54,11 +81,13 @@ Legacy `KODA_STT_*` aliases remain supported where they exist; `HOST`, `PORT`,
 and `AUTH_TOKEN_FILE` have no `KODA_` alias. For the `cohere` backend the
 installer also forwards `PIPECAT_STT_COHERE_TRANSCRIPT_MODE` (`clean` or
 `verbatim`) into the plist's environment; it is ignored for other backends. An
-invalid transcript mode fails the install. For `cohere` and `nemotron`,
+invalid transcript mode fails the install. For `tinyasr` it records
+`PIPECAT_STT_TINYASR_PACK` and `PIPECAT_STT_TINYASR_LIBRARY`. For `cohere`
+and `nemotron`,
 `just stt-install` and `just stt-enable` also check that the installed
-mlx-audio meets the minimum version (0.6.12) before they skip the dependency
-sync. Versions compare under PEP 440: 0.6.12.dev1 and 0.6.12rc1 are older,
-0.6.12.post1 is accepted, and an epoch counts first. An interpreter other than
+mlx-audio meets the minimum version (0.6.13) before they skip the dependency
+sync. Versions compare under PEP 440: 0.6.13.dev1 and 0.6.13rc1 are older,
+0.6.13.post1 is accepted, and an epoch counts first. An interpreter other than
 the default venv python cannot be synced, so an older mlx-audio there fails the
 recipe. Uninstall reads the socket path from the installed plist, not the
 environment, and waits for the old job to unload before cleanup. See
@@ -97,6 +126,7 @@ by choosing its endpoint.
 | kyutai | `pipecat.stt-server.kyutai` | 9665 |
 | moonshine | `pipecat.stt-server.moonshine` | 9965 |
 | cohere | `pipecat.stt-server.cohere` | 10065 |
+| tinyasr | `pipecat.stt-server.tinyasr` | 10165 |
 
 Agents bind loopback TCP (`127.0.0.1:<port>`) by default. A Unix socket is
 opt-in: set `PIPECAT_STT_SOCKET` when running `just stt-install` (see
@@ -139,7 +169,7 @@ into a separate `.venv-kyutai` (`UV_PROJECT_ENVIRONMENT=.venv-kyutai uv sync
 The kyutai agent runs `.venv-kyutai/bin/python` (override with
 `PIPECAT_STT_PYTHON`). `just stt-install` picks the interpreter once
 (`PIPECAT_STT_PYTHON` when set, else the backend's venv python, honouring a
-`venv=`/`kyutai_venv=` override), checks the backend's extra under it and passes
+`venv=`/`kyutai_venv=`/`tinyasr_venv=` override), checks the backend's extra under it and passes
 that same interpreter to the installer as `PIPECAT_STT_PYTHON`, so the plist
 records the interpreter that was checked. `just stt-enable` checks the
 interpreter the installed plist runs (its `ProgramArguments[0]`) and ignores
@@ -215,7 +245,10 @@ peak RSS), and, on connect, replies with a `server.hello` carrying
 protocol version, audio format, and capabilities. Both `server.hello` and
 `server.status` also carry a `backend` object — `{"name": ..., "model": ...}` —
 naming the ASR actually behind the endpoint, so a client can verify it rather
-than trust the socket path or port. The `status` subcommand wraps that round-trip:
+than trust the socket path or port. Both events include `backend.pack` for
+TinyASR, with the filename stem of the loaded recognizer. The `status`
+subcommand wraps that round-trip, and its text output adds the pack after the
+model:
 
 ```bash
 # Text output (exit 0 on success, 1 on not-reachable/timeout/error)
@@ -263,7 +296,7 @@ The `server.status` reply fields, for scripting against `--json`:
 | `uptime_seconds` | float | seconds since this session was created |
 | `pid` | int | server process id |
 | `rss_bytes` | int | peak RSS in bytes, normalised across macOS/Linux |
-| `backend` | object | active backend `name` and `model` |
+| `backend` | object | active backend `name` and `model`, plus `pack` for TinyASR |
 
 Use this as a preflight before starting a client, in CI smoke tests, or
 from a LaunchAgent keepalive script. The existing `--socket-path`/`--host`/

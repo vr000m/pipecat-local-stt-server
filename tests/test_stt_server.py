@@ -2028,6 +2028,34 @@ async def test_client_connect_transport_unchanged(monkeypatch, kwargs, want, tok
     ]
 
 
+@pytest.mark.parametrize(
+    "token", ["private\ntoken", "private\x00token", "private token", "privaté"]
+)
+def test_client_refuses_an_unusable_token_without_disclosing_it(token):
+    with pytest.raises(ValueError, match="auth_token must hold one token") as excinfo:
+        TranscriptionClient(uri="ws://127.0.0.1:1", auth_token=token)
+    assert "priva" not in str(excinfo.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw", "header"),
+    [(" s3cret\r\n", "Bearer s3cret"), ("s3cret", "Bearer s3cret"), (" \n", None), ("", None)],
+)
+async def test_client_strips_whitespace_around_its_token(monkeypatch, raw, header):
+    import stt_server.client as C
+
+    sent = []
+
+    async def connect(*args, additional_headers, **kw):
+        sent.append(additional_headers)
+        return _FakeWs(_HANDSHAKE)
+
+    monkeypatch.setattr(C, "ws_connect", connect)
+    await TranscriptionClient(uri="ws://127.0.0.1:1", auth_token=raw).connect()
+    assert sent == [{"Authorization": header} if header else None]
+
+
 # ---------------------------------------------------------------------------
 # Shared language contract and backend_options on the wire
 # ---------------------------------------------------------------------------

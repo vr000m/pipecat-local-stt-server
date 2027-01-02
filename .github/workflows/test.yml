@@ -6,6 +6,9 @@ on:
   pull_request:
 
 jobs:
+  tinyasr-wheel:
+    uses: ./.github/workflows/tinyasr-wheel.yml
+
   # Base + backend extras. The MLX/Parakeet wheels are macOS/Apple-Silicon
   # only, so the full-extras job runs on macos-15 (Apple Silicon runners).
   test-macos:

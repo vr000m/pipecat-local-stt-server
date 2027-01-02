@@ -18,8 +18,12 @@ permissions:
   contents: read
 
 jobs:
+  tinyasr-wheel:
+    uses: ./.github/workflows/tinyasr-wheel.yml
+
   publish:
     name: Build and publish to PyPI
+    needs: tinyasr-wheel
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -32,16 +36,25 @@ jobs:
         uses: astral-sh/setup-uv@v7
       - name: Build sdist + wheel
         run: uv build
+      - name: Download the smoke-tested Apple Silicon wheel
+        uses: actions/download-artifact@v8
+        with:
+          name: tinyasr-macos-arm64-wheel
+          path: dist
       - name: Verify the built version matches the release tag
         # Guard against publishing a stale/mismatched artifact: the version
         # baked into the wheel must equal the tag the release points at
         # (tag `vX.Y.Z` -> dist `…-X.Y.Z-…`). Fail loudly otherwise.
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          if ! ls dist/pipecat_local_stt_server-"${tag}"-*.whl >/dev/null 2>&1; then
-            echo "::error::built artifacts do not match release tag ${GITHUB_REF_NAME} (expected version ${tag})"
-            ls -1 dist/
-            exit 1
-          fi
+          for artifact in \
+            "pipecat_local_stt_server-${tag}.tar.gz" \
+            "pipecat_local_stt_server-${tag}-py3-none-any.whl" \
+            "pipecat_local_stt_server-${tag}-py3-none-macosx_15_0_arm64.whl"; do
+            if [[ ! -f "dist/$artifact" ]]; then
+              echo "::error::missing release artifact $artifact"
+              exit 1
+            fi
+          done
       - name: Publish to PyPI (OIDC trusted publishing)
         uses: pypa/gh-action-pypi-publish@release/v1

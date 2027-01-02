@@ -52,8 +52,8 @@ into this script. Koda's ``docs/benchmarks`` / ``~/koda-data`` JSON corpora
 contain real names, companies, and financials — do NOT point ``--corpus`` at
 those and do NOT commit a derived audio corpus. Use a synthetic or
 consented-recording corpus, and keep it outside the repo. As a guard, the
-script refuses a ``--corpus`` directory that sits under ``docs/benchmarks``
-or ``~/koda-data`` unless ``--allow-pii-corpus`` is passed.
+script refuses corpus directories and paired paths that resolve under
+``docs/benchmarks`` or ``~/koda-data`` unless ``--allow-pii-corpus`` is passed.
 
 Prerequisite
 ------------
@@ -68,10 +68,8 @@ import argparse
 import asyncio
 import json
 import os
-import re
 import sys
 import time
-import wave
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import mean, median
@@ -81,123 +79,21 @@ from statistics import mean, median
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO_ROOT))
 
+from scripts._benchmark_lib import (
+    CorpusError,
+    CorpusPrivacyError,
+    Utterance,
+    load_corpus,
+    read_wav_pcm16,
+    word_error_rate,
+)
 from stt_server import protocol as P  # noqa: E402
 from stt_server.client import TranscriptionClient  # noqa: E402
-
-# Directories known to hold PII-bearing corpora — refuse these by default.
-# ``docs/benchmarks`` is anchored to the repo root (derived from this file's
-# location), NOT the process cwd: the script is runnable by absolute path from
-# anywhere, and a cwd-relative guard would silently fail to refuse the real
-# PII corpus whenever the caller is outside the repo root.
-_PII_CORPUS_ROOTS = (
-    (_REPO_ROOT / "docs" / "benchmarks").resolve(),
-    Path(os.path.expanduser("~/koda-data")).resolve(),
-)
 
 # Audio is streamed to the server in ~1 s frames.
 _FRAME_BYTES = (
     P.AUDIO_SAMPLE_RATE_HZ * P.AUDIO_CHANNELS * 2  # 16-bit => 2 bytes/sample
 )
-
-
-# ---------------------------------------------------------------------------
-# WER
-# ---------------------------------------------------------------------------
-
-_WORD_RE = re.compile(r"[^\w']+")
-
-
-def _normalize(text: str) -> list[str]:
-    """Lowercase, strip punctuation, collapse whitespace into a word list."""
-    return [w for w in _WORD_RE.split(text.lower()) if w]
-
-
-def word_error_rate(reference: str, hypothesis: str) -> float:
-    """Levenshtein-based WER = (S + D + I) / N over whitespace-ish tokens.
-
-    Returns 0.0 when the reference is empty and the hypothesis is also empty;
-    returns 1.0 when the reference is empty but the hypothesis is not (pure
-    insertions, undefined denominator — treated as a full miss).
-    """
-    ref = _normalize(reference)
-    hyp = _normalize(hypothesis)
-    if not ref:
-        return 0.0 if not hyp else 1.0
-    # Classic edit-distance DP over the two token sequences.
-    prev = list(range(len(hyp) + 1))
-    for i, r in enumerate(ref, start=1):
-        curr = [i]
-        for j, h in enumerate(hyp, start=1):
-            cost = 0 if r == h else 1
-            curr.append(
-                min(
-                    prev[j] + 1,  # deletion
-                    curr[j - 1] + 1,  # insertion
-                    prev[j - 1] + cost,  # substitution / match
-                )
-            )
-        prev = curr
-    return prev[-1] / len(ref)
-
-
-# ---------------------------------------------------------------------------
-# Corpus loading
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class Utterance:
-    stem: str
-    audio_path: Path
-    reference: str | None  # None when no .txt sidecar exists
-
-
-def _read_wav_pcm16(path: Path) -> bytes:
-    """Read a 16 kHz mono 16-bit PCM WAV and return its raw PCM bytes.
-
-    Raises ``ValueError`` on any format mismatch — the wire protocol is
-    pinned to 16 kHz PCM16LE mono and silent resampling would corrupt the
-    benchmark.
-    """
-    with wave.open(str(path), "rb") as wf:
-        if wf.getnchannels() != P.AUDIO_CHANNELS:
-            raise ValueError(f"{path}: expected mono, got {wf.getnchannels()} ch")
-        if wf.getsampwidth() != 2:
-            raise ValueError(f"{path}: expected 16-bit PCM, got {wf.getsampwidth() * 8}-bit")
-        if wf.getframerate() != P.AUDIO_SAMPLE_RATE_HZ:
-            raise ValueError(
-                f"{path}: expected {P.AUDIO_SAMPLE_RATE_HZ} Hz, got {wf.getframerate()} Hz"
-            )
-        return wf.readframes(wf.getnframes())
-
-
-def load_corpus(corpus_dir: Path, *, allow_pii: bool) -> list[Utterance]:
-    """Discover ``<stem>.wav`` / ``<stem>.txt`` pairs under ``corpus_dir``."""
-    corpus_dir = corpus_dir.resolve()
-    if not corpus_dir.is_dir():
-        raise SystemExit(f"corpus directory not found: {corpus_dir}")
-    if not allow_pii:
-        for root in _PII_CORPUS_ROOTS:
-            if corpus_dir == root or root in corpus_dir.parents:
-                raise SystemExit(
-                    f"refusing PII-bearing corpus root {corpus_dir} "
-                    f"(under {root}); pass --allow-pii-corpus to override"
-                )
-    utterances: list[Utterance] = []
-    for wav in sorted(corpus_dir.glob("*.wav")):
-        txt = wav.with_suffix(".txt")
-        reference = txt.read_text(encoding="utf-8").strip() if txt.is_file() else None
-        if reference is None:
-            print(f"warning: {wav.name} has no .txt reference — latency-only", file=sys.stderr)
-        utterances.append(Utterance(stem=wav.stem, audio_path=wav, reference=reference))
-    # Flag orphan references (a .txt with no audio).
-    for txt in sorted(corpus_dir.glob("*.txt")):
-        if not txt.with_suffix(".wav").is_file():
-            print(f"warning: {txt.name} has no .wav audio — skipped", file=sys.stderr)
-    if not utterances:
-        raise SystemExit(f"no .wav utterances found in {corpus_dir}")
-    return utterances
-
 
 # ---------------------------------------------------------------------------
 # Endpoint config
@@ -380,7 +276,9 @@ async def run_benchmark(
 
     for utt in utterances:
         try:
-            pcm = _read_wav_pcm16(utt.audio_path)
+            pcm = read_wav_pcm16(utt.audio_path, allow_pii=utt.allow_pii)
+        except (CorpusPrivacyError, OSError) as exc:
+            raise SystemExit(f"cannot open benchmark clip {utt.stem!r}: {exc}") from exc
         except ValueError as exc:
             print(f"warning: skipping {utt.stem}: {exc}", file=sys.stderr)
             continue
@@ -518,7 +416,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    utterances = load_corpus(args.corpus, allow_pii=args.allow_pii_corpus)
+    try:
+        utterances = load_corpus(args.corpus, allow_pii=args.allow_pii_corpus)
+    except CorpusError as exc:
+        raise SystemExit(str(exc)) from exc
     whisper_ep, parakeet_ep = _build_endpoints(args)
     print(
         f"corpus: {args.corpus} ({len(utterances)} utterances)\n"

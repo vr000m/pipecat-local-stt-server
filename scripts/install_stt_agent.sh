@@ -17,8 +17,8 @@
 #                       the agent listens on loopback TCP (the default).
 #   PIPECAT_STT_HOST    loopback host for TCP mode (default: 127.0.0.1)
 #   PIPECAT_STT_PORT    TCP port (default: backend canonical port — whisper/mlx
-#                       9565, kyutai 9665, parakeet 9765, nemotron 9865, moonshine 9965, cohere 10065; the echo
-#                       backend has none and requires an explicit port)
+#                       9565, kyutai 9665, parakeet 9765, nemotron 9865, moonshine 9965,
+#                       cohere 10065, tinyasr 10165; echo requires an explicit port)
 #   PIPECAT_STT_AUTH_TOKEN_FILE  absolute path to a file holding the auth token
 #                       (TCP mode). Raw PIPECAT_STT_AUTH_TOKEN is refused. The
 #                       policy below is stt_server.auth.load_token_file, which
@@ -38,18 +38,21 @@
 #                       launchd to finish tearing the old job down before
 #                       bootstrap, and before uninstall removes a socket
 #                       (default 30)
-#   PIPECAT_STT_PYTHON  interpreter (default: .venv/bin/python, or
-#                       .venv-kyutai/bin/python for the kyutai backend)
-#   PIPECAT_STT_BACKEND (KODA_STT_BACKEND) backend name: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine (default: mlx)
+#   PIPECAT_STT_PYTHON  interpreter (default: .venv/bin/python,
+#                       .venv-kyutai/bin/python for the kyutai backend, or
+#                       .venv-tinyasr/bin/python for the tinyasr backend)
+#   PIPECAT_STT_BACKEND (KODA_STT_BACKEND) backend name: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine|tinyasr (default: mlx)
 #   PIPECAT_STT_MODEL   (KODA_STT_MODEL)   model id (default: backend-aware — Whisper repo for
 #                       mlx/echo, mlx-community/parakeet-tdt-0.6b-v3 for parakeet,
 #                       mlx-community/nemotron-3.5-asr-streaming-0.6b for nemotron,
 #                       CohereLabs/cohere-transcribe-2.0 for cohere,
 #                       kyutai/stt-1b-en_fr-mlx for kyutai, medium-streaming@en for
-#                       moonshine; spec grammar [<arch>][@<lang>[,<lang>...]])
+#                       moonshine, TelegramMessenger/TinyASR for tinyasr)
 #   PIPECAT_STT_COHERE_TRANSCRIPT_MODE  cohere backend only: clean|verbatim, written into the
 #                       plist so the agent sees it (launchd passes no other environment).
 #                       Anything else fails the install; ignored for other backends.
+#   PIPECAT_STT_TINYASR_LIBRARY  optional absolute library override for tinyasr
+#   PIPECAT_STT_TINYASR_PACK     TinyASR pack filename stem (default: en-ru-uk)
 #
 # Two-agent install recipe (run Whisper and Parakeet ASR side by side). The
 # default transport is loopback TCP on the backend's canonical port:
@@ -148,6 +151,8 @@ elif [[ "$BACKEND" == "kyutai" ]]; then
     DEFAULT_MODEL="kyutai/stt-1b-en_fr-mlx"
 elif [[ "$BACKEND" == "moonshine" ]]; then
     DEFAULT_MODEL="medium-streaming@en"
+elif [[ "$BACKEND" == "tinyasr" ]]; then
+    DEFAULT_MODEL="TelegramMessenger/TinyASR"
 else
     DEFAULT_MODEL="mlx-community/whisper-large-v3-turbo"
 fi
@@ -171,6 +176,7 @@ canonical_port() {
     nemotron) echo 9865 ;;
     moonshine) echo 9965 ;;
     cohere) echo 10065 ;;
+    tinyasr) echo 10165 ;;
     *) return 1 ;;
     esac
 }
@@ -199,7 +205,7 @@ cmd="${1:-install}"
 # nothing on stdout, for a backend that has no canonical port.
 if [[ "$cmd" == "port" ]]; then
     if ! canonical_port "${2:-$BACKEND}"; then
-        echo "error: backend '${2:-$BACKEND}' has no canonical port (backends with one: mlx|kyutai|parakeet|nemotron|moonshine|cohere)" >&2
+        echo "error: backend '${2:-$BACKEND}' has no canonical port (backends with one: mlx|kyutai|parakeet|nemotron|moonshine|cohere|tinyasr)" >&2
         exit 1
     fi
     exit 0
@@ -233,6 +239,8 @@ fi
 # the renderer), so uninstall/status/logs do not require e.g. .venv-kyutai.
 if [[ "$BACKEND" == "kyutai" ]]; then
     DEFAULT_PYTHON="$REPO_ROOT/.venv-kyutai/bin/python"
+elif [[ "$BACKEND" == "tinyasr" ]]; then
+    DEFAULT_PYTHON="$REPO_ROOT/.venv-tinyasr/bin/python"
 else
     DEFAULT_PYTHON="$REPO_ROOT/.venv/bin/python"
 fi
@@ -240,6 +248,8 @@ PYTHON="${PIPECAT_STT_PYTHON:-$DEFAULT_PYTHON}"
 if [[ "$cmd" == "install" && ! -x "$PYTHON" ]]; then
     if [[ "$BACKEND" == "kyutai" ]]; then
         echo "error: $PYTHON not found — create the kyutai venv first ('just _ensure-extra kyutai' creates .venv-kyutai)" >&2
+    elif [[ "$BACKEND" == "tinyasr" ]]; then
+        echo "error: $PYTHON not found — create the TinyASR venv first (see docs/backends.md#tinyasr)" >&2
     else
         echo "error: $PYTHON not found — run 'uv sync' first" >&2
     fi
@@ -626,9 +636,9 @@ validate_socket_path() {
 render_plist() {
     # Same names as the renderer's _BACKEND_RE; fail here, before any mkdir.
     case "$BACKEND" in
-    echo | mlx | parakeet | nemotron | cohere | kyutai | moonshine) : ;;
+    echo | mlx | parakeet | nemotron | cohere | kyutai | moonshine | tinyasr) : ;;
     *)
-        echo "error: unknown backend '$BACKEND' (valid: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine)" >&2
+        echo "error: unknown backend '$BACKEND' (valid: echo|mlx|parakeet|nemotron|cohere|kyutai|moonshine|tinyasr)" >&2
         exit 2
         ;;
     esac
@@ -666,6 +676,10 @@ render_plist() {
             validate_token_file "$AUTH_TOKEN_FILE"
             AUTH_TOKEN_FILE="$RESOLVED_TOKEN_FILE"
         fi
+    fi
+    if [[ "$BACKEND" == "tinyasr" && -z "${PIPECAT_STT_SKIP_DEP_SYNC:-}" ]]; then
+        bash "$REPO_ROOT/scripts/check_tinyasr_runtime.sh" \
+            "$PYTHON" "$MODEL" "$REPO_ROOT"
     fi
     local plist_dir=""
     path_dirname plist_dir "$PLIST_DST"
@@ -709,12 +723,16 @@ render_plist() {
     if [[ "$BACKEND" == "cohere" ]]; then
         cohere_mode="${PIPECAT_STT_COHERE_TRANSCRIPT_MODE:-}"
     fi
+    local -a python_flags=()
+    if [[ "$BACKEND" == "tinyasr" ]]; then
+        python_flags=(-E -P)
+    fi
     env "${transport_env[@]}" \
         PIPECAT_STT_COHERE_TRANSCRIPT_MODE="$cohere_mode" \
         PYTHON="$PYTHON" REPO_ROOT="$REPO_ROOT" \
         BACKEND="$BACKEND" MODEL="$MODEL" HOME="$HOME" LOG_DIR="$LOG_DIR" \
         PLIST_DST="$PLIST_DST" PIPECAT_STT_LABEL="$LABEL" \
-        "$PYTHON" "$RENDER_PY"
+        "$PYTHON" "${python_flags[@]+"${python_flags[@]}"}" "$RENDER_PY"
 }
 
 case "$cmd" in

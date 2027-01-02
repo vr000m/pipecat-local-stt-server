@@ -267,6 +267,7 @@ class _Recorder:
         self._cancel_at = cancel_at
         stream._load = self.load
         stream._decode = self.decode
+        stream._release = self.release
 
     def _maybe_cancel(self, stage):
         self.stages.append(stage)
@@ -283,15 +284,19 @@ class _Recorder:
         self._maybe_cancel("decode")
         return "text"
 
+    def release(self, loaded):
+        assert loaded == "loaded"
+        self.stages.append("release")
+
 
 # Stream invariants x every backend's stream. Where cancel lands -> which
 # skeleton stages ran and what events come out.
 _CANCEL_POINTS = {
-    "never": (["load", "decode"], [("delta", "text"), ("completed", "text")]),
+    "never": (["load", "decode", "release"], [("delta", "text"), ("completed", "text")]),
     "before end": ([], []),
     "queued for the slot": ([], []),
-    "during the load": (["load"], []),
-    "during the decode": (["load", "decode"], []),
+    "during the load": (["load", "release"], []),
+    "during the decode": (["load", "decode", "release"], []),
 }
 
 
@@ -351,7 +356,7 @@ def test_stream_events_contract(cls, text, kinds):
 
     stages, got = asyncio.run(run())
     if text:
-        assert got == kinds and stages == ["load", "decode"]
+        assert got == kinds and stages == ["load", "decode", "release"]
     else:
         assert got == ["completed"] and stages == []
 
@@ -408,7 +413,7 @@ def test_options_backend_stream_copies_its_options(name):
 # ``materialize_parameters``: this package calls the shared helper after load.
 # ``library``: the backend never holds the model object (``mlx_whisper.transcribe``
 # loads and caches it), and the library's own loader evaluates the parameters.
-# ``not mlx``: decodes on ONNX Runtime, no MLX arrays.
+# ``not mlx``: CPU decode, no MLX arrays.
 _MATERIALISED_BY = {
     "mlx": "library",
     "parakeet": "materialize_parameters",
@@ -416,6 +421,7 @@ _MATERIALISED_BY = {
     "cohere": "materialize_parameters",
     "kyutai": "materialize_parameters",
     "moonshine": "not mlx",
+    "tinyasr": "not mlx",
 }
 
 
@@ -441,4 +447,5 @@ def test_loaded_weights_are_materialised(name):
         load_models = pytest.importorskip("mlx_whisper.load_models")
         assert "mx.eval(model.parameters())" in inspect.getsource(load_models.load_model)
     else:
-        assert "mlx" not in inspect.getsource(module).replace("mlx_whisper", "")
+        src = inspect.getsource(module).replace("_mlx_loader", "")
+        assert "mlx" not in src

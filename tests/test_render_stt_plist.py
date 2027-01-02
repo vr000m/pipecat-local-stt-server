@@ -25,6 +25,7 @@ import importlib.util
 import os
 import plistlib
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -288,6 +289,34 @@ def test_backend_allowlist_accepts_supported_backends(tmp_path: Path, backend: s
     assert r.returncode == 0, f"backend={backend}: stdout={r.stdout!r} stderr={r.stderr!r}"
     plist = plistlib.loads(dst.read_bytes())
     assert backend in plist["ProgramArguments"]
+
+
+@pytest.mark.parametrize("bad_field", ["library", "pack"])
+def test_tinyasr_agent_requires_usable_artifact_configuration(tmp_path: Path, bad_field: str):
+    library = tmp_path / "libtinyasr.dylib"
+    if bad_field == "pack":
+        library.touch()
+    dst = tmp_path / "tinyasr.plist"
+    result = _run_render(
+        {
+            "BACKEND": "tinyasr",
+            "PIPECAT_STT_TINYASR_LIBRARY": str(library),
+            "PIPECAT_STT_TINYASR_PACK": "../bad" if bad_field == "pack" else "fr-de",
+        },
+        dst,
+    )
+    assert result.returncode != 0
+    assert f"PIPECAT_STT_TINYASR_{bad_field.upper()}" in result.stderr
+    assert not dst.exists()
+
+
+def test_tinyasr_agent_uses_installed_wheel_by_default(tmp_path: Path):
+    dst = tmp_path / "tinyasr.plist"
+    result = _run_render({"BACKEND": "tinyasr"}, dst)
+    assert result.returncode == 0, result.stderr
+    env = plistlib.loads(dst.read_bytes())["EnvironmentVariables"]
+    assert env["PIPECAT_STT_TINYASR_PACK"] == "en-ru-uk"
+    assert env["PIPECAT_STT_TINYASR_LIBRARY"] == ""
 
 
 def test_backend_allowlist_rejects_bogus_backend(tmp_path: Path):
@@ -766,3 +795,106 @@ def test_renderer_and_backend_share_one_transcript_mode_rule(tmp_path: Path, raw
         assert plistlib.loads(dst.read_bytes())["EnvironmentVariables"][_MODE_VAR] == expected
     source = (Path(__file__).resolve().parent.parent / "scripts/render_stt_plist.py").read_text()
     assert "clean|verbatim" not in source.replace("'|'.join", ""), "renderer re-declares the modes"
+
+
+def test_tinyasr_agent_runs_with_same_python_flags_as_preflight(tmp_path: Path):
+    dst = tmp_path / "tinyasr.plist"
+    result = _run_render({"BACKEND": "tinyasr"}, dst)
+    assert result.returncode == 0, result.stderr
+    assert plistlib.loads(dst.read_bytes())["ProgramArguments"][1:5] == [
+        "-E",
+        "-P",
+        "-m",
+        "stt_server",
+    ]
+
+
+# Invariant: the renderer, the backend and the plist reader agree on the pack, and
+# a blank value is unset. The library differs on purpose: an empty value is
+# recorded, because it selects the bundled runtime and blocks a launchd override.
+# State space: pack {unset, empty, blank, valid, padded, malformed} x library
+# {unset, empty, set}.
+@pytest.mark.parametrize("library", [None, "", "libtinyasr.dylib"])
+@pytest.mark.parametrize(
+    ("pack", "selected"),
+    [
+        (None, "en-ru-uk"),
+        ("", "en-ru-uk"),
+        ("   ", "en-ru-uk"),
+        ("fr-de", "fr-de"),
+        (" fr-de", None),
+        ("../bad", None),
+    ],
+)
+def test_tinyasr_pack_has_one_rule_for_rendering_and_serving(
+    tmp_path: Path, monkeypatch, pack: str | None, selected: str | None, library: str | None
+):
+    from scripts import read_stt_plist
+    from stt_server.backends import TINYASR_LIBRARY_ENV, TINYASR_PACK_ENV
+    from stt_server.backends.tinyasr import prefetch_specs
+    from stt_server.errors import ConfigError
+
+    if library:
+        (tmp_path / library).touch()
+        library = str(tmp_path / library)
+    dst = tmp_path / "tinyasr.plist"
+    settings = {TINYASR_PACK_ENV: pack, TINYASR_LIBRARY_ENV: library}
+    result = _run_render({"BACKEND": "tinyasr", **settings}, dst)
+    monkeypatch.delenv(TINYASR_PACK_ENV, raising=False)
+    if pack is not None:
+        monkeypatch.setenv(TINYASR_PACK_ENV, pack)
+    if selected is None:
+        assert result.returncode != 0 and not dst.exists()
+        with pytest.raises(ConfigError, match=TINYASR_PACK_ENV):
+            prefetch_specs(None)
+        return
+    assert result.returncode == 0, result.stderr
+    assert prefetch_specs(None)[0].required[0] == f"{selected}.tzf.gz"
+    plist = plistlib.loads(dst.read_bytes())
+    assert plist["EnvironmentVariables"][TINYASR_LIBRARY_ENV] == (library or "")
+    assert read_stt_plist.read_field(plist, TINYASR_LIBRARY_ENV) == (library or "")
+    assert read_stt_plist.read_field(plist, TINYASR_PACK_ENV) == selected
+    if pack is not None:
+        plist["EnvironmentVariables"][TINYASR_PACK_ENV] = pack
+        assert read_stt_plist.read_field(plist, TINYASR_PACK_ENV) == pack
+
+
+@pytest.mark.parametrize("backend", ["cohere", "tinyasr"])
+def test_renderer_validates_settings_without_importing_the_backend(tmp_path: Path, backend: str):
+    code = (
+        "import runpy, sys\n"
+        "runpy.run_path(sys.argv[1], run_name='__main__')\n"
+        "print(sorted(m for m in sys.modules if m.startswith('stt_server.backends.')))\n"
+    )
+    env = {**SNAPSHOT_ENV, "BACKEND": backend, "PLIST_DST": str(tmp_path / "agent.plist")}
+    env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "['stt_server.backends._language']"
+
+
+# A TinyASR agent's interpreter has a release wheel, so its stt_server can be another
+# version than this checkout. A name either side lacks is refused by naming that.
+@pytest.mark.parametrize("module", ["backends/__init__.py", "env.py", "auth.py"])
+def test_renderer_names_a_version_mismatch(tmp_path: Path, module: str):
+    package = tmp_path / "site" / "stt_server"
+    shutil.copytree(REPO_ROOT / "stt_server", package)
+    source = package / module
+    if module == "auth.py":
+        name = "stt_server.auth"
+        source.unlink()
+    else:
+        name = "selected_tinyasr_pack" if "backends" in module else "env_first"
+        source.write_text(source.read_text().replace(name, "renamed"))
+    dst = tmp_path / "tinyasr.plist"
+    result = _run_render({"BACKEND": "tinyasr", "PYTHONPATH": str(package.parent)}, dst)
+    assert result.returncode == 1 and not dst.exists()
+    assert "does not match this checkout" in result.stderr and name in result.stderr
+    assert "Traceback" not in result.stderr

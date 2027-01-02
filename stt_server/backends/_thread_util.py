@@ -79,9 +79,13 @@ def run_in_daemon_thread(func: Callable[[], _T], *, thread_name: str) -> asyncio
         try:
             result = func()
         except BaseException as exc:  # noqa: BLE001 — marshal across threads
-            loop.call_soon_threadsafe(_set_exception_safe, fut, exc)
+            callback, value = _set_exception_safe, exc
         else:
-            loop.call_soon_threadsafe(_set_result_safe, fut, result)
+            callback, value = _set_result_safe, result
+        try:
+            loop.call_soon_threadsafe(callback, fut, value)
+        except RuntimeError:
+            pass  # A daemon may finish after its loop closes.
 
     threading.Thread(target=_runner, daemon=True, name=thread_name).start()
     return fut
@@ -234,8 +238,9 @@ class BufferedDecodeStream:
     The in-flight count is released on every exit path. Load and decode
     failures raise and are turned into ``transcript.failed`` by the server.
 
-    Subclasses set ``thread_name`` and implement ``_decode``; ``_load`` and
-    ``min_audio_bytes`` are optional hooks. A ``_decode`` with several
+    Subclasses set ``thread_name`` and implement ``_decode``. They can override
+    ``min_audio_bytes`` or use ``_load`` and ``_release`` to borrow decode resources
+    for the duration of the slot. A ``_decode`` with several
     expensive stages checks ``self._is_cancelled()`` between them.
     """
 
@@ -294,12 +299,15 @@ class BufferedDecodeStream:
                 if not granted or len(self._buf) < self.min_audio_bytes:
                     return ""
                 loaded = self._load()
-                # ``cancel()`` empties the buffer, so a cancel during the load
-                # leaves nothing to copy; one check after the copy covers both.
-                pcm = bytes(self._buf)
-                if self._is_cancelled():
-                    return ""
-                return self._decode(loaded, pcm)
+                try:
+                    # ``cancel()`` empties the buffer, so a cancel during the load
+                    # leaves nothing to copy; one check after the copy covers both.
+                    pcm = bytes(self._buf)
+                    if self._is_cancelled():
+                        return ""
+                    return self._decode(loaded, pcm)
+                finally:
+                    self._release(loaded)
         finally:
             self._backend._mark_inflight_end()
 
@@ -307,6 +315,9 @@ class BufferedDecodeStream:
         """Load what ``_decode`` needs (runs in the slot, before the audio is
         copied). Returns ``None`` by default."""
         return None
+
+    def _release(self, loaded: Any) -> None:
+        """Return resources from ``_load`` before releasing the slot and in-flight mark."""
 
     def _decode(self, loaded: Any, pcm: bytes) -> str:
         """Decode ``pcm`` (PCM16LE mono 16 kHz) to text. Runs in the slot."""

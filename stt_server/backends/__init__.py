@@ -13,10 +13,12 @@ module-level ``prefetch_specs(model) -> list[SnapshotSpec]`` (see
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
+from ..env import env_first
 from ..errors import ConfigError
 from ._language import UnsupportedLanguageError as UnsupportedLanguageError
 from ._language import normalize_language as normalize_language
@@ -34,6 +36,7 @@ DEFAULT_MOONSHINE_MODEL = "medium-streaming@en"
 # Cohere Transcribe 2 (2B). ``cohere-transcribe-2.0-nano`` (450M) is the small variant.
 DEFAULT_COHERE_MODEL = "CohereLabs/cohere-transcribe-2.0"
 COHERE_NANO_MODEL = "CohereLabs/cohere-transcribe-2.0-nano"
+DEFAULT_TINYASR_MODEL = "TelegramMessenger/TinyASR"
 
 # Hub commit each pinned default loads, so a push to the repo's ``main`` cannot
 # change the weights under a released server. Keyed by the exact repo id: any
@@ -51,6 +54,7 @@ PINNED_REVISIONS: dict[str, str] = {
     # mlx-audio 0.6.10; Nano is pinned too because it is the documented small variant.
     DEFAULT_COHERE_MODEL: "e317dfd3fbb332e2478a9d8f6672a5a73731ce6b",
     COHERE_NANO_MODEL: "bb5db01cc62986c11ea68c7e141ca95a262cc35b",
+    DEFAULT_TINYASR_MODEL: "444b8ff30da9237f4b0e9532bf483d158dde40cb",
 }
 
 
@@ -77,6 +81,26 @@ def normalize_cohere_transcript_mode(raw: str | None) -> str:
             f"not {raw!r} (PIPECAT_STT_COHERE_TRANSCRIPT_MODE)"
         )
     return mode
+
+
+# TinyASR settings, here for the same reason. The plist renderer records both
+# variables, so the agent uses the values the installer checked.
+TINYASR_LIBRARY_ENV = "PIPECAT_STT_TINYASR_LIBRARY"
+TINYASR_PACK_ENV = "PIPECAT_STT_TINYASR_PACK"
+DEFAULT_TINYASR_PACK = "en-ru-uk"
+
+
+def selected_tinyasr_pack() -> str:
+    """The pack used by prefetch, serving, and the plist renderer; blank is the default.
+
+    Raises :class:`~stt_server.errors.ConfigError` for a malformed pack name.
+    """
+    pack = env_first(TINYASR_PACK_ENV, default=DEFAULT_TINYASR_PACK)
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", pack):
+        raise ConfigError(
+            f"{TINYASR_PACK_ENV} must be a TinyASR pack name, such as {DEFAULT_TINYASR_PACK}"
+        )
+    return pack
 
 
 def pinned_revision(model: str | None) -> str | None:
@@ -123,6 +147,7 @@ BACKENDS: dict[str, BackendEntry] = {
         DEFAULT_MOONSHINE_MODEL,
         local_model_paths=False,
     ),
+    "tinyasr": BackendEntry("stt_server.backends.tinyasr", "TinyASRBackend", DEFAULT_TINYASR_MODEL),
 }
 
 

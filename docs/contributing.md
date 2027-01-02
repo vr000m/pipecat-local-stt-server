@@ -63,8 +63,15 @@ a missing extra as `ModuleNotFoundError` with the remedy
 
 The stream must subclass `BufferedDecodeStream` from
 `stt_server/backends/_thread_util.py`, set a `thread_name` ending in `-decode`,
-and override only `_load` and `_decode`. Load the model in `_load`, which runs
-before the audio is copied, so a cancel during the load drops the audio.
+and implement its backend hooks. Load the model in `_load`, which runs before
+the audio is copied, so a cancel during the load drops the audio. Decode in
+`_decode` and override `_release` when `_load` acquires resources that must
+be returned before the decode slot and in-flight mark are released.
+TinyASR is the one exception. It loads in `start()`, so a missing library,
+wrong ABI, or bad pack fails before the server listens, and `server.hello` can
+name the loaded pack. Its `_load` borrows that model and `_release` returns it.
+Do not copy this pattern unless a backend needs the same guarantee, because the
+load must then handle cancellation and shutdown itself.
 `tests/test_decode_guard.py` checks this for every registered backend.
 
 An MLX backend must evaluate its loaded weights on the loading thread with
@@ -74,11 +81,13 @@ for a registered backend with no entry.
 
 A backend that loads a Hugging Face snapshot resolves it with
 `_mlx_loader.resolve_checked(spec, backend=...)`, or `load_checked` for
-mlx-audio, passing its own `prefetch_specs(model)` entry. Add it to
-`_HUB_BACKENDS` in `tests/test_mlx_loader.py`, whose tables require serving to
-load exactly what `prefetch --check` reports.
+mlx-audio, passing its own `prefetch_specs(model)` entry. Verify that serving
+loads the same directory that `prefetch --check` reports. Use the
+`_HUB_BACKENDS` table in `tests/test_mlx_loader.py` for MLX loaders. TinyASR
+checks this contract in `tests/test_tinyasr_backend.py` with a native runtime
+stub.
 
-For MLX/Metal decode threads, reuse `DecodeGuardMixin` from
+For backend decode threads, reuse `DecodeGuardMixin` from
 `stt_server/backends/_thread_util.py`. Add synchronous, idempotent `abort()`
 when cleanup must survive a failed start or hard exit. It must remain safe
 while a decode thread runs; the next `start()` must recreate what it removed.
@@ -89,7 +98,10 @@ until worker threads finish. The full contracts are in `stt_server/backend.py`.
 
 Add module-level `prefetch_specs(model) -> list[SnapshotSpec]`.
 Each `SnapshotSpec.required` entry is checked against the top level of the
-snapshot only. A plain string is one literal file name, never a glob or a path.
+resolved artifact directory. A plain string is one literal file name, never a
+glob or a path. For fixed Hub filenames under one subdirectory, declare
+`hub_subdirectory` and use repository-relative `allow_patterns`. Local
+model paths point directly at their artifact directory.
 Use `SafetensorsWeights` for weights a loader globs, `FirstExisting` when the
 loader opens the first of several names that exists, `UsableIfPresent` for
 files the loader opens only when they are there, and `RequiredIfConfig` for
@@ -252,8 +264,9 @@ allow-listed package would get in a scratch copy of the lock, and the
 lock or `pyproject.toml`. Dependabot only reads its config from `main`, so
 nothing else exercises it.
 
-Before merging a bump, check that `test.yml` is green. It does not decode with a
-real model, so run the smoke tests in [Testing](testing.md) for an MLX bump.
+Before merging a bump, check that `test.yml` is green. Its TinyASR wheel job
+fetches the pinned assets and transcribes an English clip offline. For an MLX
+bump, run the corresponding real-model smoke tests in [Testing](testing.md).
 For changes to the inference or model-loading stack, compare baseline and
 candidate with the [dependency benchmark](benchmarks.md#dependency-update-regression-check).
 

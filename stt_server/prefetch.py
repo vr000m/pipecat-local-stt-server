@@ -24,6 +24,8 @@ JSON events (one object per stdout line; the same schema as
   emitted before ``done``;
 - ``--check``: ``check{repo,revision,kind,required,cached,path,size_bytes}`` per
   snapshot, then ``summary{backend,model,cached,size_bytes}``;
+- the ``check``, ``summary`` and ``complete`` events of TinyASR also carry the
+  selected ``pack``;
 - failure: ``error{code,message,repo}`` and exit status 1.
 
 Progress is measured from the Hugging Face cache on disk (bytes landing in the
@@ -48,6 +50,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .backend import pack_field
 from .errors import ConfigError, is_config_error
 
 # ``SnapshotSpec`` lives in the stdlib-only ``stt_server.snapshot`` (the backends
@@ -196,10 +199,14 @@ def _repo_cache_dir(repo_id: str) -> Path:
     return Path(constants.HF_HUB_CACHE) / ("models--" + repo_id.replace("/", "--"))
 
 
-def _snapshot_size(path: str | Path) -> int:
-    """Bytes in a snapshot folder (follows its symlinks into ``blobs/``)."""
+def _snapshot_size(path: str | Path, spec: SnapshotSpec) -> int:
+    """Logical file bytes (including the targets of symlinks into ``blobs/``)."""
+    root = Path(path)
+    if spec.hub_subdirectory is not None:
+        # A shared asset directory can contain several separately selected packs.
+        return sum((root / name).stat().st_size for name in spec.required)
     total = 0
-    for p in Path(path).rglob("*"):
+    for p in root.rglob("*"):
         try:
             if p.is_file():
                 total += p.stat().st_size
@@ -222,6 +229,7 @@ def check_spec(spec: SnapshotSpec, backend: str) -> dict[str, Any]:
     decides what a miss is (``None``), and every exception it raises propagates
     (a corrupt snapshot is tagged ``mark_model_invalid``)."""
     row: dict[str, Any] = {
+        **pack_field(spec),
         "event": "check",
         "repo": spec.repo_id,
         "revision": spec.revision,
@@ -268,7 +276,7 @@ def check_spec(spec: SnapshotSpec, backend: str) -> dict[str, Any]:
         return row
     if not snapshot_complete(path, spec.required):
         return row
-    row.update(cached=True, path=path, size_bytes=_snapshot_size(path))
+    row.update(cached=True, path=path, size_bytes=_snapshot_size(path, spec))
     return row
 
 
@@ -294,7 +302,7 @@ def fetch_spec(
             "event": "done",
             "repo": spec.repo_id,
             "path": path,
-            "size_bytes": _snapshot_size(path),
+            "size_bytes": _snapshot_size(path, spec),
         }
         if emit is not None:
             emit(result)
@@ -321,7 +329,7 @@ def fetch_spec(
             "event": "done",
             "repo": spec.repo_id,
             "path": path,
-            "size_bytes": _snapshot_size(path),
+            "size_bytes": _snapshot_size(path, spec),
         }
         if emit is not None:
             emit(result)
@@ -387,14 +395,14 @@ def fetch_spec(
         done.set()
         if reporter is not None:
             reporter.join(timeout=1)
-    _validated(spec, path, what=f"{spec.repo_id}: snapshot")
+    spec = _validated(spec, path, what=f"{spec.repo_id}: snapshot")
     if emit is not None:
         emit(progress(total, files_total))  # the download finished: report 100%
     result = {
         "event": "done",
         "repo": spec.repo_id,
         "path": path,
-        "size_bytes": _snapshot_size(path),
+        "size_bytes": _snapshot_size(path, spec),
     }
     if emit is not None:
         emit(result)
@@ -440,9 +448,14 @@ def run_prefetch(backend: str, model: str | None, *, check: bool, json_mode: boo
             return 1
 
 
+def _specs_pack(specs: list[SnapshotSpec]) -> dict[str, str]:
+    return next(filter(None, map(pack_field, specs)), {})
+
+
 def _run_check(backend: str, model: str | None, specs: list[SnapshotSpec], emit) -> int:
     rows = [check_spec(s, backend) for s in specs]
     summary = {
+        **_specs_pack(specs),
         "event": "summary",
         "backend": backend,
         "model": model,
@@ -483,6 +496,7 @@ def _run_fetch(backend: str, model: str | None, specs: list[SnapshotSpec], emit)
     if emit is not None:
         emit(
             {
+                **_specs_pack(specs),
                 "event": "complete",
                 "backend": backend,
                 "model": model,

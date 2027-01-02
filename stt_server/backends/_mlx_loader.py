@@ -57,9 +57,11 @@ def resolve_snapshot(spec: SnapshotSpec, *, backend: str, local_files_only: bool
     if model_is_local(spec.repo_id, backend):
         return local_model_path(spec.repo_id)
     if local_files_only:
-        return Path(_hub.snapshot_download(spec, local_files_only=True))
-    with download_phase():
-        return Path(_hub.snapshot_download(spec, local_files_only=False))
+        path = Path(_hub.snapshot_download(spec, local_files_only=True))
+    else:
+        with download_phase():
+            path = Path(_hub.snapshot_download(spec, local_files_only=False))
+    return path / spec.hub_subdirectory if spec.hub_subdirectory is not None else path
 
 
 def resolve_checked(spec: SnapshotSpec, *, backend: str) -> Path:

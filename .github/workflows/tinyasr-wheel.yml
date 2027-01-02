@@ -1,0 +1,31 @@
+name: TinyASR wheel
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    name: Build and smoke-test Apple Silicon wheel
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+      - name: Build official TinyASR runtime wheel
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          rustup run 1.101.0 bash scripts/build_tinyasr_wheel.sh wheelhouse
+      - name: Hash-pinned install and offline transcription
+        run: python -I scripts/smoke_tinyasr_wheel.py wheelhouse/*.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tinyasr-macos-arm64-wheel
+          path: wheelhouse/*.whl
+          if-no-files-found: error

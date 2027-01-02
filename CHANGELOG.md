@@ -7,16 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- TinyASR CPU backend (`--backend tinyasr`) for Telegram's quantized language
+  packs. The [TinyASR extra](docs/backends.md#tinyasr) uses the bundled ABI 10
+  runtime on macOS 15+ arm64. The [TinyASR LaunchAgent](docs/operations.md#installing-agents)
+  runs `.venv-tinyasr/bin/python` and listens on port 10165.
+- TinyASR reports its language pack wherever a server or prefetch names the
+  model: `backend.pack` in `server.hello` and `server.status`, `pack` in the
+  supervised `ready` event and the prefetch `check`, `summary` and `complete`
+  events, and the `status` text.
+
 ### Changed
 
 - Nemotron now uses upstream mlx-audio for short and long utterances. The
   `nemotron` and `cohere` extras require mlx-audio 0.6.13 or later. Upgrade the
   backend environment and restart the agent. See the [migration guide](docs/migration.md#upgrading-to-the-mlx-audio-0613-floor).
 
+### Fixed
+
+- `TranscriptionClient` no longer exposes `auth_token` in websockets' error log
+  when the token contains a newline or control character. It now strips
+  surrounding whitespace and raises `ValueError`, without the token, for internal
+  whitespace, control characters, or non-ASCII characters. See the
+  [migration guide](docs/migration.md#client-token-validation).
+
 ### Internal
 
 - Refresh the dependency lock and add a repeatable ASR latency and memory
   comparison for dependency updates. See [Benchmarks](docs/benchmarks.md#dependency-update-regression-check).
+- Add `scripts/benchmark_asr_year_end.py`, which measures WER, time to first text,
+  and model size for one backend per run. See
+  [Benchmarks](docs/benchmarks.md#2026-year-end-asr-comparison).
+- Releases add a macOS 15 arm64 wheel with the TinyASR runtime. Publishing waits
+  until that wheel passes its offline smoke test. See
+  [Release wheel smoke](docs/testing.md#release-wheel-smoke).
+- The A/B benchmark checks protected corpus directories by filesystem identity,
+  rejects truncated WAVs, and reads WAVs that ffmpeg wrote to a pipe.
 
 ## [0.7.2] - 2026-12-15
 

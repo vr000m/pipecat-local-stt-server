@@ -5,6 +5,8 @@ Nemotron results describe specific environments and clips.
 
 - [Dependency update regression check](#dependency-update-regression-check)
   compares repeated ASR decodes across lockfiles.
+- [2026 year-end ASR comparison](#2026-year-end-asr-comparison) reports
+  corpus WER, commit-to-first-text latency, and model artifact size.
 - [Whisper versus Parakeet](#ab-benchmark-whisper-vs-parakeet) measures word
   error rate and commit-to-result latency across two live servers.
 - [Moonshine latency](#moonshine-latency) measures paced commit-to-result
@@ -46,6 +48,155 @@ and 64 MiB. Compare exits 1 for a regression and 2 for invalid inputs.
 Repeat flagged cases in alternating order on an idle machine to check that a
 slowdown persists. Keep the JSON reports with the source WAVs.
 
+## 2026 year-end ASR comparison
+
+Use [the year-end benchmark](../scripts/benchmark_asr_year_end.py) to compare
+local WebSocket servers one at a time on the same 16 kHz mono PCM16 WAVs and
+same-stem text references. Start each server with the backend, model, and
+runtime you intend to measure. For Kyutai, use its separate locked Python
+3.12 environment. The example assumes [TinyASR](backends.md#tinyasr) is
+running on port 10165 with the default pack. Use a server build that reports
+the loaded TinyASR pack. Set `MODEL_DIR` from the `path`
+in the JSON `check` event with `cached: true`.
+
+```bash
+MODEL_DIR=$(.venv-tinyasr/bin/python -E -P -m stt_server prefetch --backend tinyasr --check --json |
+  jq -er 'select(.event == "check" and .cached == true) | .path')
+SERVER_BUILD=$(.venv-tinyasr/bin/python -E -P -c \
+  'from importlib.metadata import version; print("pipecat-local-stt-server==" + version("pipecat-local-stt-server"))')
+```
+
+If this produces no path, prefetch the TinyASR pack and repeat the check.
+Prefetch's `--check` can exit successfully even when the pack is missing.
+Before comparing, set `PARAKEET_REPORT` to an existing Parakeet report
+produced with this script on the same machine, server build, corpus, and
+measurement settings. Set `BENCH_MACHINE` to a label for the hardware you used.
+
+```bash
+BENCH=scripts/benchmark_asr_year_end.py
+REPORT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/stt-year-end.XXXXXX")
+.venv-tinyasr/bin/python "$BENCH" measure \
+  --backend tinyasr --model TelegramMessenger/TinyASR --label "TinyASR INT4" \
+  --tinyasr-pack en-ru-uk \
+  --uri ws://127.0.0.1:10165 --corpus /path/to/corpus --out "$REPORT_DIR/tinyasr.json" \
+  --build "$SERVER_BUILD" --machine "${BENCH_MACHINE:?Set BENCH_MACHINE to your hardware label}" \
+  --model-revision 444b8ff30da9237f4b0e9532bf483d158dde40cb \
+  --runtime tinyasr=c2e03f26442ab2e4b9e14c3919a85eede2f86d84 \
+  --artifact "$MODEL_DIR/en-ru-uk.tzf.gz" \
+  --artifact "$MODEL_DIR/silero_vad.onnx.gz"
+
+.venv-tinyasr/bin/python "$BENCH" compare "$REPORT_DIR/tinyasr.json" "${PARAKEET_REPORT:?Set PARAKEET_REPORT to a matching Parakeet report}"
+```
+
+Use a numeric loopback address such as `127.0.0.1` or `[::1]`. The runner
+connects directly, rejects redirects and URI userinfo, and reads an optional
+bearer token from `STT_WS_TOKEN`. It checks server identity, including the
+loaded TinyASR pack, before it requests English. To benchmark another pack,
+choose one that supports English. Set `PIPECAT_STT_TINYASR_PACK` to its
+filename stem when configuring the server and checking the cache. Pass the
+same stem to `--tinyasr-pack` and list its artifact in place of `en-ru-uk.tzf.gz`.
+For TinyASR, the artifacts must be exactly that pack and `silero_vad.onnx.gz`.
+The runner sends each file without real-time pacing.
+It repeats the first clip for warm-up (`--warmups`, default 2), then measures
+each clip once. `--timeout` (default 60) limits the seconds for connecting and
+for each utterance. Exceeding it fails the run.
+TTFT is elapsed wall-clock time from sending commit
+to receiving the first nonempty text event. These backends currently send
+their first text after the decode finishes. Use p50 and nearest-rank p95 to
+describe the distribution of the observed warm requests. Corpus WER divides
+total word edits by total reference words. It lowercases both texts and splits
+them at runs of characters other than word characters and straight apostrophes.
+For example, `one-two` counts as two words. Empty final transcripts contribute
+all their reference words as deletions and have no TTFT sample. `compare`
+accepts only a complete report that `measure` could have written. It rejects
+missing or extra fields, duplicate clip IDs, counts above the scoring limits
+below, and a summary that differs from its samples.
+
+List the model files the server uses, including required auxiliary models
+and tokenizer files. The runner counts logical file bytes, follows cache
+symlinks, and keeps compressed artifacts at their stored size. Omit runtime
+libraries, documentation, and weights for other configurations. Record the
+exact revisions and runtime versions of the process you start. For a server
+installed from a release, set `--build` to its package pin,
+`pipecat-local-stt-server==<version>`, as `SERVER_BUILD` does above. For a
+source-built server, use the commit ID of its checkout. `compare` requires the
+same `--build` text in every report.
+
+Reports contain timings, counts, and input hashes. Use a dedicated output
+path separate from all corpus and model inputs. Keep `.wav` report names out
+of the corpus directory. The guard rejects case and Unicode variants of missing
+input names in the same directory. The destination must be absent or contain a
+year-end benchmark report. A new measurement reserves the destination before
+reading corpus contents. Only the latest reservation can publish there, and
+comparison rejects reports from running, interrupted, and failed measurements.
+The runner checks the destination again just before it writes, but it can still
+replace a file that another program moves there at that same moment.
+WAVs must contain at most 300 seconds of PCM16 mono audio at 16 kHz. A WAV that
+ffmpeg wrote to a pipe records no length, so the runner cannot detect that it was
+cut short. Each reference and
+server text event is limited to 16 KiB of UTF-8 text. Each reference and final
+transcript is limited to 2,048 normalized words for scoring. Invalid inputs or
+transport failures produce a failed report once the destination is reserved.
+
+For equivalent hardware measurements, run each configuration on the same
+machine. `compare` requires every report to have the same `--machine` text and
+`platform.platform()` string. It also requires matching build labels,
+measurement settings, and ordered PCM and reference hashes.
+
+### Recorded year-end results
+
+The 2026 comparison used macOS 27.2.1 on a 16-core Apple M4 Max with 128 GB
+of unified memory, Python 3.12.7, and WebSockets 16.1.1. Each configuration
+ran on its own supervised loopback server. Both Cohere models used clean
+mode. TinyASR used the `en-ru-uk` INT4 pack, one CPU thread, and the native
+file API's default beam of four.
+
+The corpus was 80 utterances from LibriSpeech test-clean,
+with two clips from each of its 40 speakers. We picked the two lowest SHA-256
+digests of `stt-2026:<clip-id>` per speaker, then sorted by clip ID. FFmpeg 9.1
+converted each FLAC to 16 kHz mono PCM16. The reference for each utterance came
+from the corresponding line of its chapter's transcript. The selected corpus
+contains 1,790 reference words across 668.86 seconds of read English. [OpenSLR LibriSpeech corpus](https://openslr.org/12/).
+The corpus was prepared outside this repository, which has no script for it. To
+rebuild the corpus, follow the source archive, selection rule, and conversion
+described here.
+
+The OpenSLR archive checksum was `32fa31d27d2e1cad72775fee3f4849a9`.
+The ordered corpus digest was `1312afaba0969293bf52c4a3725a79b06e7d7c239a30e826c077c525345d6a9d`.
+It hashes a compact UTF-8 JSON array of `[clip ID, PCM SHA-256, reference SHA-256]`
+rows. Reference hashes use the stripped transcript text.
+
+These results came from the benchmark runner at `3470b0f`. Later commits changed
+its input, report, and token checks, along with LaunchAgent setup and snapshot
+validation. Whisper used mlx-whisper 0.4.3, Parakeet used
+parakeet-mlx 0.8.2, and Nemotron and Cohere used mlx-audio 0.6.13. These ran on
+MLX 0.33.0. Kyutai used moshi-mlx 0.3.0 and MLX 0.26.5. Moonshine used
+moonshine-voice 0.1.6. TinyASR used native revision
+`c2e03f26442ab2e4b9e14c3919a85eede2f86d84` built with Rust 1.101.0.
+
+Each pass returned text for all 80 clips per model. WER and measured model
+bytes matched across passes. The table shows the second pass on December 31.
+Spot CPU-idle checks immediately before startup ranged from 29% to 87%, and
+CPU load also changed during the pass. For example, Moonshine's median TTFT
+was 1,586.9 ms on the first pass and 582.8 ms on the second. These are
+point-in-time latencies on this Mac.
+
+| Model | Artifact revision | WER | TTFT p50 (ms) | TTFT p95 (ms) | Model (MiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TinyASR INT4 | `444b8ff` | 4.13% | 107.6 | 375.6 | 33.70 |
+| Moonshine medium-streaming | `quantized_26_11_02` | 3.24% | 582.8 | 2759.3 | 256.83 |
+| Cohere Transcribe 2 Nano | `bb5db01` | 1.56% | 79.8 | 137.5 | 871.64 |
+| Nemotron 3.5 ASR 0.6B | `e550040` | 3.07% | 110.9 | 263.2 | 1217.56 |
+| Whisper large-v3-turbo | `a4aaeec` | 2.18% | 534.5 | 1024.9 | 1539.21 |
+| Kyutai STT 1B | `2b99572` | 3.74% | 2010.5 | 5399.4 | 2253.71 |
+| Parakeet TDT 0.6B v3 | `ed2b7e8` | 1.84% | 210.6 | 311.0 | 2392.32 |
+| Cohere Transcribe 2 | `e317dfd` | 1.51% | 249.7 | 432.9 | 4097.61 |
+
+TinyASR used 35,337,796 bytes across its recognizer and VAD. It was the smallest
+configuration on this corpus. Cohere Transcribe 2 had the fewest word edits
+(27 of 1,790 reference words), and Cohere Nano had the lowest observed median
+TTFT in the second pass.
+
 ## A/B benchmark: Whisper vs Parakeet
 
 Start live Whisper and Parakeet servers. [The benchmark script](../scripts/benchmark_asr_ab.py)
@@ -55,7 +206,8 @@ terminal transcription event. It checks that each endpoint answers and reports
 the expected backend before benchmarking.
 
 The mean and median WER for each backend use its successful decodes with a
-`.txt` reference. Clips without a reference contribute latency only. Failed
+`.txt` reference. Clips without a reference contribute latency only. A `.txt`
+entry that is not a regular file, such as a directory, counts as missing. Failed
 decodes count towards `failures` and are excluded from both aggregates, so the
 two summaries can cover different clips. Check the failure counts and compare
 per-utterance results for clips both backends completed. The command can exit
@@ -82,8 +234,14 @@ uv run --no-sync python scripts/benchmark_asr_ab.py --corpus path/to/corpus \
 
 The corpus is a directory of `.wav` files (16 kHz mono PCM16) with optional
 same-stem `.txt` reference transcripts. Use synthetic or consented recordings
-and keep the corpus outside the repo. The script refuses corpora under
-`docs/benchmarks` and `~/koda-data` unless `--allow-pii-corpus` is passed. The
+and keep the corpus outside the repo. The script refuses corpus directories,
+clips, and paired references that resolve under `docs/benchmarks` or
+`~/koda-data` unless `--allow-pii-corpus` is passed. Both benchmark runners
+check protected directory identities when opening each input. The corpus
+directory must be readable for listing, and its ancestors need search access.
+Symlinks to allowed inputs work when their resolved paths stay stable during
+the open.
+The year-end runner always applies the protected-directory check. The A/B
 JSON report includes per-utterance text, so keep it with the corpus.
 
 ## Moonshine latency

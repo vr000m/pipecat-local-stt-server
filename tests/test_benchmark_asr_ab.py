@@ -19,25 +19,32 @@ tests cover only the pure, deterministic helpers:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import errno
+import os
+import socket
+import sys
 import wave
 from pathlib import Path
 
 import pytest
 
-from scripts.benchmark_asr_ab import (
-    Endpoint,
+from scripts._benchmark_lib import (
+    CorpusError,
     Utterance,
+    load_corpus,
+    normalize_words,
+    read_wav_pcm16,
+    word_error_rate,
+)
+from scripts.benchmark_asr_ab import (
+    DecodeResult,
+    Endpoint,
     _aggregate,
     _build_endpoints,
     _fmt,
-    _normalize,
-    _read_wav_pcm16,
-    DecodeResult,
-    load_corpus,
     run_benchmark,
-    word_error_rate,
 )
-
 
 # ---------------------------------------------------------------------------
 # WER
@@ -87,7 +94,7 @@ def test_wer_can_exceed_nothing_but_caps_sensibly():
 
 
 def test_normalize_collapses_and_strips():
-    assert _normalize("  Hello,   WORLD!! it's  fine ") == ["hello", "world", "it's", "fine"]
+    assert normalize_words("  Hello,   WORLD!! it's  fine ") == ["hello", "world", "it's", "fine"]
 
 
 # ---------------------------------------------------------------------------
@@ -113,26 +120,26 @@ def _write_wav(
 
 def test_read_wav_pcm16_accepts_canonical_format(tmp_path):
     wav = _write_wav(tmp_path / "ok.wav", nframes=8000)
-    pcm = _read_wav_pcm16(wav)
+    pcm = read_wav_pcm16(wav)
     assert pcm == b"\x00" * 8000 * 2
 
 
 def test_read_wav_pcm16_rejects_stereo(tmp_path):
     wav = _write_wav(tmp_path / "stereo.wav", channels=2)
     with pytest.raises(ValueError, match="expected mono"):
-        _read_wav_pcm16(wav)
+        read_wav_pcm16(wav)
 
 
 def test_read_wav_pcm16_rejects_non_16bit(tmp_path):
     wav = _write_wav(tmp_path / "wide.wav", sampwidth=1)
     with pytest.raises(ValueError, match="expected 16-bit"):
-        _read_wav_pcm16(wav)
+        read_wav_pcm16(wav)
 
 
 def test_read_wav_pcm16_rejects_wrong_sample_rate(tmp_path):
     wav = _write_wav(tmp_path / "fast.wav", framerate=44100)
     with pytest.raises(ValueError, match="expected 16000 Hz"):
-        _read_wav_pcm16(wav)
+        read_wav_pcm16(wav)
 
 
 # ---------------------------------------------------------------------------
@@ -172,43 +179,212 @@ def test_load_corpus_orphan_txt_is_skipped(tmp_path):
 
 
 def test_load_corpus_missing_directory_raises(tmp_path):
-    with pytest.raises(SystemExit, match="corpus directory not found"):
+    with pytest.raises(CorpusError, match="corpus directory not found"):
         load_corpus(tmp_path / "does-not-exist", allow_pii=False)
 
 
 def test_load_corpus_empty_directory_raises(tmp_path):
-    with pytest.raises(SystemExit, match="no .wav utterances"):
+    with pytest.raises(CorpusError, match="no .wav utterances"):
         load_corpus(tmp_path, allow_pii=False)
 
 
 def test_load_corpus_refuses_pii_root(tmp_path, monkeypatch):
-    import scripts.benchmark_asr_ab as mod
+    from scripts import _benchmark_lib
 
     pii_root = tmp_path / "koda-data"
     sub = pii_root / "audio"
     sub.mkdir(parents=True)
     _write_wav(sub / "x.wav")
-    monkeypatch.setattr(mod, "_PII_CORPUS_ROOTS", (pii_root.resolve(),))
+    monkeypatch.setattr(_benchmark_lib, "_PII_CORPUS_ROOTS", (pii_root.resolve(),))
 
     # directory under a PII root is refused without the override...
-    with pytest.raises(SystemExit, match="refusing PII-bearing corpus"):
+    with pytest.raises(CorpusError, match="refusing PII-bearing corpus"):
         load_corpus(sub, allow_pii=False)
     # the PII root itself is also refused
-    with pytest.raises(SystemExit, match="refusing PII-bearing corpus"):
+    with pytest.raises(CorpusError, match="refusing PII-bearing corpus"):
         load_corpus(pii_root, allow_pii=False)
 
 
 def test_load_corpus_pii_root_allowed_with_override(tmp_path, monkeypatch):
     import scripts.benchmark_asr_ab as mod
+    from scripts import _benchmark_lib
 
     pii_root = tmp_path / "koda-data"
     sub = pii_root / "audio"
     sub.mkdir(parents=True)
     _write_wav(sub / "x.wav")
-    monkeypatch.setattr(mod, "_PII_CORPUS_ROOTS", (pii_root.resolve(),))
+    monkeypatch.setattr(_benchmark_lib, "_PII_CORPUS_ROOTS", (pii_root.resolve(),))
 
     utts = load_corpus(sub, allow_pii=True)
     assert [u.stem for u in utts] == ["x"]
+
+    async def ready(*args):
+        return None
+
+    played = []
+
+    async def decode(endpoint, pcm):
+        played.append((endpoint.name, len(pcm)))
+        return _result()
+
+    monkeypatch.setattr(mod, "_probe", ready)
+    monkeypatch.setattr(mod, "decode_utterance", decode)
+    asyncio.run(run_benchmark(utts, Endpoint("whisper"), Endpoint("parakeet")))
+    assert played == [("whisper", 32000), ("parakeet", 32000)]
+
+
+def test_corpus_guard_checks_directory_identity(tmp_path, monkeypatch):
+    from scripts import _benchmark_lib
+
+    blocked = tmp_path / "protected"
+    blocked.mkdir()
+    _write_wav(blocked / "clip.wav")
+    alias = blocked.with_name("PROTECTED")
+    if not alias.is_dir() or alias.resolve() == blocked.resolve():
+        pytest.skip("filesystem does not expose a case-only path alias")
+    monkeypatch.setattr(_benchmark_lib, "_PII_CORPUS_ROOTS", (blocked.resolve(),))
+
+    with pytest.raises(CorpusError, match="refusing PII-bearing corpus"):
+        load_corpus(alias, allow_pii=False)
+    assert len(load_corpus(alias, allow_pii=True)) == 1
+
+
+@pytest.mark.parametrize("search_directory", ["ancestor", "sidecar_parent"])
+@pytest.mark.parametrize(
+    "darwin_fallback",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(sys.platform != "darwin", reason="macOS open flags"),
+            id="without-python-search-flags",
+        ),
+    ],
+)
+def test_corpus_can_traverse_a_search_only_directory(
+    tmp_path, monkeypatch, search_directory, darwin_fallback
+):
+    if darwin_fallback:
+        monkeypatch.delattr(os, "O_SEARCH", raising=False)
+        monkeypatch.delattr(os, "O_EXEC", raising=False)
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    corpus = parent / "corpus" if search_directory == "ancestor" else tmp_path / "corpus"
+    corpus.mkdir()
+    _write_wav(corpus / "clip.wav", nframes=20)
+    reference = corpus / "clip.txt"
+    if search_directory == "sidecar_parent":
+        reference.symlink_to(parent / reference.name)
+    reference.write_text("public fixture", encoding="utf-8")
+    parent.chmod(0o100)
+    try:
+        if os.access(parent, os.R_OK):
+            pytest.skip("directory read permissions are not enforced for this process")
+        (clip,) = load_corpus(corpus, allow_pii=False)
+        assert clip.reference == "public fixture"
+        assert read_wav_pcm16(clip.audio_path) == bytes(40)
+    finally:
+        parent.chmod(0o700)
+
+
+# Invariant: a reference is the text of a regular file, and a sidecar that is anything
+# else leaves its clip latency-only, as if it were absent. It is never read, blocked on
+# or excused from the privacy guard. State space: sidecar kind x {in place, through a
+# symlink} x target {allowed, protected}.
+_NOT_A_REFERENCE = ["absent", "directory", "unreadable-directory", "fifo", "socket"]
+
+
+def _make_sidecar(path, kind):
+    if kind == "file":
+        path.write_text("reference")
+    elif kind.endswith("directory"):
+        path.mkdir(mode=0o000 if kind.startswith("unreadable") else 0o700)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "socket":
+        with contextlib.chdir(path.parent), socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(path.name)  # the absolute path can exceed the socket name limit
+
+
+@pytest.mark.parametrize("kind", ["file", *_NOT_A_REFERENCE])
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("protected", [False, True])
+def test_sidecar_that_is_not_a_file_is_latency_only(
+    tmp_path, monkeypatch, request, capsys, kind, linked, protected
+):
+    from scripts import _benchmark_lib
+
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    _write_wav(corpus / "clip.wav")
+    _write_wav(corpus / "other.wav")
+    (corpus / "other.txt").write_text("other reference")
+    targets = tmp_path / "targets"
+    targets.mkdir()
+    sidecar = corpus / "clip.txt"
+    target = targets / "target" if linked else sidecar
+    _make_sidecar(target, kind)
+    if kind == "unreadable-directory":
+        request.addfinalizer(lambda: target.chmod(0o700))  # so pytest can remove it
+    if linked:
+        sidecar.symlink_to(target)
+    if protected:
+        monkeypatch.setattr(_benchmark_lib, "_PII_CORPUS_ROOTS", (targets.resolve(),))
+    if protected and linked:
+        with pytest.raises(CorpusError, match="refusing PII-bearing corpus"):
+            load_corpus(corpus, allow_pii=False)
+        return
+    clip, other = load_corpus(corpus, allow_pii=False)
+    assert clip.reference == ("reference" if kind == "file" else None)
+    assert other.reference == "other reference"
+    assert ("'clip.wav' has no .txt reference" in capsys.readouterr().err) == (kind != "file")
+
+
+@pytest.mark.parametrize("entry", ["reference", "audio", "audio_parent"])
+def test_corpus_read_rejects_replacement_at_open(tmp_path, monkeypatch, entry):
+    from scripts import _benchmark_lib
+
+    blocked = tmp_path / "protected"
+    blocked.mkdir()
+    _write_wav(blocked / "clip.wav")
+    (blocked / "clip.txt").write_text("protected fixture")
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    audio = _write_wav(corpus / "clip.wav")
+    reference = corpus / "clip.txt"
+    reference.write_text("public fixture")
+    monkeypatch.setattr(_benchmark_lib, "_PII_CORPUS_ROOTS", (blocked.resolve(),))
+    if entry != "reference":
+        (clip,) = load_corpus(corpus, allow_pii=False)
+        audio = clip.audio_path
+
+    replaced = False
+    open_file = os.open
+
+    def replace_at_open(path, flags, *args, **kwargs):
+        nonlocal replaced
+        name = Path(path)
+        leaf = reference if entry == "reference" else audio
+        if not replaced and (
+            name.name == leaf.name or entry == "audio_parent" and name == Path("corpus")
+        ):
+            replaced = True
+            if entry == "audio_parent":
+                corpus.rename(tmp_path / "original")
+                corpus.symlink_to(blocked, target_is_directory=True)
+            else:
+                leaf.unlink()
+                leaf.symlink_to(blocked / leaf.name)
+        return open_file(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", replace_at_open)
+    with pytest.raises(OSError) as error:
+        if entry == "reference":
+            load_corpus(corpus, allow_pii=False)
+        else:
+            read_wav_pcm16(audio)
+    assert replaced
+    assert error.value.errno in (errno.ELOOP, errno.ENOTDIR)
 
 
 # ---------------------------------------------------------------------------

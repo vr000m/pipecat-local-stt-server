@@ -22,6 +22,7 @@ token is never read from the environment: ``PIPECAT_STT_AUTH_TOKEN`` /
 For the cohere backend only, ``PIPECAT_STT_COHERE_TRANSCRIPT_MODE`` (``clean`` or
 ``verbatim``) is written into the plist's ``EnvironmentVariables``; any other value
 is refused.
+For TinyASR, the selected pack and any shared library override are recorded.
 """
 
 from __future__ import annotations
@@ -31,41 +32,17 @@ import plistlib
 import re
 import sys
 from pathlib import Path
-
-# This script is always invoked by the project venv's interpreter (see
-# ``scripts/install_stt_agent.sh``), which has ``stt_server`` installed, so the
-# canonical resolver imports cleanly regardless of CWD — no need to duplicate
-# ``env_first`` here. Guard the import so a hand-run with the wrong interpreter
-# fails with the same actionable hint the shell guard gives, not an opaque
-# traceback.
-try:
-    from stt_server.auth import LOOPBACK_HOSTS
-    from stt_server.backends import (
-        BACKENDS,
-        COHERE_TRANSCRIPT_MODES,
-        normalize_cohere_transcript_mode,
-    )
-    from stt_server.env import env_first
-    from stt_server.errors import ConfigError
-except ImportError:
-    print(
-        "error: cannot import stt_server — run this with the project venv "
-        "interpreter (.venv/bin/python after 'uv sync')",
-        file=sys.stderr,
-    )
-    sys.exit(1)
+from typing import NoReturn
 
 DEFAULT_LABEL = "pipecat.stt-server"
 
 _ABSPATH_RE = re.compile(r"^/[A-Za-z0-9._/+\- @]+$")
 # `@` and `,` carry the moonshine spec grammar `[<arch>][@<lang>[,<lang>...]]`.
 _MODEL_RE = re.compile(r"^[A-Za-z0-9._/@,\-]+$")
-# Every name the backend registry knows, and nothing else.
-_BACKEND_NAMES = "|".join(BACKENDS)
-_BACKEND_RE = re.compile(rf"^({'|'.join(map(re.escape, BACKENDS))})$")
 _LABEL_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
 _PORT_RE = re.compile(r"^[0-9]{1,5}$")
 COHERE_MODE_ENV = "PIPECAT_STT_COHERE_TRANSCRIPT_MODE"
+TINYASR_LIBRARY_ENV = "PIPECAT_STT_TINYASR_LIBRARY"
 
 
 def log_basename(label: str) -> str:
@@ -117,6 +94,63 @@ def check_abspath(argv: list[str]) -> None:
         argv[2], argv[3], _ABSPATH_RE, "absolute path; letters, digits, space and . _ / + - @ only"
     )
     sys.exit(0)
+
+
+def _tinyasr_library() -> str:
+    """The library override from the environment. Empty selects the bundled library."""
+    library = os.environ.get(TINYASR_LIBRARY_ENV, "")
+    if library:
+        _require(TINYASR_LIBRARY_ENV, library, _ABSPATH_RE, "absolute path")
+        if not Path(library).is_file():
+            sys.exit(f"error: {TINYASR_LIBRARY_ENV} must name an existing shared library file")
+    return library
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["--check-tinyasr-settings"]:
+    _, _, model = sys.argv
+    _tinyasr_library()
+    if model:
+        _require("MODEL", model, _MODEL_RE, "alphanumerics / . _ / @ , -")
+    sys.exit(0)
+
+
+def _version_mismatch(exc: ImportError) -> NoReturn:
+    """Refuse an installed ``stt_server`` without a name this checkout uses. A TinyASR
+    agent runs a release wheel, which can be another version."""
+    sys.exit(
+        f"error: the stt_server installed for {sys.executable} does not match this checkout "
+        f"({exc}). Install the matching release there, or check out its tag."
+    )
+
+
+# This script is always invoked by the project venv's interpreter (see
+# ``scripts/install_stt_agent.sh``), which has ``stt_server`` installed, so the
+# canonical resolver imports cleanly regardless of CWD — no need to duplicate
+# ``env_first`` here. Guard the import so a hand-run with the wrong interpreter
+# fails with the same actionable hint the shell guard gives, not an opaque
+# traceback.
+try:
+    import stt_server  # noqa: F401 - first, so its absence is not a missing submodule
+    from stt_server.auth import LOOPBACK_HOSTS
+    from stt_server.backends import (
+        BACKENDS,
+        COHERE_TRANSCRIPT_MODES,
+        normalize_cohere_transcript_mode,
+    )
+    from stt_server.env import env_first
+    from stt_server.errors import ConfigError
+except ImportError as exc:
+    if exc.name != "stt_server":
+        _version_mismatch(exc)
+    print(
+        "error: cannot import stt_server — run this with the project venv "
+        "interpreter (.venv/bin/python after 'uv sync')",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+_BACKEND_NAMES = "|".join(BACKENDS)
+_BACKEND_RE = re.compile(rf"^({'|'.join(map(re.escape, BACKENDS))})$")
 
 
 def main() -> None:
@@ -206,6 +240,22 @@ def main() -> None:
                     file=sys.stderr,
                 )
                 sys.exit(2)
+    python_flags: list[str] = []
+    tinyasr_env: dict[str, str] = {}
+    if backend == "tinyasr":
+        try:
+            from stt_server.backends import TINYASR_PACK_ENV, selected_tinyasr_pack
+        except ImportError as exc:
+            _version_mismatch(exc)
+
+        # Use the same import mode as the runtime preflight.
+        python_flags = ["-E", "-P"]
+        # Record every setting, even an empty one, or the agent would take launchd's.
+        tinyasr_env[TINYASR_LIBRARY_ENV] = _tinyasr_library()
+        try:
+            tinyasr_env[TINYASR_PACK_ENV] = selected_tinyasr_pack()
+        except ConfigError as exc:
+            sys.exit(f"error: {exc}")
     home = _require("HOME", os.environ.get("HOME"), _ABSPATH_RE, "absolute path")
     log_dir = _require("LOG_DIR", os.environ.get("LOG_DIR"), _ABSPATH_RE, "absolute path")
     plist_dst = _require("PLIST_DST", os.environ.get("PLIST_DST"), _ABSPATH_RE, "absolute path")
@@ -214,6 +264,7 @@ def main() -> None:
         "Label": label,
         "ProgramArguments": [
             python,
+            *python_flags,
             "-m",
             "stt_server",
             *transport_args,
@@ -233,6 +284,7 @@ def main() -> None:
         "EnvironmentVariables": {
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
             "HOME": home,
+            **tinyasr_env,
         },
         "StandardOutPath": str(Path(log_dir) / f"{basename}.log"),
         "StandardErrorPath": str(Path(log_dir) / f"{basename}.err"),

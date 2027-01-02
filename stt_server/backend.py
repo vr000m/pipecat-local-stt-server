@@ -92,6 +92,9 @@ class TranscriptionBackend(Protocol):
 #   session's ``backend_options`` against it (:func:`check_backend_options`,
 #   strict: no coercion) and passes the object to ``open_stream(..., options=)``
 #   only for a backend that declares it. A backend without it accepts no keys.
+# - ``pack`` (attribute or property, ``str | None``): the language pack the
+#   backend has loaded, for a backend whose ``model`` does not name it
+#   (``tinyasr``). Reported beside the identity above (:func:`pack_field`).
 
 
 @runtime_checkable
@@ -142,6 +145,17 @@ def check_backend_options(value: object, schema: Mapping[str, type], backend: st
                 f"backend_options.{key} must be a {expected.__name__} for the {backend} backend"
             )
     return dict(value)
+
+
+def pack_field(source: object) -> dict[str, str]:
+    """``{"pack": ...}`` for a backend (contract above) or a ``SnapshotSpec`` that
+    has a language pack, else ``{}``. ``server.hello``, ``server.status``, the
+    supervised ``ready`` event and the prefetch events all take the field from here.
+
+    An embedder's backend may already use the name for something else. A value that
+    is not a string is not a pack, and could break the JSON that carries the field."""
+    pack = getattr(source, "pack", None)
+    return {"pack": pack} if isinstance(pack, str) else {}
 
 
 @runtime_checkable

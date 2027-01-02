@@ -39,7 +39,9 @@ async def transcribe(pcm_bytes: bytes) -> str:
 ```
 
 For loopback TCP, replace `socket_path=...` with `host="127.0.0.1", port=9565`.
-Pass `auth_token=...` when the server requires a bearer token.
+Pass `auth_token=...` when the server requires a bearer token. The client strips
+surrounding whitespace and raises `ValueError` if the token contains anything
+other than visible ASCII characters.
 
 For an end-to-end WAV example against a running TCP server without token auth:
 
@@ -155,8 +157,9 @@ deprecated aliases): `PIPECAT_STT_SOCKET`, `PIPECAT_STT_BACKEND`,
 `PIPECAT_STT_MODEL`, `PIPECAT_STT_LOG_DIR`, `PIPECAT_STT_HOST`,
 `PIPECAT_STT_PORT`, `PIPECAT_STT_AUTH_TOKEN_FILE` (a token file path;
 `PIPECAT_STT_AUTH_TOKEN` / `KODA_STT_AUTH_TOKEN` are refused),
-`PIPECAT_STT_PYTHON` (interpreter; default `.venv/bin/python`, or
-`.venv-kyutai/bin/python` for kyutai), `PIPECAT_STT_UNLOAD_WAIT` (seconds to wait
+`PIPECAT_STT_PYTHON` (interpreter; default `.venv/bin/python`,
+`.venv-kyutai/bin/python` for kyutai, or `.venv-tinyasr/bin/python` for
+tinyasr), `PIPECAT_STT_UNLOAD_WAIT` (seconds to wait
 for launchd to unload the old job before bootstrap and before socket cleanup;
 decimal integer from 0 to 86400, default 30; "08" is 8; larger values are refused). Agents default to loopback TCP;
 `PIPECAT_STT_SOCKET` opts into a Unix socket.

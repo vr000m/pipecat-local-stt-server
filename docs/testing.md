@@ -213,6 +213,78 @@ against 0.07 s recorded; the clip text differs, so the two are not comparable):
 | `cohere` Nano | 0.03 s | 0.06 s | 0.20 s |
 | `nemotron` (one-shot) | 0.07 s | 0.12 s | 0.42 s |
 
+## TinyASR live check
+
+[Install the extra and prefetch the English pack](backends.md#tinyasr),
+then start the server offline on port 10165. Use an English WAV at 16 kHz in
+mono PCM16 format.
+
+Run this command from the checkout. Replace `path/to/english.wav` with your
+clip.
+
+```bash
+LANGUAGE=en .venv-tinyasr/bin/python -E -P - path/to/english.wav <<'PYTHON'
+import asyncio
+import os
+import sys
+import wave
+
+from stt_server import protocol as P
+from stt_server.client import TranscriptionClient
+
+async def check():
+    async with TranscriptionClient(host="127.0.0.1", port=10165) as client:
+        await client.update_session(language=os.environ["LANGUAGE"])
+        with wave.open(sys.argv[1], "rb") as wav:
+            while pcm := wav.readframes(16000):
+                await client.send_audio(pcm)
+        await client.commit()
+        async for event in client.events():
+            if event["type"] == P.EVT_TRANSCRIPT_COMPLETED and event["transcript"].strip():
+                print("Completed with a nonempty transcript")
+                return
+            if event["type"] in (P.EVT_TRANSCRIPT_FAILED, P.EVT_ERROR):
+                raise SystemExit(f'{event["type"]}: {event["error"]["code"]}')
+        raise SystemExit("Server disconnected before a nonempty transcript")
+
+try:
+    asyncio.run(asyncio.wait_for(check(), timeout=30))
+except TimeoutError:
+    raise SystemExit("TinyASR live check timed out after 30 seconds") from None
+PYTHON
+```
+
+English should print `Completed with a nonempty transcript` and exit zero.
+With the default `en-ru-uk` pack, repeat the command with `LANGUAGE=de`.
+Expect `conversation.item.input_audio_transcription.failed: backend_error`
+and a nonzero exit. A stalled server produces the timeout message and a
+nonzero exit.
+
+### Release wheel smoke
+
+The PR and release workflows run the same smoke on Apple Silicon. It installs
+the version-pinned extra with hashes in a fresh Python 3.12 environment,
+with both wheel variants available. It then runs JSON prefetch in an empty
+cache, starts `serve --supervised --backend tinyasr` with `HF_HUB_OFFLINE=1`,
+and checks for “smoke test” in the completed WebSocket transcript.
+
+To reproduce on Apple Silicon with the Rust 1.101.0 toolchain installed
+through rustup and `uv` installed:
+
+```bash
+RUSTUP_TOOLCHAIN=1.101.0 bash scripts/build_tinyasr_wheel.sh /tmp/tinyasr-wheel
+python3 -I scripts/smoke_tinyasr_wheel.py /tmp/tinyasr-wheel/*.whl
+```
+
+The release workflow publishes to PyPI only after this smoke passes.
+
+The build script stages the runtime in a temporary directory and passes its
+path to `hatch_build.py` in `PIPECAT_TINYASR_WHEEL_RUNTIME`. The directory must
+hold `libtinyasr.dylib`, `runtime.json`, `LICENSE`, and `NOTICE`. The build
+copies them to `stt_server/_native/tinyasr/` and tags the wheel
+`py3-none-macosx_15_0_arm64`. A missing file fails the build. When the variable
+is unset, `uv build` makes the portable wheel without a runtime.
+
 ## References
 
 <a id="timeouts-and-interruption"></a>

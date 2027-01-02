@@ -34,8 +34,11 @@ script := justfile_directory() / "scripts/install_stt_agent.sh"
 # Overridable (e.g. `just kyutai_venv=/tmp/x _ensure-extra kyutai`) so tests never
 # touch the real one.
 kyutai_venv := justfile_directory() / ".venv-kyutai"
-# Shared venv for the non-kyutai extras; tests override it on the command line
-# like kyutai_venv.
+# The TinyASR release wheel bundles the native library, which a checkout lacks, so
+# it has its own venv too. See docs/backends.md#tinyasr.
+tinyasr_venv := justfile_directory() / ".venv-tinyasr"
+# Shared venv for the other extras; tests override it on the command line
+# like the two above.
 venv := justfile_directory() / ".venv"
 # NOTE: stt-install / stt-uninstall do NOT decide the transport. The installer owns
 # the socket-vs-TCP rule (its PIPECAT_STT_SOCKET / KODA_STT_SOCKET alias pair) and
@@ -62,7 +65,8 @@ _resolve backend:
       cohere)   label="pipecat.stt-server.cohere";   bk="cohere" ;;
       kyutai)   label="pipecat.stt-server.kyutai";   bk="kyutai" ;;
       moonshine) label="pipecat.stt-server.moonshine"; bk="moonshine" ;;
-      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine)" >&2; exit 1 ;;
+      tinyasr)   label="pipecat.stt-server.tinyasr";   bk="tinyasr" ;;
+      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine, tinyasr)" >&2; exit 1 ;;
     esac
     # The real installer (not the overridable `script`, which tests point at a
     # delegation stub): its `port` subcommand prints the canonical port and calls
@@ -71,7 +75,8 @@ _resolve backend:
     printf '%s\n' "$label" "127.0.0.1" "$port" "$bk"
 
 # Print one field of an installed agent's plist: host, port, socket-path,
-# auth-token-file (its serve flags) or interpreter (ProgramArguments[0]), exactly,
+# auth-token-file (its serve flags), interpreter (ProgramArguments[0]), and
+# the settings needed to verify the installed TinyASR runtime, exactly,
 # empty when the plist does not carry it. One keyed field per call, so no recipe
 # depends on the order of anything the reader prints. The plist is the source of
 # truth, so stt-list never re-encodes the _resolve map and stays correct for
@@ -324,7 +329,7 @@ stt-enable backend:
     # just resume the crash-loop. The probe runs the interpreter the INSTALLED
     # plist names (its ProgramArguments[0]), never the caller's PIPECAT_STT_PYTHON:
     # that is what launchd will run. (Skipped under PIPECAT_STT_SKIP_DEP_SYNC.)
-    just venv={{quote(venv)}} kyutai_venv={{quote(kyutai_venv)}} _ensure-extra "$backend" "" "$plist" || exit 1
+    just venv={{quote(venv)}} kyutai_venv={{quote(kyutai_venv)}} tinyasr_venv={{quote(tinyasr_venv)}} _ensure-extra "$backend" "" "$plist" || exit 1
     # Guard each state change: set -uo pipefail does NOT abort on a failed
     # simple command, so an unguarded failure would be masked by the success
     # echo (exit 0 while the agent never started).
@@ -362,7 +367,7 @@ smoke *args:
     exec .venv/bin/python scripts/smoke.py "$@"
 
 # The interpreter an agent installed now would run: PIPECAT_STT_PYTHON when it is
-# set and non-empty, else the backend's venv python (kyutai: kyutai_venv). The one
+# set and non-empty, else the backend's venv python (kyutai and tinyasr have their own). The one
 # place the justfile picks an interpreter: stt-install probes this value and
 # passes it to the installer as PIPECAT_STT_PYTHON, so the probed interpreter is
 # the installed one by construction (under a `venv=` override too); the
@@ -378,12 +383,13 @@ _agent-python backend:
       cohere)   py={{quote(venv / "bin" / "python")}} ;;
       kyutai)   py={{quote(kyutai_venv / "bin" / "python")}} ;;
       moonshine) py={{quote(venv / "bin" / "python")}} ;;
-      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine)" >&2; exit 1 ;;
+      tinyasr)   py={{quote(tinyasr_venv / "bin" / "python")}} ;;
+      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine, tinyasr)" >&2; exit 1 ;;
     esac
     printf '%s\n' "${PIPECAT_STT_PYTHON:-$py}"
 
 # Ensure a backend's optional Python extra is installed in .venv, additively
-# (kyutai: its own .venv-kyutai, see kyutai_venv).
+# (kyutai and tinyasr: their own venvs, see kyutai_venv and tinyasr_venv).
 # The server imports its backend lib lazily in backend.start(); a bare
 # `uv run`/`uv sync` prunes optional extras, so an agent can be installed yet
 # crash-loop on `ModuleNotFoundError`. `stt-install`/`stt-enable` call this so
@@ -435,7 +441,8 @@ _ensure-extra backend python='' plist='':
       # moonshine also needs the exact pin (backend.start() refuses any other
       # version: an older wheel imports but lacks the API and the model URLs).
       moonshine) extra="moonshine"; probe="import moonshine_voice as m; raise SystemExit(getattr(m, '__version__', None) != '0.1.6')" ;;
-      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine)" >&2; exit 1 ;;
+      tinyasr)   extra="tinyasr";   desc="TinyASR runtime for the selected model" ;;
+      *) echo "error: unknown backend '$backend' (valid: whisper, parakeet, nemotron, cohere, kyutai, moonshine, tinyasr)" >&2; exit 1 ;;
     esac
     desc=${desc:-$probe}
     if [[ -n "${PIPECAT_STT_SKIP_DEP_SYNC:-}" ]]; then
@@ -443,12 +450,17 @@ _ensure-extra backend python='' plist='':
       exit 0
     fi
     # kyutai's extra conflicts with the other MLX extras, so it syncs into its own
-    # venv (never .venv); the others sync additively into .venv. default_py is the
+    # venv (never .venv), and so does tinyasr; the others sync additively into .venv.
+    # default_py is the
     # interpreter that sync fills, the only one a sync can fix.
     if [[ "$extra" == "kyutai" ]]; then
       venv={{quote(kyutai_venv)}}
       default_py="$venv/bin/python"
       sync=(env "UV_PROJECT_ENVIRONMENT=$venv" uv sync --frozen --python 3.12 --extra kyutai)
+    elif [[ "$extra" == "tinyasr" ]]; then
+      venv={{quote(tinyasr_venv)}}
+      default_py="$venv/bin/python"
+      sync=(env "UV_PROJECT_ENVIRONMENT=$venv" uv sync --frozen --extra tinyasr --inexact)
     else
       default_py={{quote(venv)}}"/bin/python"
       # `env -u`: never inherit an ambient UV_PROJECT_ENVIRONMENT (e.g. a shell
@@ -472,7 +484,7 @@ _ensure-extra backend python='' plist='':
     else
       if [[ -n "$python" ]]; then
         py="$python"
-      elif ! py=$(just venv={{quote(venv)}} kyutai_venv={{quote(kyutai_venv)}} _agent-python "$backend" && printf x); then
+      elif ! py=$(just venv={{quote(venv)}} kyutai_venv={{quote(kyutai_venv)}} tinyasr_venv={{quote(tinyasr_venv)}} _agent-python "$backend" && printf x); then
         exit 1
       else
         # _agent-python ends its output with one newline; strip the sentinel and
@@ -481,15 +493,27 @@ _ensure-extra backend python='' plist='':
       fi
       remedy="PIPECAT_STT_PYTHON=$py cannot run '$desc'; install the '$extra' extra into that interpreter, or unset PIPECAT_STT_PYTHON to use $default_py"
     fi
+    if [[ "$backend" == "tinyasr" ]]; then
+      if [[ -n "$plist" ]]; then
+        library=$(just _plist_field "$plist" PIPECAT_STT_TINYASR_LIBRARY 1 && printf x) || exit 1
+        library=${library%x}
+        tinyasr_check=(--plist "$plist")
+      else
+        library=${PIPECAT_STT_TINYASR_LIBRARY:-}
+        tinyasr_check=("$py" "${PIPECAT_STT_MODEL:-${KODA_STT_MODEL:-}}" {{quote(justfile_directory())}})
+      fi
+    fi
     # Runs the probe under $py; probe_rc 127 when $py is not executable.
     run_probe() {
       probe_rc=0
       probe_err=""
-      if [[ ! -x "$py" ]]; then
+      if [[ "$backend" == "tinyasr" ]]; then
+        probe_err=$(bash {{quote(justfile_directory() / "scripts/check_tinyasr_runtime.sh")}} "${tinyasr_check[@]}" 2>&1) || probe_rc=$?
+      elif [[ ! -x "$py" ]]; then
         probe_rc=127
-        return
+      else
+        probe_err=$(PIPECAT_STT_MLX_AUDIO_FACTS="$facts" PIPECAT_STT_MLX_AUDIO_FLOOR="$floor_fn" "$py" -c "$probe" 2>&1 >/dev/null) || probe_rc=$?
       fi
-      probe_err=$(PIPECAT_STT_MLX_AUDIO_FACTS="$facts" PIPECAT_STT_MLX_AUDIO_FLOOR="$floor_fn" "$py" -c "$probe" 2>&1 >/dev/null) || probe_rc=$?
     }
     refuse_broken_checkout() {
       if [[ -n "$floor_fn" && "$probe_rc" -eq 3 ]]; then
@@ -497,14 +521,28 @@ _ensure-extra backend python='' plist='':
         exit 1
       fi
     }
+    refuse_invalid_tinyasr_runtime() {
+      if [[ "$backend" == "tinyasr" && "$probe_rc" != 0 && "$probe_rc" != 3 && "$probe_rc" != 127 ]]; then
+        printf '%s\n' "$probe_err" >&2
+        exit 1
+      fi
+    }
     run_probe
     refuse_broken_checkout
+    refuse_invalid_tinyasr_runtime
     if [[ "$probe_rc" -eq 0 ]]; then
       echo "_ensure-extra: '$extra' extra already present ($desc, $py)"
       exit 0
     fi
     if [[ "$py" != "$default_py" ]]; then
       echo "_ensure-extra: $remedy" >&2
+      exit 1
+    fi
+    # The sync installs this checkout, which has no bundled library (and would
+    # replace a release wheel that has one), so it needs a library to run with.
+    if [[ "$backend" == "tinyasr" && ( "$library" != /* || ! -f "$library" ) ]]; then
+      echo "_ensure-extra: $py cannot run TinyASR, and installing this checkout there would not provide the native library." >&2
+      echo "Install the macOS arm64 release wheel with the 'tinyasr' extra into $venv, or set PIPECAT_STT_TINYASR_LIBRARY to the absolute path of an ABI 10 library (now '$library'). Then run 'just stt-install tinyasr'. See docs/backends.md#tinyasr." >&2
       exit 1
     fi
     echo "_ensure-extra: '$extra' import check failed ($desc) — installing (${sync[*]})…"
@@ -517,6 +555,7 @@ _ensure-extra backend python='' plist='':
     # probe decides "ready", or the agent would be installed to crash-loop.
     run_probe
     refuse_broken_checkout
+    refuse_invalid_tinyasr_runtime
     if [[ "$probe_rc" -ne 0 ]]; then
       echo "_ensure-extra: '${sync[*]}' succeeded but '$desc' still fails under $py; install the '$extra' extra manually" >&2
       exit 1
@@ -536,9 +575,9 @@ stt-install backend:
     # One field per line; four reads keep this bash-3.2-compatible — macOS
     # system bash has no `mapfile`.
     { read -r label; read -r _host; read -r _port; read -r bk; } <<<"$resolved"
-    py=$(just venv={{quote(venv)}} kyutai_venv={{quote(kyutai_venv)}} _agent-python "$backend" && printf x) || exit 1
+    py=$(just venv={{quote(venv)}} kyutai_venv={{quote(kyutai_venv)}} tinyasr_venv={{quote(tinyasr_venv)}} _agent-python "$backend" && printf x) || exit 1
     py=${py%x}; py=${py%$'\n'}
-    just venv={{quote(venv)}} kyutai_venv={{quote(kyutai_venv)}} _ensure-extra "$backend" "$py" || exit 1
+    just venv={{quote(venv)}} kyutai_venv={{quote(kyutai_venv)}} tinyasr_venv={{quote(tinyasr_venv)}} _ensure-extra "$backend" "$py" || exit 1
     # Strip an ambient HOST/PORT so the installer's canonical defaults apply; the
     # installer alone decides socket vs TCP (see the NOTE near the top).
     env -u PIPECAT_STT_HOST -u PIPECAT_STT_PORT PIPECAT_STT_LABEL="$label" PIPECAT_STT_BACKEND="$bk" \
