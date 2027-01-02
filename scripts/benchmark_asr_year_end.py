@@ -11,11 +11,12 @@ import ipaddress
 import json
 import os
 import platform
+import re
 import sys
 import time
 import unicodedata
 import wave
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import contextmanager
 from math import ceil, isfinite
 from pathlib import Path
@@ -45,6 +46,7 @@ from stt_server.backends import DEFAULT_TINYASR_PACK
 from stt_server.client import TranscriptionClient
 
 SCHEMA = 1
+LANGUAGE = "en"
 FRAME_BYTES = P.AUDIO_SAMPLE_RATE_HZ * P.AUDIO_SAMPLE_WIDTH_BYTES
 MAX_TEXT_BYTES = 16 * 1024
 MAX_SCORING_WORDS = 2048
@@ -241,7 +243,7 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
                         "server TinyASR pack is missing or differs from the requested pack"
                     )
                 report["tinyasr_pack"] = identity["pack"]
-            await client.update_session(language="en")
+            await client.update_session(language=LANGUAGE)
             events = client.events()
             acknowledgement = await _receive(events)
             session = acknowledgement.get("session")
@@ -251,7 +253,7 @@ async def _measure(args: argparse.Namespace, report: dict) -> None:
             if (
                 acknowledgement.get("type") != P.EVT_SESSION_UPDATED
                 or not isinstance(updated, dict)
-                or updated.get("language") != "en"
+                or updated.get("language") != LANGUAGE
             ):
                 raise BenchmarkError("server did not acknowledge the English session")
 
@@ -301,73 +303,105 @@ def _summarize(report: dict) -> dict:
     }
 
 
-def _signature(report: object) -> tuple:
-    if (
-        not isinstance(report, dict)
-        or type(report.get("schema")) is not int
-        or report["schema"] != SCHEMA
-        or report.get("status") != "ok"
-    ):
-        raise BenchmarkError("comparison requires successful reports with a supported schema")
-    text_fields = ("label", "build", "machine", "platform")
-    if not all(isinstance(report.get(key), str) for key in text_fields) or not isinstance(
-        report.get("settings"), dict
-    ):
-        raise BenchmarkError("invalid report metadata")
-    settings = report["settings"]
-    warmups, timeout, frame_bytes = (
-        settings.get("warmups"),
-        settings.get("timeout_s"),
-        settings.get("frame_bytes"),
+def _is_text(value: object) -> bool:
+    return isinstance(value, str)
+
+
+def _is_name(value: object) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _is_digest(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _is_number(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
+
+
+def _is_count(low: int, high: int = sys.maxsize) -> Callable[[object], bool]:
+    return lambda value: type(value) is int and low <= value <= high
+
+
+def _is_list_of(valid: Callable[[object], bool]) -> Callable[[object], bool]:
+    return lambda value: isinstance(value, list) and bool(value) and all(map(valid, value))
+
+
+def _is_record(fields: dict[str, Callable[[object], bool]]) -> Callable[[object], bool]:
+    return lambda value: (
+        isinstance(value, dict)
+        and value.keys() == fields.keys()
+        and all(valid(value[key]) for key, valid in fields.items())
     )
-    if (
-        settings.get("language") != "en"
-        or type(warmups) is not int
-        or warmups < 1
-        or type(timeout) not in (int, float)
-        or not 0 < timeout <= sys.float_info.max
-        or type(frame_bytes) is not int
-        or frame_bytes != FRAME_BYTES
+
+
+# Every field of a successful report, with the values ``measure`` can give it.
+# Rules that span fields are in ``_signature``.
+_REPORT_FIELDS = {
+    "schema": _is_count(SCHEMA, SCHEMA),
+    "status": lambda value: value == "ok",
+    "label": _is_text,
+    "backend": _is_text,
+    "model": _is_text,
+    "model_revision": _is_text,
+    "runtime": _is_list_of(_is_text),
+    "machine": _is_text,
+    "platform": _is_text,
+    "build": _is_text,
+    "settings": _is_record(
+        {
+            "language": lambda value: value == LANGUAGE,
+            "warmups": _is_count(1),
+            "timeout_s": lambda value: _is_number(value) and value > 0,
+            "frame_bytes": _is_count(FRAME_BYTES, FRAME_BYTES),
+        }
+    ),
+    "samples": _is_list_of(
+        _is_record(
+            {
+                "id": _is_name,
+                "pcm_sha256": _is_digest,
+                "reference_sha256": _is_digest,
+                "reference_words": _is_count(1, MAX_SCORING_WORDS),
+                # At most the longer of two texts that each hold this many words.
+                "word_edits": _is_count(0, MAX_SCORING_WORDS),
+                "ttft_ms": lambda value: value is None or _is_number(value),
+            }
+        )
+    ),
+    "artifacts": _is_list_of(_is_record({"name": _is_name, "bytes": _is_count(0)})),
+    "summary": lambda value: isinstance(value, dict),
+}
+
+
+def _signature(report: object) -> tuple:
+    """Return what two comparable reports share, or refuse a report ``measure`` cannot write."""
+    if not isinstance(report, dict) or report.get("status") != "ok":
+        raise BenchmarkError("comparison requires successful reports with a supported schema")
+    fields = dict(_REPORT_FIELDS)
+    if report.get("backend") == "tinyasr":
+        fields["tinyasr_pack"] = _is_text
+    if report.keys() != fields.keys():
+        raise BenchmarkError("report fields differ from those a successful measurement writes")
+    for key, valid in fields.items():
+        if not valid(report[key]):
+            raise BenchmarkError(f"invalid report {key}")
+    samples = report["samples"]
+    if len({row["id"] for row in samples}) != len(samples):
+        raise BenchmarkError("report has duplicate clip ids")
+    if any(
+        row["ttft_ms"] is None and row["word_edits"] != row["reference_words"] for row in samples
     ):
-        raise BenchmarkError("invalid report measurement settings")
-    samples = report.get("samples")
-    if not isinstance(samples, list) or not samples:
-        raise BenchmarkError("comparison requires a nonempty sample list")
-    clips = []
-    clip_fields = ("id", "pcm_sha256", "reference_sha256")
-    for row in samples:
-        if not isinstance(row, dict) or not all(
-            isinstance(row.get(field), str) and row[field] for field in clip_fields
-        ):
-            raise BenchmarkError("invalid report sample identity")
-        words, edits = row.get("reference_words"), row.get("word_edits")
-        if type(words) is not int or not 0 < words <= sys.maxsize:
-            raise BenchmarkError("invalid report reference word count")
-        if type(edits) is not int or not 0 <= edits <= sys.maxsize:
-            raise BenchmarkError("invalid report word edit count")
-        if "ttft_ms" not in row:
-            raise BenchmarkError("missing report TTFT")
-        ttft = row["ttft_ms"]
-        if ttft is not None and (
-            type(ttft) not in (int, float) or not 0 <= ttft <= sys.float_info.max
-        ):
-            raise BenchmarkError("invalid report TTFT")
-        if ttft is None and edits != words:
-            # Without text there is no TTFT, and every reference word is a deletion.
-            raise BenchmarkError("report sample without TTFT must count every word as an edit")
-        clips.append((row["id"], row["pcm_sha256"], row["reference_sha256"], words))
-    artifacts = report.get("artifacts")
-    if not isinstance(artifacts, list) or not artifacts:
-        raise BenchmarkError("comparison requires a nonempty artifact list")
-    for artifact in artifacts:
-        if (
-            not isinstance(artifact, dict)
-            or not isinstance(artifact.get("name"), str)
-            or not artifact["name"]
-            or type(artifact.get("bytes")) is not int
-            or not 0 <= artifact["bytes"] <= sys.maxsize
-        ):
-            raise BenchmarkError("invalid report artifact")
+        # Without text there is no TTFT, and every reference word is a deletion.
+        raise BenchmarkError("report sample without TTFT must count every word as an edit")
+    summary = _summarize(report)
+    p50 = summary["ttft_p50_ms"]
+    if report["summary"] != summary or (p50 is not None and not isfinite(p50)):
+        raise BenchmarkError("report summary does not match its samples and artifacts")
+    clips = [
+        (row["id"], row["pcm_sha256"], row["reference_sha256"], row["reference_words"])
+        for row in samples
+    ]
     return report["build"], report["machine"], report["platform"], report["settings"], clips
 
 
@@ -382,11 +416,7 @@ def _compare(reports: list[dict]) -> list[tuple[str, dict]]:
             raise BenchmarkError(
                 "reports differ in build, host, settings, or ordered corpus hashes"
             )
-        summary = _summarize(report)
-        p50 = summary["ttft_p50_ms"]
-        if p50 is not None and not isfinite(p50):
-            raise BenchmarkError("report TTFT median is outside the supported range")
-        rows.append((report["label"], summary))
+        rows.append((report["label"], report["summary"]))
     return rows
 
 
@@ -538,7 +568,7 @@ def _collect_report(args: argparse.Namespace, *, input_error: OSError | None = N
         "platform": platform.platform(),
         "build": args.build,
         "settings": {
-            "language": "en",
+            "language": LANGUAGE,
             "warmups": args.warmups,
             "timeout_s": args.timeout if isfinite(args.timeout) else None,
             "frame_bytes": FRAME_BYTES,
@@ -552,8 +582,10 @@ def _collect_report(args: argparse.Namespace, *, input_error: OSError | None = N
             raise BenchmarkError("warm-ups and timeout must be positive and finite")
         report["artifacts"] = _artifact_inventory(args.artifact)
         asyncio.run(_measure(args, report))
-        report["summary"] = _summarize(report)
-        report["status"] = "ok"
+        measured = {**report, "summary": _summarize(report), "status": "ok"}
+        # The comparison's own check, so the two cannot drift apart.
+        _signature(measured)
+        report = measured
     except (EOFError, OSError, RuntimeError, ValueError, wave.Error) as exc:
         report["error"] = "server timed out" if isinstance(exc, TimeoutError) else str(exc)
         _print_error(report["error"])

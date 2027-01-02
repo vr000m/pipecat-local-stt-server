@@ -129,10 +129,22 @@ def test_artifact_inventory_follows_symlink_and_counts_only_named_files(tmp_path
         B._artifact_inventory([weights, blob])
 
 
+def _digest(char):
+    return char * 64
+
+
+def _summarized(report):
+    return {**report, "summary": B._summarize(report)}
+
+
 def _report():
-    return {
+    report = {
         "schema": B.SCHEMA,
         "status": "ok",
+        "backend": "echo",
+        "model": "model",
+        "model_revision": "revision",
+        "runtime": ["runtime"],
         "build": "build",
         "machine": "machine",
         "platform": "platform",
@@ -142,22 +154,23 @@ def _report():
         "samples": [
             {
                 "id": "a",
-                "pcm_sha256": "a",
-                "reference_sha256": "a",
+                "pcm_sha256": _digest("a"),
+                "reference_sha256": _digest("a"),
                 "word_edits": 1,
                 "reference_words": 1,
                 "ttft_ms": None,
             },
             {
                 "id": "b",
-                "pcm_sha256": "b",
-                "reference_sha256": "b",
+                "pcm_sha256": _digest("b"),
+                "reference_sha256": _digest("b"),
                 "word_edits": 1,
                 "reference_words": 9,
                 "ttft_ms": 20,
             },
         ],
     }
+    return _summarized(report)
 
 
 def test_corpus_wer_and_empty_completion():
@@ -176,7 +189,7 @@ def test_compare_rejects_ineligible_or_mismatched_reports(change):
     if change == "warmups":
         altered["settings"][change] = 5
     elif change.endswith("sha256"):
-        altered["samples"][0][change] = "changed"
+        altered["samples"][0][change] = _digest("c")
     else:
         altered[change] = "changed"
     with pytest.raises(B.BenchmarkError):
@@ -961,71 +974,214 @@ def test_malformed_event_publishes_failed_report(tmp_path, monkeypatch, hello, r
     assert failed["samples"] == []
 
 
-@pytest.mark.parametrize(
-    ("field", "bad"),
-    [
-        ("report", []),
-        ("schema", True),
-        ("settings", []),
-        ("samples", [None]),
-        ("samples", []),
-        ("artifact", []),
-        ("artifact_bytes", -1),
-        ("artifact_bytes", True),
-        ("word_edits", -1),
-        ("word_edits", True),
-        ("reference_words", 0),
-        ("reference_words", -1),
-        ("ttft_ms", -1),
-        ("ttft_ms", True),
-        ("ttft_ms", float("nan")),
-        ("ttft_ms", float("inf")),
-        ("ttft_ms", 10**500),
-        ("label", {"text": "bad"}),
-    ],
-)
-def test_compare_rejects_malformed_measurements(tmp_path, capsys, field, bad):
-    report = _report()
-    if field == "report":
-        report = bad
-    elif field == "artifact":
-        report["artifacts"] = bad
-    elif field == "artifact_bytes":
-        report["artifacts"][0]["bytes"] = bad
-    elif field in {"word_edits", "reference_words", "ttft_ms"}:
-        for sample in report["samples"]:
-            sample[field] = bad
-    else:
-        report[field] = bad
-    path = tmp_path / "report.json"
-    path.write_text(json.dumps(report))
-    assert B.main(["compare", str(path)]) == 1
-    assert not capsys.readouterr().out
+# Invariant: compare accepts exactly the successful reports measure can write, and
+# the output reservation takes over only those. State space: every field of a report
+# the runner wrote x {missing, each kind of value it cannot write, each boundary it can}.
+def _stub_server(monkeypatch, *transcripts, model="test", **identity):
+    """Answer the warm-ups and then each clip with the given final transcripts."""
+    replies = [
+        event(P.EVT_SESSION_UPDATED, session={"input_audio_transcription": {"language": "en"}})
+    ]
+    for transcript in (transcripts[0], transcripts[0], *transcripts):
+        replies.append(event(P.EVT_AUDIO_COMMITTED, item_id="item"))
+        replies.append(event(P.EVT_TRANSCRIPT_COMPLETED, item_id="item", transcript=transcript))
+
+    async def connect(self):
+        return event(P.EVT_SERVER_HELLO, backend={"name": "echo", "model": model, **identity})
+
+    async def noop(self, *args, **kwargs):
+        pass
+
+    monkeypatch.setattr(B._LocalClient, "connect", connect)
+    monkeypatch.setattr(B._LocalClient, "events", lambda self: events(*replies))
+    for name in ("update_session", "send_audio", "commit"):
+        monkeypatch.setattr(B._LocalClient, name, noop)
 
 
-@pytest.mark.parametrize("ttft_ms", [None, 20])
-@pytest.mark.parametrize("word_edits", [0, 8, 9, 10])
-def test_sample_without_text_must_count_every_reference_word_as_an_edit(
-    tmp_path, ttft_ms, word_edits
-):
-    report = _report()
-    sample = report["samples"][1]
-    assert sample["reference_words"] == 9
-    sample.update(ttft_ms=ttft_ms, word_edits=word_edits)
-    path = tmp_path / "report.json"
+def _written_report(tmp_path, monkeypatch, *clips, backend="echo"):
+    """The report the measure command writes for ``(reference, transcript)`` clips."""
+    corpus = tmp_path / "corpus"
+    audio = _write_corpus(corpus).read_bytes()
+    for path in list(corpus.iterdir()):
+        path.unlink()
+    for index, (reference, _) in enumerate(clips):
+        (corpus / f"clip-{index}.wav").write_bytes(audio)
+        (corpus / f"clip-{index}.txt").write_text(reference)
+    artifact = tmp_path / "weights"
+    artifact.write_bytes(b"weights")
+    identity = {"name": backend}
+    if backend == "tinyasr":
+        identity["pack"] = B.DEFAULT_TINYASR_PACK
+    _stub_server(monkeypatch, *(transcript for _, transcript in clips), **identity)
+    out = tmp_path / "report.json"
+    argv = _measure_argv(corpus, artifact, out)
+    argv[argv.index("--backend") + 1] = backend
+    assert B.main(argv) == 0
+    return out, json.loads(out.read_text())
+
+
+def _paths(value, prefix=()):
+    """Every field of a report. A list stands for its first row."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield (*prefix, key)
+            yield from _paths(item, (*prefix, key))
+    elif isinstance(value, list) and value and isinstance(value[0], dict):
+        yield from _paths(value[0], (*prefix, 0))
+
+
+def _accepted(path, report):
     path.write_text(json.dumps(report))
-    valid = ttft_ms is not None or word_edits == 9
-    assert (B.main(["compare", str(path)]) == 0) == valid
-    # The output reservation takes over only a report the comparison would accept.
-    directory = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    compared = B.main(["compare", str(path)]) == 0
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        if valid:
-            assert B._read_output(directory, path.name) == report
-        else:
-            with pytest.raises(B.BenchmarkError, match="--out must be absent"):
-                B._read_output(directory, path.name)
+        assert B._read_output(directory, path.name) == json.loads(path.read_text())
+    except B.BenchmarkError:
+        assert not compared
+    else:
+        assert compared
     finally:
         os.close(directory)
+    return compared
+
+
+_TEXT = (None, 5, ["text"])
+_NUMBER = (None, True, "1", -1, float("nan"), float("inf"), 10**500)
+_COUNT = (None, True, "1", 1.5, -1)
+_SHA256 = (None, 5, "", "a" * 63, "a" * 65, "A" * 64, "g" * 64, "a" * 64 + "\n")
+_MAX = B.MAX_SCORING_WORDS
+_FIELDS = {
+    # field: (values the runner cannot write, values it can)
+    ("schema",): ((None, True, "1", 1.0, B.SCHEMA + 1), ()),
+    ("status",): ((None, "failed", "running"), ()),
+    ("label",): (_TEXT, ("", "a | b\n")),
+    ("backend",): ((*_TEXT, "echo"), ()),
+    ("model",): (_TEXT, ("", "org/model")),
+    ("model_revision",): (_TEXT, ("", "main")),
+    ("runtime",): ((None, "text", [], [5]), (["a=1", "b=2"],)),
+    ("machine",): (_TEXT, ("",)),
+    ("platform",): (_TEXT, ("",)),
+    ("build",): (_TEXT, ("",)),
+    ("tinyasr_pack",): (_TEXT, ("fr-de",)),
+    ("settings",): ((None, []), ()),
+    ("settings", "language"): ((*_TEXT, "de"), ()),
+    ("settings", "warmups"): ((*_COUNT, 0), (1, 50)),
+    ("settings", "timeout_s"): ((*_NUMBER, 0), (0.5, sys.float_info.max)),
+    ("settings", "frame_bytes"): ((*_COUNT, B.FRAME_BYTES + 1, float(B.FRAME_BYTES)), ()),
+    ("samples",): ((None, {}, [], [None]), ()),
+    ("samples", 0, "id"): ((None, 5, "", "clip-1"), (".wav", "b")),
+    ("samples", 0, "pcm_sha256"): (_SHA256, (_digest("0"),)),
+    ("samples", 0, "reference_sha256"): (_SHA256, (_digest("0"),)),
+    ("samples", 0, "reference_words"): ((*_COUNT, 0, _MAX + 1), (1, _MAX)),
+    ("samples", 0, "word_edits"): ((*_COUNT, _MAX + 1, 1_000_000), (0, _MAX)),
+    ("samples", 0, "ttft_ms"): (_NUMBER, (0.0, 0.25)),
+    ("artifacts",): ((None, {}, [], [None]), ()),
+    ("artifacts", 0, "name"): ((None, 5, ""), ("other",)),
+    ("artifacts", 0, "bytes"): ((*_COUNT, sys.maxsize + 1), (0, sys.maxsize)),
+    ("summary",): ((None, []), ()),
+    **{
+        ("summary", key): ((None, "1", -1), ())
+        for key in (
+            "clips",
+            "word_edits",
+            "reference_words",
+            "wer",
+            "ttft_samples",
+            "ttft_p50_ms",
+            "ttft_p95_ms",
+            "model_bytes",
+        )
+    },
+}
+
+
+def test_compare_accepts_exactly_what_measure_can_write(tmp_path, monkeypatch, capsys):
+    out, written = _written_report(
+        tmp_path, monkeypatch, ("one two", "one three"), ("one two", ""), backend="tinyasr"
+    )
+    assert _accepted(out, written)
+    assert set(_paths(written)) == set(_FIELDS)
+
+    def changed(field, value, *, missing=False):
+        report = copy.deepcopy(written)
+        parent = report
+        for key in field[:-1]:
+            parent = parent[key]
+        if missing:
+            del parent[field[-1]]
+        else:
+            parent[field[-1]] = value
+        if field[0] in {"samples", "artifacts"}:
+            # Keep the summary in step, so only the field's own check can refuse it.
+            try:
+                report = _summarized(report)
+            except (ArithmeticError, IndexError, KeyError, TypeError):
+                pass
+        return report
+
+    wrong = []
+    for field, (refused, accepted) in _FIELDS.items():
+        cases = [(changed(field, None, missing=True), False, "missing")]
+        cases += [(changed(field, value), False, value) for value in refused]
+        cases += [(changed(field, value), True, value) for value in accepted]
+        if len(field) == 1 or field[-1] in {"language", "id", "name", "clips"}:
+            cases.append((changed((*field[:-1], "extra"), 1), False, "extra field"))
+        for report, expected, value in cases:
+            if _accepted(out, report) != expected:
+                wrong.append((field, str(value)[:20], expected))
+    assert not wrong
+    assert _accepted(out, {**changed(("tinyasr_pack",), None, missing=True), "backend": "echo"})
+
+
+@pytest.mark.parametrize("words", [1, 9, _MAX])
+@pytest.mark.parametrize("ttft_ms", [None, 20])
+def test_edits_are_bounded_by_the_words_the_runner_scores(tmp_path, ttft_ms, words):
+    for edits in {0, words - 1, words, words + 1, _MAX, _MAX + 1}:
+        report = _report()
+        report["samples"][1].update(ttft_ms=ttft_ms, reference_words=words, word_edits=edits)
+        # Without text every reference word is a deletion.
+        valid = edits == words if ttft_ms is None else edits <= _MAX
+        assert _accepted(tmp_path / "report.json", _summarized(report)) == valid, edits
+
+
+@pytest.mark.parametrize(
+    ("reference", "transcript", "edits"),
+    [
+        (1, 0, 1),
+        (1, _MAX, _MAX),
+        (_MAX, 0, _MAX),
+        (_MAX, 1, _MAX),
+    ],
+)
+def test_runner_reports_at_the_scoring_limits_are_accepted(
+    tmp_path, monkeypatch, reference, transcript, edits
+):
+    clip = ("r " * reference, "h " * transcript)
+    out, report = _written_report(tmp_path, monkeypatch, clip)
+    assert report["samples"][0]["word_edits"] == edits
+    assert _accepted(out, report)
+
+
+def test_measure_never_publishes_a_success_the_comparison_refuses(tmp_path, monkeypatch):
+    corpus = tmp_path / "corpus"
+    _write_corpus(corpus)
+    artifact = tmp_path / "weights"
+    artifact.touch()
+
+    async def measure(args, report):
+        report["samples"] = [_report()["samples"][0]] * 2
+
+    monkeypatch.setattr(B, "_measure", measure)
+    out = tmp_path / "report.json"
+    assert B.main(_measure_argv(corpus, artifact, out)) == 1
+    report = json.loads(out.read_text())
+    assert report["status"] == "failed"
+    assert "duplicate" in report["error"]
+
+
+@pytest.mark.parametrize("bad", [[], None, 5])
+def test_compare_rejects_a_document_that_is_not_a_report(tmp_path, bad):
+    assert not _accepted(tmp_path / "report.json", bad)
 
 
 @pytest.mark.asyncio
@@ -1057,7 +1213,7 @@ async def test_every_measured_sample_is_one_the_comparison_accepts(
     await B._measure(_measure_args("ws://127.0.0.1:1", tmp_path), report)
     (sample,) = report["samples"]
     assert (sample["ttft_ms"] is None) == (not transcript.strip())
-    assert B._compare([report])
+    assert B._compare([_summarized(report)])
 
 
 def test_compare_prints_labels_as_single_safe_table_cells(tmp_path, capsys):
