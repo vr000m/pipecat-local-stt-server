@@ -247,7 +247,8 @@ protocol version, audio format, and capabilities. Both `server.hello` and
 naming the ASR actually behind the endpoint, so a client can verify it rather
 than trust the socket path or port. Both events include `backend.pack` for
 TinyASR, with the filename stem of the loaded recognizer. The `status`
-subcommand wraps that round-trip:
+subcommand wraps that round-trip, and its text output adds the pack after the
+model:
 
 ```bash
 # Text output (exit 0 on success, 1 on not-reachable/timeout/error)

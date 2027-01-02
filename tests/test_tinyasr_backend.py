@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import json
 import os
 import sys
 import threading
@@ -526,3 +527,95 @@ def test_server_identity_has_an_optional_backend_metadata_contract(metadata):
     if metadata and "variant" in metadata:
         identity["variant"] = metadata["variant"]
     assert server._backend_identity() == identity
+
+
+# Invariant: every output that names the backend names the pack that was loaded
+# (serving) or selected (prefetch), and no other backend's output has the field.
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pack", ["en-ru-uk", "fr-de"])
+async def test_ready_and_status_text_report_the_loaded_pack(
+    monkeypatch, tmp_path, library, capsys, pack
+):
+    from stt_server import __main__ as cli
+    from stt_server.server import ServerConfig, TranscriptionServer
+
+    monkeypatch.setenv(TINYASR_PACK_ENV, pack)
+    model = str(tmp_path / "model")
+    write_assets(tmp_path / "model", T.prefetch_specs(model)[0])
+    server = TranscriptionServer(
+        T.TinyASRBackend(model=model), ServerConfig(host="127.0.0.1", port=0)
+    )
+    await server.start()
+    try:
+        monkeypatch.setenv(TINYASR_PACK_ENV, "changed-after-start")
+        cli._emit_ready(server)
+        ready = json.loads(capsys.readouterr().out)
+        identity = {"name": "tinyasr", "model": model, "pack": pack}
+        assert server._backend_identity() == identity
+        assert (ready["backend"], ready["model"], ready["pack"]) == ("tinyasr", model, pack)
+        endpoint = ["status", "--host", "127.0.0.1", "--port", str(server.listening_port())]
+        args = cli._build_parser().parse_args(endpoint)
+        await asyncio.to_thread(cli._cmd_status, args)
+        assert f"  backend: tinyasr (model: {model}, pack: {pack})\n" in capsys.readouterr().out
+    finally:
+        await server.shutdown()
+
+
+@pytest.mark.parametrize("pack", ["en-ru-uk", "fr-de"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_prefetch_events_report_the_selected_pack(monkeypatch, tmp_path, capfd, pack, cached):
+    monkeypatch.setenv(TINYASR_PACK_ENV, pack)
+    if cached:
+        write_assets(tmp_path, T.prefetch_specs(str(tmp_path))[0])
+
+    def run(check):
+        code = prefetch.run_prefetch("tinyasr", str(tmp_path), check=check, json_mode=True)
+        return code, [json.loads(line) for line in capfd.readouterr().out.splitlines()]
+
+    code, (check, summary) = run(True)
+    assert code == 0
+    assert (check["event"], check["cached"], check["pack"]) == ("check", cached, pack)
+    assert (summary["event"], summary["cached"], summary["pack"]) == ("summary", cached, pack)
+    code, events = run(False)
+    assert code == (0 if cached else 1)
+    if cached:
+        assert (events[-1]["event"], events[-1]["pack"]) == ("complete", pack)
+
+
+@pytest.mark.asyncio
+async def test_identity_outputs_are_unchanged_for_a_backend_without_metadata(capsys):
+    from stt_server import __main__ as cli
+    from stt_server.backend import EchoBackend
+    from stt_server.server import ServerConfig, TranscriptionServer
+
+    server = TranscriptionServer(EchoBackend(), ServerConfig(host="127.0.0.1", port=0))
+    await server.start()
+    try:
+        port = server.listening_port()
+        cli._emit_ready(server)
+        assert capsys.readouterr().out == (
+            '{"event":"ready","backend":"echo","model":null,"host":"127.0.0.1",'
+            f'"port":{port},"socket_path":null,"rate":16000,"pid":{os.getpid()}}}\n'
+        )
+        args = cli._build_parser().parse_args(
+            ["status", "--host", "127.0.0.1", "--port", str(port)]
+        )
+        await asyncio.to_thread(cli._cmd_status, args)
+        assert "  backend: echo (model: None)\n" in capsys.readouterr().out
+    finally:
+        await server.shutdown()
+
+
+def test_prefetch_events_are_unchanged_for_a_spec_without_a_pack(monkeypatch, tmp_path, capfd):
+    (tmp_path / "weights").write_bytes(b"data")
+    spec = SnapshotSpec(str(tmp_path), required=("weights",))
+    monkeypatch.setattr(prefetch, "local_specs_for", lambda backend, model: [spec])
+    row = f'"path":"{tmp_path}","size_bytes":4}}\n'
+    result = f'"backend":"mlx","model":"{tmp_path}","cached":true,"size_bytes":4}}\n'
+    checked = (
+        f'{{"event":"check","repo":"{tmp_path}","revision":null,"kind":"model",'
+        f'"required":true,"cached":true,{row}{{"event":"summary",{result}'
+    )
+    for check, expected in ((True, checked), (False, f'{{"event":"complete",{result}')):
+        assert prefetch.run_prefetch("mlx", str(tmp_path), check=check, json_mode=True) == 0
+        assert capfd.readouterr().out.endswith(expected)

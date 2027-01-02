@@ -24,6 +24,8 @@ JSON events (one object per stdout line; the same schema as
   emitted before ``done``;
 - ``--check``: ``check{repo,revision,kind,required,cached,path,size_bytes}`` per
   snapshot, then ``summary{backend,model,cached,size_bytes}``;
+- the ``check``, ``summary`` and ``complete`` events of TinyASR also carry the
+  selected ``pack``;
 - failure: ``error{code,message,repo}`` and exit status 1.
 
 Progress is measured from the Hugging Face cache on disk (bytes landing in the
@@ -48,6 +50,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .backend import identity_metadata
 from .errors import ConfigError, is_config_error
 
 # ``SnapshotSpec`` lives in the stdlib-only ``stt_server.snapshot`` (the backends
@@ -226,6 +229,7 @@ def check_spec(spec: SnapshotSpec, backend: str) -> dict[str, Any]:
     decides what a miss is (``None``), and every exception it raises propagates
     (a corrupt snapshot is tagged ``mark_model_invalid``)."""
     row: dict[str, Any] = {
+        **identity_metadata(spec),
         "event": "check",
         "repo": spec.repo_id,
         "revision": spec.revision,
@@ -444,9 +448,14 @@ def run_prefetch(backend: str, model: str | None, *, check: bool, json_mode: boo
             return 1
 
 
+def _specs_identity(specs: list[SnapshotSpec]) -> dict[str, str]:
+    return {key: value for spec in specs for key, value in identity_metadata(spec).items()}
+
+
 def _run_check(backend: str, model: str | None, specs: list[SnapshotSpec], emit) -> int:
     rows = [check_spec(s, backend) for s in specs]
     summary = {
+        **_specs_identity(specs),
         "event": "summary",
         "backend": backend,
         "model": model,
@@ -487,6 +496,7 @@ def _run_fetch(backend: str, model: str | None, specs: list[SnapshotSpec], emit)
     if emit is not None:
         emit(
             {
+                **_specs_identity(specs),
                 "event": "complete",
                 "backend": backend,
                 "model": model,

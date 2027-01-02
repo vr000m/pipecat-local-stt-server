@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 from .auth import check_token_chars, read_token_file
-from .backend import EchoBackend
+from .backend import EchoBackend, identity_metadata
 
 # The backend registry (``backends/__init__.py``) is stdlib-only: reading it
 # imports no backend module, so the serve path stays lean at every launch.
@@ -290,6 +290,7 @@ def _emit_ready(server) -> None:
     cfg = server.config
     emit(
         {
+            **identity_metadata(server.backend),
             "event": "ready",
             "backend": server.backend.backend_name,
             "model": server.backend.model,
@@ -507,7 +508,8 @@ def _cmd_status(args: argparse.Namespace) -> None:
     print("stt_server: ok")
     print(f"  protocol_version: {hello.get('protocol_version')}")
     backend = hello.get("backend") or {}
-    print(f"  backend: {backend.get('name')} (model: {backend.get('model')})")
+    pack = f", pack: {backend['pack']}" if backend.get("pack") else ""
+    print(f"  backend: {backend.get('name')} (model: {backend.get('model')}{pack})")
     print(
         "  audio: {fmt} @ {rate} Hz / {ch}ch".format(
             fmt=audio.get("format"),

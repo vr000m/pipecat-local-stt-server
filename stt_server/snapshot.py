@@ -422,6 +422,13 @@ class SnapshotSpec:
     #: exact files loaded and counted by prefetch. Patterns are relative to the
     #: Hub repository. A local model directory already points at its files.
     hub_subdirectory: str | None = None
+    #: The language pack these files hold, for a backend whose ``--model`` does
+    #: not name it (``tinyasr``). Reported with the backend's identity.
+    pack: str | None = None
+
+    def backend_identity_metadata(self) -> dict[str, str]:
+        """See ``stt_server.backend.identity_metadata``."""
+        return {"pack": self.pack} if self.pack is not None else {}
 
     def __post_init__(self) -> None:
         # ``prefetch`` picks the check and the fetch path independently, so a spec

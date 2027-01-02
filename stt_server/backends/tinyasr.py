@@ -50,6 +50,7 @@ def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
             required=required,
             allow_patterns=tuple(f"models/{name}" for name in required),
             hub_subdirectory="models",
+            pack=pack,
         )
     ]
 
@@ -227,7 +228,7 @@ class TinyASRBackend(DecodeGuardMixin):
                 lib,
                 _read_asset(path / recognizer, max_bytes=_MAX_RECOGNIZER_BYTES),
                 _read_asset(path / vad, max_bytes=_MAX_VAD_BYTES),
-                pack=recognizer.removesuffix(".tzf.gz"),
+                pack=spec.pack,
             )
         except (EOFError, OSError, ValueError, zlib.error) as exc:
             mark_model_invalid(exc)

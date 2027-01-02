@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   packs. The [TinyASR extra](docs/backends.md#tinyasr) uses the bundled ABI 10
   runtime on macOS 15+ arm64. The [TinyASR LaunchAgent](docs/operations.md#installing-agents)
   uses that Python environment and listens on port 10165.
-- `server.hello` and `server.status` include `backend.pack` when the TinyASR
-  backend is active.
+- TinyASR reports its language pack wherever a server or prefetch names the
+  model: `backend.pack` in `server.hello` and `server.status`, `pack` in the
+  supervised `ready` event and the prefetch `check`, `summary` and `complete`
+  events, and the `status` text.
 
 ### Changed
 

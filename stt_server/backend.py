@@ -146,12 +146,23 @@ def check_backend_options(value: object, schema: Mapping[str, type], backend: st
 
 @runtime_checkable
 class IdentityMetadataBackend(Protocol):
-    """Supplies extra string fields for both server identity events.
+    """Supplies extra string fields for every output that names the backend.
 
-    Values describe the currently loaded backend. The server owns name and model.
+    Values describe the currently loaded backend, or what a ``SnapshotSpec``
+    would load. The emitter owns name and model.
     """
 
     def backend_identity_metadata(self) -> Mapping[str, str]: ...
+
+
+def identity_metadata(source: object) -> Mapping[str, str]:
+    """The extra identity fields of a backend or a ``SnapshotSpec``, ``{}`` for one
+    that has none. ``server.hello``, ``server.status``, the supervised ``ready``
+    event and the prefetch events all take them from here. Spread them first, so
+    an event's own fields win."""
+    if isinstance(source, IdentityMetadataBackend):
+        return source.backend_identity_metadata()
+    return {}
 
 
 @runtime_checkable

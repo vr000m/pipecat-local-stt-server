@@ -55,12 +55,12 @@ from .auth import LOOPBACK_HOSTS
 from .backend import (
     BackendStream,
     EchoBackend,
-    IdentityMetadataBackend,
     IdleAwareBackend,
     OptionsBackend,
     TranscriptionBackend,
     abort_backend,
     check_backend_options,
+    identity_metadata,
     option_schema_of,
 )
 from .backends import UnsupportedLanguageError, normalize_language
@@ -1382,12 +1382,7 @@ class TranscriptionServer:
 
     def _backend_identity(self) -> dict[str, str | None]:
         backend = self._backend
-        metadata = (
-            backend.backend_identity_metadata()
-            if isinstance(backend, IdentityMetadataBackend)
-            else {}
-        )
-        return {**metadata, "name": backend.backend_name, "model": backend.model}
+        return {**identity_metadata(backend), "name": backend.backend_name, "model": backend.model}
 
     async def _handle_connection(self, ws: ServerConnection) -> None:
         task = asyncio.current_task()

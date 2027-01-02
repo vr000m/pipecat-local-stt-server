@@ -476,7 +476,8 @@ answer. With `--json`, stdout contains one event per line:
 | `summary` | `backend`, `model`, `cached`, `size_bytes` |
 | `error` | `code`, `message`, `repo` |
 
-TinyASR `size_bytes` counts the selected model pack and Silero VAD at their
+For TinyASR, `check`, `summary`, and `complete` also carry `pack`, the selected
+language pack. TinyASR `size_bytes` counts the selected model pack and Silero VAD at their
 stored sizes. Other packs in the same cache directory are excluded.
 
 For a moonshine multi-language spec that `serve` refuses, `prefetch` fails

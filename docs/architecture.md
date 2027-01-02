@@ -120,7 +120,7 @@ continues on stderr; stdout becomes a machine-readable JSON Lines channel:
 - After the listener is bound and the model warm-up succeeds, the server emits
   one `ready` event with fields `event`, `backend`, `model`, `host`, `port`,
   `socket_path`, `rate`, and `pid`. With `--port 0`, `port` contains the
-  assigned port.
+  assigned port. For TinyASR, `ready` also has `pack`, the loaded language pack.
 - A fatal startup error emits
   an `error` event with fields `event`, `code`, `message`, and `exc_type`,
   then exits with status 1.
