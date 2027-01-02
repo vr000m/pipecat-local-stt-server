@@ -25,6 +25,7 @@ import importlib.util
 import os
 import plistlib
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -877,3 +878,23 @@ def test_renderer_validates_settings_without_importing_the_backend(tmp_path: Pat
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines()[-1] == "['stt_server.backends._language']"
+
+
+# A TinyASR agent's interpreter has a release wheel, so its stt_server can be another
+# version than this checkout. A name either side lacks is refused by naming that.
+@pytest.mark.parametrize("module", ["backends/__init__.py", "env.py", "auth.py"])
+def test_renderer_names_a_version_mismatch(tmp_path: Path, module: str):
+    package = tmp_path / "site" / "stt_server"
+    shutil.copytree(REPO_ROOT / "stt_server", package)
+    source = package / module
+    if module == "auth.py":
+        name = "stt_server.auth"
+        source.unlink()
+    else:
+        name = "selected_tinyasr_pack" if "backends" in module else "env_first"
+        source.write_text(source.read_text().replace(name, "renamed"))
+    dst = tmp_path / "tinyasr.plist"
+    result = _run_render({"BACKEND": "tinyasr", "PYTHONPATH": str(package.parent)}, dst)
+    assert result.returncode == 1 and not dst.exists()
+    assert "does not match this checkout" in result.stderr and name in result.stderr
+    assert "Traceback" not in result.stderr

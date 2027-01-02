@@ -32,6 +32,7 @@ import plistlib
 import re
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 DEFAULT_LABEL = "pipecat.stt-server"
 
@@ -113,6 +114,15 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--check-tinyasr-settings"]:
     sys.exit(0)
 
 
+def _version_mismatch(exc: ImportError) -> NoReturn:
+    """Refuse an installed ``stt_server`` without a name this checkout uses. A TinyASR
+    agent runs a release wheel, which can be another version."""
+    sys.exit(
+        f"error: the stt_server installed for {sys.executable} does not match this checkout "
+        f"({exc}). Install the matching release there, or check out its tag."
+    )
+
+
 # This script is always invoked by the project venv's interpreter (see
 # ``scripts/install_stt_agent.sh``), which has ``stt_server`` installed, so the
 # canonical resolver imports cleanly regardless of CWD — no need to duplicate
@@ -120,6 +130,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--check-tinyasr-settings"]:
 # fails with the same actionable hint the shell guard gives, not an opaque
 # traceback.
 try:
+    import stt_server  # noqa: F401 - first, so its absence is not a missing submodule
     from stt_server.auth import LOOPBACK_HOSTS
     from stt_server.backends import (
         BACKENDS,
@@ -128,7 +139,9 @@ try:
     )
     from stt_server.env import env_first
     from stt_server.errors import ConfigError
-except ImportError:
+except ImportError as exc:
+    if exc.name != "stt_server":
+        _version_mismatch(exc)
     print(
         "error: cannot import stt_server — run this with the project venv "
         "interpreter (.venv/bin/python after 'uv sync')",
@@ -230,7 +243,10 @@ def main() -> None:
     python_flags: list[str] = []
     tinyasr_env: dict[str, str] = {}
     if backend == "tinyasr":
-        from stt_server.backends import TINYASR_PACK_ENV, selected_tinyasr_pack
+        try:
+            from stt_server.backends import TINYASR_PACK_ENV, selected_tinyasr_pack
+        except ImportError as exc:
+            _version_mismatch(exc)
 
         # Use the same import mode as the runtime preflight.
         python_flags = ["-E", "-P"]
