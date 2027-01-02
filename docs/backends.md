@@ -349,8 +349,8 @@ On Linux use `libtinyasr.so` in the override.
 For a persistent service, see [LaunchAgent installation](operations.md#installing-agents).
 
 Set `PIPECAT_STT_TINYASR_PACK` to a [published pack's filename stem](https://huggingface.co/TelegramMessenger/TinyASR/tree/444b8ff30da9237f4b0e9532bf483d158dde40cb/models)
-such as `fr-de` before running both prefetch and serve. The default is
-`en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
+such as `fr-de` before running both prefetch and serve. The default, also used
+for a blank value, is `en-ru-uk`. Prefetch downloads two files from the pinned snapshot: the pack
 (`<pack>.tzf.gz`) and `silero_vad.onnx.gz`. To use local files, pass
 `--model /path/to/artifacts` with these files directly in that directory.
 `prefetch --check` checks that both files are readable regular files. Startup

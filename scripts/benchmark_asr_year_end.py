@@ -40,7 +40,7 @@ from scripts.benchmark_asr_ab import (
 )
 from stt_server import protocol as P
 from stt_server.auth import check_token_chars
-from stt_server.backends.tinyasr import DEFAULT_PACK
+from stt_server.backends import DEFAULT_TINYASR_PACK
 from stt_server.client import TranscriptionClient
 
 SCHEMA = 1
@@ -628,7 +628,7 @@ def main(argv: list[str] | None = None) -> int:
     measure.add_argument("--runtime", action="append", required=True)
     measure.add_argument("--timeout", type=float, default=60)
     measure.add_argument("--warmups", type=int, default=2)
-    measure.add_argument("--tinyasr-pack", default=DEFAULT_PACK)
+    measure.add_argument("--tinyasr-pack", default=DEFAULT_TINYASR_PACK)
     compare = subcommands.add_parser("compare")
     compare.add_argument("reports", type=Path, nargs="+")
     args = parser.parse_args(argv)

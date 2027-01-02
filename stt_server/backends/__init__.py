@@ -13,10 +13,12 @@ module-level ``prefetch_specs(model) -> list[SnapshotSpec]`` (see
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
+from ..env import env_first
 from ..errors import ConfigError
 from ._language import UnsupportedLanguageError as UnsupportedLanguageError
 from ._language import normalize_language as normalize_language
@@ -79,6 +81,26 @@ def normalize_cohere_transcript_mode(raw: str | None) -> str:
             f"not {raw!r} (PIPECAT_STT_COHERE_TRANSCRIPT_MODE)"
         )
     return mode
+
+
+# TinyASR settings, here for the same reason. The plist renderer records both
+# variables, so the agent uses the values the installer checked.
+TINYASR_LIBRARY_ENV = "PIPECAT_STT_TINYASR_LIBRARY"
+TINYASR_PACK_ENV = "PIPECAT_STT_TINYASR_PACK"
+DEFAULT_TINYASR_PACK = "en-ru-uk"
+
+
+def selected_tinyasr_pack() -> str:
+    """The pack used by prefetch, serving, and the plist renderer; blank is the default.
+
+    Raises :class:`~stt_server.errors.ConfigError` for a malformed pack name.
+    """
+    pack = env_first(TINYASR_PACK_ENV, default=DEFAULT_TINYASR_PACK)
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", pack):
+        raise ConfigError(
+            f"{TINYASR_PACK_ENV} must be a TinyASR pack name, such as {DEFAULT_TINYASR_PACK}"
+        )
+    return pack
 
 
 def pinned_revision(model: str | None) -> str | None:

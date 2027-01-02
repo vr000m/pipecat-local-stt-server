@@ -10,6 +10,7 @@ from types import ModuleType
 import pytest
 
 from stt_server import _hub, prefetch
+from stt_server.backends import DEFAULT_TINYASR_PACK, TINYASR_LIBRARY_ENV, TINYASR_PACK_ENV
 from stt_server.backends import tinyasr as T
 from stt_server.backends._language import UnsupportedLanguageError
 from stt_server.snapshot import SnapshotSpec
@@ -84,7 +85,7 @@ def library(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_hub_and_local_artifact_roots(monkeypatch, tmp_path, library):
-    monkeypatch.setenv(T.PACK_ENV, "fr-de")
+    monkeypatch.setenv(TINYASR_PACK_ENV, "fr-de")
     (spec,) = T.prefetch_specs(None)
     assert spec.revision == "444b8ff30da9237f4b0e9532bf483d158dde40cb"
     assert spec.allow_patterns == ("models/fr-de.tzf.gz", "models/silero_vad.onnx.gz")
@@ -145,7 +146,7 @@ async def test_hub_and_local_artifact_roots(monkeypatch, tmp_path, library):
 )
 def test_native_words_and_language(library, codes, requested, expected):
     library.codes = codes
-    model = T._NativeModel(library, b"recognizer", b"vad", pack=T.DEFAULT_PACK)
+    model = T._NativeModel(library, b"recognizer", b"vad", pack=DEFAULT_TINYASR_PACK)
     assert model.decode(b"\x00\x80\x00\x40", requested, lambda: False) == "Hello, world!"
     assert library.lang == expected
     assert library.samples == [-1.0, 0.5]
@@ -223,7 +224,7 @@ async def test_start_handoff_owns_model_through_cleanup(monkeypatch, library, st
     free_threads = []
 
     def blocked_load():
-        model = T._NativeModel(library, b"recognizer", b"vad", pack=T.DEFAULT_PACK)
+        model = T._NativeModel(library, b"recognizer", b"vad", pack=DEFAULT_TINYASR_PACK)
         entered.set()
         assert release.wait(5)
         return model
@@ -298,7 +299,7 @@ def test_start_cancelled_before_loop_close_releases_model_on_worker(monkeypatch,
 
     def load():
         threads.append(threading.current_thread())
-        model = T._NativeModel(library, b"recognizer", b"vad", pack=T.DEFAULT_PACK)
+        model = T._NativeModel(library, b"recognizer", b"vad", pack=DEFAULT_TINYASR_PACK)
         entered.set()
         assert release.wait(5)
         return model
@@ -328,7 +329,7 @@ def test_start_cancelled_before_loop_close_releases_model_on_worker(monkeypatch,
 
 def test_bad_native_output_still_releases_file(library):
     library.word_json = b"bad JSON"
-    model = T._NativeModel(library, b"recognizer", b"vad", pack=T.DEFAULT_PACK)
+    model = T._NativeModel(library, b"recognizer", b"vad", pack=DEFAULT_TINYASR_PACK)
     with pytest.raises(ValueError):
         model.decode(b"\0\0", None, lambda: False)
     assert library.calls == ["load", "finish", "file free"]
@@ -340,7 +341,7 @@ def test_abi_mismatch_stops_before_binding_model_functions(monkeypatch):
         def tinyasr_version():
             return 9
 
-    monkeypatch.setenv(T.LIBRARY_ENV, "/tmp/library")
+    monkeypatch.setenv(TINYASR_LIBRARY_ENV, "/tmp/library")
     monkeypatch.setattr(T.ctypes, "CDLL", lambda _: WrongVersion())
     with pytest.raises(T.ConfigError, match="ABI 9"):
         T._load_library()
@@ -352,9 +353,9 @@ def test_dlopen_prefers_override_over_the_installed_library(monkeypatch, tmp_pat
     bundled.touch()
     override = tmp_path / "custom.dylib"
     monkeypatch.setattr(T, "_BUNDLED_LIBRARY", bundled)
-    monkeypatch.delenv(T.LIBRARY_ENV, raising=False)
+    monkeypatch.delenv(TINYASR_LIBRARY_ENV, raising=False)
     if use_override:
-        monkeypatch.setenv(T.LIBRARY_ENV, str(override))
+        monkeypatch.setenv(TINYASR_LIBRARY_ENV, str(override))
 
     requested = []
 
@@ -377,7 +378,7 @@ async def test_wire_identity_uses_loaded_pack_for_hello_and_status(
     from stt_server.client import TranscriptionClient
     from stt_server.server import ServerConfig, TranscriptionServer
 
-    monkeypatch.setenv(T.PACK_ENV, loaded)
+    monkeypatch.setenv(TINYASR_PACK_ENV, loaded)
     model = str(tmp_path / "model")
     (spec,) = T.prefetch_specs(model)
     write_assets(tmp_path / "model", spec)
@@ -387,7 +388,7 @@ async def test_wire_identity_uses_loaded_pack_for_hello_and_status(
     await server.start()
     client = TranscriptionClient(host="127.0.0.1", port=server.listening_port())
     try:
-        monkeypatch.setenv(T.PACK_ENV, "changed-after-start")
+        monkeypatch.setenv(TINYASR_PACK_ENV, "changed-after-start")
         identity = {"name": "tinyasr", "model": model, "pack": loaded}
         assert (await client.connect())["backend"] == identity
         await client.status()

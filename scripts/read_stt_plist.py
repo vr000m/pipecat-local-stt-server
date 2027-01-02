@@ -201,8 +201,6 @@ def read_field(plist: dict, name: str) -> str:
         value = plist.get("EnvironmentVariables", {}).get(field, "")
         if not isinstance(value, str) or "\0" in value:
             raise MalformedPlist(f"invalid {field} in EnvironmentVariables")
-        if name == "tinyasr-pack" and not value and field in plist.get("EnvironmentVariables", {}):
-            raise MalformedPlist(f"empty {field} in EnvironmentVariables")
         return value
     if name == "working-directory":
         cwd = plist.get("WorkingDirectory", "")

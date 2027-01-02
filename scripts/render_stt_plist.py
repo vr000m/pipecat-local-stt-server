@@ -227,14 +227,18 @@ def main() -> None:
     python_flags: list[str] = []
     tinyasr_env: dict[str, str] = {}
     if backend == "tinyasr":
-        from stt_server.backends.tinyasr import LIBRARY_ENV, PACK_ENV, selected_pack
+        from stt_server.backends import (
+            TINYASR_LIBRARY_ENV,
+            TINYASR_PACK_ENV,
+            selected_tinyasr_pack,
+        )
 
         # Use the same import mode as the runtime preflight.
         python_flags = ["-E", "-P"]
         # An empty value selects the bundled runtime even if launchd has an override.
-        tinyasr_env[LIBRARY_ENV] = _tinyasr_library(os.environ.get(LIBRARY_ENV, ""))
+        tinyasr_env[TINYASR_LIBRARY_ENV] = _tinyasr_library(os.environ.get(TINYASR_LIBRARY_ENV, ""))
         try:
-            tinyasr_env[PACK_ENV] = selected_pack()
+            tinyasr_env[TINYASR_PACK_ENV] = selected_tinyasr_pack()
         except ConfigError as exc:
             sys.exit(f"error: {exc}")
     home = _require("HOME", os.environ.get("HOME"), _ABSPATH_RE, "absolute path")

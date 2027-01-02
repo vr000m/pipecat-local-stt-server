@@ -8,7 +8,6 @@ import gzip
 import json
 import logging
 import os
-import re
 import threading
 import weakref
 import zlib
@@ -17,17 +16,20 @@ from pathlib import Path
 
 from ..errors import ConfigError
 from ..snapshot import SnapshotSpec, mark_model_invalid, open_regular
-from . import DEFAULT_TINYASR_MODEL, model_is_local, pinned_revision
+from . import (
+    DEFAULT_TINYASR_MODEL,
+    TINYASR_LIBRARY_ENV,
+    model_is_local,
+    pinned_revision,
+    selected_tinyasr_pack,
+)
 from ._language import LanguageSet, resolve_language
 from ._mlx_loader import resolve_checked
 from ._thread_util import BufferedDecodeStream, DecodeGuardMixin, _set_result_safe
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PACK = "en-ru-uk"
 VAD_FILE = "silero_vad.onnx.gz"
-LIBRARY_ENV = "PIPECAT_STT_TINYASR_LIBRARY"
-PACK_ENV = "PIPECAT_STT_TINYASR_PACK"
 ABI_VERSION = 10
 _ERROR_BYTES = 512
 # The pinned INT4 recognizer and Silero VAD inflate to about 37 MiB and
@@ -37,17 +39,9 @@ _MAX_VAD_BYTES = 16 * 1024**2
 _BUNDLED_LIBRARY = Path(__file__).resolve().parents[1] / "_native/tinyasr/libtinyasr.dylib"
 
 
-def selected_pack() -> str:
-    """The pack used by prefetch, serving, and the LaunchAgent renderer."""
-    pack = os.environ.get(PACK_ENV, DEFAULT_PACK)
-    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", pack):
-        raise ConfigError(f"{PACK_ENV} must be a TinyASR pack name, such as {DEFAULT_PACK}")
-    return pack
-
-
 def prefetch_specs(model: str | None) -> list[SnapshotSpec]:
     repo = model or DEFAULT_TINYASR_MODEL
-    pack = selected_pack()
+    pack = selected_tinyasr_pack()
     required = (f"{pack}.tzf.gz", VAD_FILE)
     return [
         SnapshotSpec(
@@ -91,11 +85,11 @@ def _read_asset(path: Path, *, max_bytes: int) -> bytes:
 
 
 def _load_library() -> ctypes.CDLL:
-    configured = os.environ.get(LIBRARY_ENV)
+    configured = os.environ.get(TINYASR_LIBRARY_ENV)
     library = Path(configured).absolute() if configured else _BUNDLED_LIBRARY
     if not configured and not library.is_file():
         raise ConfigError(
-            f"TinyASR needs the macOS 15+ arm64 release wheel or {LIBRARY_ENV} "
+            f"TinyASR needs the macOS 15+ arm64 release wheel or {TINYASR_LIBRARY_ENV} "
             "set to an ABI 10 shared library"
         )
     try:

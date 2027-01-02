@@ -806,3 +806,74 @@ def test_tinyasr_agent_runs_with_same_python_flags_as_preflight(tmp_path: Path):
         "-m",
         "stt_server",
     ]
+
+
+# Invariant: the renderer, the backend and the plist reader agree on the pack, and
+# a blank value is unset. The library differs on purpose: an empty value is
+# recorded, because it selects the bundled runtime and blocks a launchd override.
+# State space: pack {unset, empty, blank, valid, padded, malformed} x library
+# {unset, empty, set}.
+@pytest.mark.parametrize("library", [None, "", "libtinyasr.dylib"])
+@pytest.mark.parametrize(
+    ("pack", "selected"),
+    [
+        (None, "en-ru-uk"),
+        ("", "en-ru-uk"),
+        ("   ", "en-ru-uk"),
+        ("fr-de", "fr-de"),
+        (" fr-de", None),
+        ("../bad", None),
+    ],
+)
+def test_tinyasr_pack_has_one_rule_for_rendering_and_serving(
+    tmp_path: Path, monkeypatch, pack: str | None, selected: str | None, library: str | None
+):
+    from scripts import read_stt_plist
+    from stt_server.backends import TINYASR_LIBRARY_ENV, TINYASR_PACK_ENV
+    from stt_server.backends.tinyasr import prefetch_specs
+    from stt_server.errors import ConfigError
+
+    if library:
+        (tmp_path / library).touch()
+        library = str(tmp_path / library)
+    dst = tmp_path / "tinyasr.plist"
+    settings = {TINYASR_PACK_ENV: pack, TINYASR_LIBRARY_ENV: library}
+    result = _run_render({"BACKEND": "tinyasr", **settings}, dst)
+    monkeypatch.delenv(TINYASR_PACK_ENV, raising=False)
+    if pack is not None:
+        monkeypatch.setenv(TINYASR_PACK_ENV, pack)
+    if selected is None:
+        assert result.returncode != 0 and not dst.exists()
+        with pytest.raises(ConfigError, match=TINYASR_PACK_ENV):
+            prefetch_specs(None)
+        return
+    assert result.returncode == 0, result.stderr
+    assert prefetch_specs(None)[0].required[0] == f"{selected}.tzf.gz"
+    plist = plistlib.loads(dst.read_bytes())
+    assert plist["EnvironmentVariables"][TINYASR_LIBRARY_ENV] == (library or "")
+    assert read_stt_plist.read_field(plist, "tinyasr-library") == (library or "")
+    assert read_stt_plist.read_field(plist, "tinyasr-pack") == selected
+    if pack is not None:
+        plist["EnvironmentVariables"][TINYASR_PACK_ENV] = pack
+        assert read_stt_plist.read_field(plist, "tinyasr-pack") == pack
+
+
+@pytest.mark.parametrize("backend", ["cohere", "tinyasr"])
+def test_renderer_validates_settings_without_importing_the_backend(tmp_path: Path, backend: str):
+    code = (
+        "import runpy, sys\n"
+        "runpy.run_path(sys.argv[1], run_name='__main__')\n"
+        "print(sorted(m for m in sys.modules if m.startswith('stt_server.backends.')))\n"
+    )
+    env = {**SNAPSHOT_ENV, "BACKEND": backend, "PLIST_DST": str(tmp_path / "agent.plist")}
+    env["PATH"] = os.environ.get("PATH", "/usr/bin:/bin")
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "['stt_server.backends._language']"

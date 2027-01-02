@@ -26,15 +26,14 @@ error=$(
 import sys
 
 try:
-    from stt_server.backends.tinyasr import (
-        DEFAULT_TINYASR_MODEL, _check_dependencies, _load_library, selected_pack,
-    )
+    from stt_server.backends import DEFAULT_TINYASR_MODEL, selected_tinyasr_pack
+    from stt_server.backends.tinyasr import _check_dependencies, _load_library
     _check_dependencies(sys.argv[1] or DEFAULT_TINYASR_MODEL)
 except ModuleNotFoundError as exc:
     print(exc, file=sys.stderr)
     sys.exit(3)
 
-selected_pack()
+selected_tinyasr_pack()
 _load_library()
 ' "$model" 2>&1
 ) || rc=$?
